@@ -502,35 +502,6 @@ public sealed class ConversationGroupingViewModelTests
     }
 
     [Fact]
-    public void ReviewDefaultFollowsWhetherTheSelectionIncludesAnOfficialGroup()
-    {
-        using var vm = Create();
-        var saved = new List<QuestionMaterialDefaults>();
-        vm.ConfigureQuestionDefaults(new QuestionMaterialDefaults(), saved.Add);
-        Assert.False(vm.EvidenceReviewEnabled);
-
-        var official = vm.Groups.Single(item => item.DisplayName == "2026级通知群");
-        var water = vm.Groups.Single(item => item.DisplayName == "迎新民间群");
-        var club = vm.Groups.Single(item => item.DisplayName == "南大摄协");
-        water.IsSelected = true;
-        Assert.False(vm.EvidenceReviewEnabled);
-        // A manual choice survives adding another group of the same kind.
-        vm.EvidenceReviewEnabled = true;
-        club.IsSelected = true;
-        Assert.True(vm.EvidenceReviewEnabled);
-
-        official.IsSelected = true;
-        Assert.True(vm.EvidenceReviewEnabled);
-        vm.EvidenceReviewEnabled = false;
-        official.IsSelected = false;
-        Assert.False(vm.EvidenceReviewEnabled);
-
-        vm.OtherReviewByDefault = true;
-        Assert.Equal(new QuestionMaterialDefaults(OtherReview: true), Assert.Single(saved));
-        Assert.True(vm.EvidenceReviewEnabled);
-    }
-
-    [Fact]
     public void EachConversationDecidesWhetherItsImagesAndFilesGoToTheModelOfficialGroupsStartOn()
     {
         var session = new Session(); var preferences = new Preferences();
@@ -643,7 +614,6 @@ public sealed class ConversationGroupingViewModelTests
     public void BackgroundSavingCoversEveryVisibleConversationAndOnlyOfficialGroupsAreProtectedFromRolling()
     {
         using var vm = Create();
-        vm.ConfigureQuestionDefaults(new QuestionMaterialDefaults(), _ => { });
         var official = vm.Groups.Single(item => item.DisplayName == "2026级通知群").GroupId;
 
         Assert.Equal(vm.Groups.Count, vm.GetAutomaticAttachmentScopes().Count);
@@ -663,16 +633,6 @@ public sealed class ConversationGroupingViewModelTests
         var hidden = vm.Groups.First(item => item.IsGroup && item.GroupId != official);
         hidden.IsBulkSelectionIgnored = true;
         Assert.DoesNotContain(hidden.GroupId, vm.GetAutomaticAttachmentScopes());
-    }
-
-    [Fact]
-    public void QuestionDefaultsThatCannotBeSavedAreNotTreatedAsChanged()
-    {
-        using var vm = Create();
-        vm.ConfigureQuestionDefaults(new QuestionMaterialDefaults(), _ => throw new IOException("disk"));
-        vm.OfficialReviewByDefault = false;
-        Assert.True(vm.OfficialReviewByDefault);
-        Assert.NotEmpty(vm.QuestionDefaultsStatus);
     }
 
     private static MainWindowViewModel Create(Session? session = null, bool authorize = false)

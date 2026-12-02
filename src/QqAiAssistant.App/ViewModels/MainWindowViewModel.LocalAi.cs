@@ -125,7 +125,9 @@ public sealed partial class MainWindowViewModel
         AskAiCommand = new AsyncRelayCommand(AskAiAsync, () => CanAskAi);
         CancelAiCommand = new RelayCommand(() =>
         {
+            var cancellingReview = IsAnswerReviewInProgress;
             _aiOperation?.Cancel();
+            if (cancellingReview) return;
             AiStreamingText = string.Empty;
             SetAiStage("已取消，正在收尾");
             EnterAiLoadingStep("cancel", AiLoadingStepKind.General, "已取消，正在收尾…", "已取消本次提问");
@@ -160,13 +162,11 @@ public sealed partial class MainWindowViewModel
         RefreshChatProperties();
     }
 
-    private CancellationToken StartAiOperation(bool question = false)
+    private CancellationToken StartAiOperation(bool question = false, bool review = false)
     {
-        if (question)
-        {
-            ClearLastAiFailure();
+        if (question) ClearLastAiFailure();
+        if (question || review)
             Volatile.Write(ref _activeQuestion, new(TaskCreationOptions.RunContinuationsAsynchronously));
-        }
         ClearAiBudgetPreview();
         AiLoadingDetail = string.Empty;
         _aiOperation?.Dispose();
@@ -181,7 +181,11 @@ public sealed partial class MainWindowViewModel
         var wasBusy = _aiBusy;
         _aiBusy = true;
         RefreshLocalAiAvailability();
-        if (!wasBusy) OnPropertyChanged(nameof(IsAiBusy));
+        if (!wasBusy)
+        {
+            OnPropertyChanged(nameof(IsAiBusy));
+            OnPropertyChanged(nameof(ShowAiGenerationPanel));
+        }
         return _aiOperation.Token;
     }
 
@@ -205,7 +209,11 @@ public sealed partial class MainWindowViewModel
         AiPendingQuestion = string.Empty;
         ApplyAiProviderAfterOperation();
         RefreshLocalAiAvailability();
-        if (wasBusy) OnPropertyChanged(nameof(IsAiBusy));
+        if (wasBusy)
+        {
+            OnPropertyChanged(nameof(IsAiBusy));
+            OnPropertyChanged(nameof(ShowAiGenerationPanel));
+        }
         NotifyLastAiFailureChanged();
         RefreshWorkspaceStatus();
     }
@@ -307,7 +315,6 @@ public sealed partial class MainWindowViewModel
         var onDemandGroupIds = mediaGroupIds.Except(attachAllGroupIds, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal);
         var includeScopedImages = mediaGroupIds.Count > 0;
         var includeScopedFiles = includeScopedImages;
-        var evidenceReview = EvidenceReviewEnabled;
         var questionAfterMaterial = QuestionAfterMaterials;
         var selectedAttachmentIds = capturedAttachments.Select(item => item.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var mediaScope = new ChatHistoryMediaScope(selectedAttachmentIds.ToArray(), includeScopedImages, includeScopedFiles)
@@ -880,8 +887,6 @@ public sealed partial class MainWindowViewModel
                             "complete" => $"已处理 {update.ProcessedMessages} / {update.TotalMessages} 条；正在整理最终回答。",
                             "connecting" => "正在连接模型服务；尚未收到本段回答。",
                             "waiting_model" => $"等待模型响应：本段 {update.BatchIndex}/{update.BatchCount}，范围 {update.TotalMessages} 条。整段返回后才计入已完成，不是实时阅读百分比。",
-                            "waiting_review" => $"正在对照同批原文复核遗漏、证据和主题：第 {update.BatchIndex}/{update.BatchCount} 段。复核完成后才显示回答。",
-                            "review_streaming" => $"正在接收文字复核结果：已接收 {update.ReceivedCharacters} 字符，尚未完成。",
                             "no_findings_answer" => "阅读已完成，正在根据本题和读取范围组织答复。",
                             "repairing_quote" => "正在重新核对引文是否与原文一致。",
                             "retrying_citation" => $"第 {update.BatchIndex}/{update.BatchCount} 段引用编号未通过校验，正在单段重试 1 次。",
@@ -894,8 +899,6 @@ public sealed partial class MainWindowViewModel
                             "loading" => "准备材料",
                             "connecting" => "连接模型",
                             "waiting_model" => $"等待模型响应 · 提取 {update.BatchIndex}/{update.BatchCount} 段",
-                            "waiting_review" => $"复核原文与初稿 · {update.BatchIndex}/{update.BatchCount} 段",
-                            "review_streaming" => $"正在复核 · 已接收 {update.ReceivedCharacters} 字符",
                             "no_findings_answer" => "根据本题组织答复",
                             "repairing_quote" => $"核对逐字引文 · {update.BatchIndex}/{update.BatchCount} 段",
                             "retrying_citation" => $"单段重试引用校验 · {update.BatchIndex}/{update.BatchCount} 段",
@@ -929,8 +932,6 @@ public sealed partial class MainWindowViewModel
                         {
                             var liveAction = update.Stage switch
                             {
-                                "waiting_review" => $"复核第 {update.BatchIndex}/{update.BatchCount} 段",
-                                "review_streaming" => $"接收复核 · 已收 {update.ReceivedCharacters:N0} 字符",
                                 "repairing_quote" => $"核对第 {update.BatchIndex}/{update.BatchCount} 段逐字引文",
                                 "retrying_citation" => $"重试第 {update.BatchIndex}/{update.BatchCount} 段引用校验",
                                 "retrying_empty_summary" => $"追问第 {update.BatchIndex}/{update.BatchCount} 段空结果",
@@ -939,21 +940,9 @@ public sealed partial class MainWindowViewModel
                                 _ => $"处理第 {update.BatchIndex}/{update.BatchCount} 段"
                             };
                             EnterAiLoadingStep("read_parallel", AiLoadingStepKind.Read,
-                                evidenceReview
-                                    ? $"正在并发阅读与复核 {update.BatchCount} 个原文分段…"
-                                    : $"正在并发阅读 {update.BatchCount} 个原文分段…",
-                                evidenceReview
-                                    ? $"已完成 {update.BatchCount} 个分段阅读与复核（{update.TotalMessages:N0} 条）"
-                                    : $"已完成 {update.BatchCount} 个分段阅读（{update.TotalMessages:N0} 条）",
+                                $"正在并发阅读 {update.BatchCount} 个原文分段…",
+                                $"已完成 {update.BatchCount} 个分段阅读（{update.TotalMessages:N0} 条）",
                                 $"已处理 {update.ProcessedMessages:N0}/{update.TotalMessages:N0} · {liveAction}");
-                        }
-                        else if (update.Stage is "waiting_review" or "review_streaming")
-                        {
-                            EnterAiLoadingStep("review", AiLoadingStepKind.Review,
-                                "正在对照原文复核遗漏与引文…", "已完成同范围文字复核",
-                                update.ReceivedCharacters > 0
-                                    ? $"已接收复核 {update.ReceivedCharacters:N0} 字符"
-                                    : "逐项核查遗漏、引文与主题");
                         }
                         else if (update.Stage == "repairing_quote")
                         {
@@ -968,8 +957,8 @@ public sealed partial class MainWindowViewModel
                                     ? $"已接收 {update.ReceivedCharacters:N0} 字符"
                                     : $"范围 {update.TotalMessages:N0} {unitLabel}");
                         }
-                        if (update.Stage is "waiting_model" or "waiting_review" or "review_streaming" or
-                            "repairing_quote" or "reducing" or "no_findings_answer") AiStreamingText = string.Empty;
+                        if (update.Stage is "waiting_model" or "repairing_quote" or "reducing" or "no_findings_answer")
+                            AiStreamingText = string.Empty;
                         else if (update.Stage == "streaming")
                             AiStreamingText = Presentation.StreamingPreviewText.Format(update.PreviewText);
                     }
@@ -982,7 +971,7 @@ public sealed partial class MainWindowViewModel
                 if (harnessQuestion is null) routingBudget?.SizeWith(directImageClient ?? client);
                 var prepared = await fullReadService.PrepareWithBudgetAsync(generation, model, question, token, conversation,
                     questionBudgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory,
-                    harnessQuestion is null ? routingBudget : null, evidenceReview: evidenceReview,
+                    harnessQuestion is null ? routingBudget : null,
                     questionAfterMaterial: questionAfterMaterial, meteredByHarness: harnessQuestion is not null);
                 planningSw.Stop();
                 planningMs = planningSw.ElapsedMilliseconds;
@@ -993,10 +982,9 @@ public sealed partial class MainWindowViewModel
                     elapsedOverride: planningSw.Elapsed);
                 DiagnosticEvents.Record(DiagnosticOperation.AskAiPlanning, DiagnosticOutcome.Succeeded,
                     milliseconds: planningMs, count: prepared.Plan.EvidenceUnitCount, pages: prepared.Plan.Batches.Count);
-                prepared.EvidenceReview = evidenceReview;
                 if (prepared.Plan.Batches.Count == 1 && !usesMedia)
                 {
-                    var appendScopeKey = $"{generation:N}|{SelectedAiProvider}|{model}|{reasoningEffort ?? ""}|{evidenceReview}|{questionAfterMaterial}|{string.Join(",", selectedAttachmentIds.Order(StringComparer.Ordinal))}|{prepared.Plan.EvidenceUnitCount}";
+                    var appendScopeKey = $"{generation:N}|{SelectedAiProvider}|{model}|{reasoningEffort ?? ""}|{questionAfterMaterial}|{string.Join(",", selectedAttachmentIds.Order(StringComparer.Ordinal))}|{prepared.Plan.EvidenceUnitCount}";
                     prepared.ScopeAppendSession = GetOrCreateScopeAppendSession(appendScopeKey);
                 }
                 else
@@ -1021,9 +1009,9 @@ public sealed partial class MainWindowViewModel
                 _answerModelRequests = full.RequestCount;
                 _answerUsageRequests = full.UsageReportedRequests;
                 CaptureRoutingUsage(routingBudget);
-                var (answer, sourceEvidence) = scopedMedia is null
-                    ? (full.Completion.Answer, full.SourceEvidence)
-                    : scopedMedia.RestoreSourceIds(full.Completion.Answer, full.SourceEvidence);
+                var sourceMap = scopedMedia?.CaptureAnswerSourceMap();
+                if (sourceMap is not null) full = sourceMap.RestoreSourceIds(full);
+                var (answer, sourceEvidence) = (full.Completion.Answer, full.SourceEvidence);
                 if (full.RequestCount > 0 && fullReadStartedUtc is { } startedUtc)
                 {
                     fullReadRecorded = true;
@@ -1088,7 +1076,8 @@ public sealed partial class MainWindowViewModel
                     generation, token, sourceEvidence, mediaScope,
                     full.RequestCount > 0 ? CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope, attachedTextUnits,
                         directImageClient?.ReadVisualSourceIds, scopedMedia, codexMaterials) : null,
-                    referencedAcademicItems: BuildReferencedAcademicChips(), questionImages: questionImages);
+                    referencedAcademicItems: BuildReferencedAcademicChips(), questionImages: questionImages,
+                    fullRead: full, sourceMap: sourceMap);
                 if (archiveAcademicImport)
                     await RecordFromArchiveAnswerAsync(question, sourceEvidence, mentionedItems, recentAcademicTurns, importClient,
                         importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token, capturedScope?.Scope, routingBudget);

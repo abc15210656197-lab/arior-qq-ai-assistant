@@ -40,7 +40,7 @@ public static partial class FullReadFindings
     }
 
     internal static FullReadEvidenceReviewResult ApplyEvidenceReview(FullReadEvidenceReviewPlan plan,
-        string json, IReadOnlyList<AiEvidence> evidence, ref int nextId, bool allowEmptySources = false)
+        string json, IReadOnlyList<AiEvidence> evidence, ref int nextId)
     {
         ArgumentNullException.ThrowIfNull(plan);
         ArgumentNullException.ThrowIfNull(evidence);
@@ -69,7 +69,7 @@ public static partial class FullReadFindings
         // No readMedia allowance: a revision can only cite this request's actual original text.
         var temporaryId = 0;
         var checkedChanges = Parse(new JsonObject { ["findings"] = projected }.ToJsonString(), evidence,
-            ImmutableHashSet<string>.Empty, ref temporaryId, allowEmptySources).Findings;
+            ImmutableHashSet<string>.Empty, ref temporaryId).Findings;
 
         var excluded = new HashSet<string>(StringComparer.Ordinal);
         foreach (var row in ReadArray(root["exclude"], InvalidEvidenceReview).EnumerateArray())
@@ -143,5 +143,5 @@ public static partial class FullReadFindings
     }
 
     private static LocalAiException InvalidEvidenceReview() => new("full_read_invalid_evidence_review",
-        "全量阅读未完成：文字复核结果未通过完整性或来源检查；没有删减初稿后冒充复核完成。可稍后重新提问。");
+        "文字复核结果未通过完整性或来源检查，已保留原回答。可稍后重新复核。");
 }

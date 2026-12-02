@@ -801,7 +801,6 @@ public partial class AcademicReadingRulesView : UserControl
         private string _name;
         private AcademicReadingMode _mode;
         private string _instructions;
-        private bool _reviewAnswers;
         private string _scopeStatus = "";
         private int _groupCount;
         private bool _isExpanded;
@@ -819,7 +818,6 @@ public partial class AcademicReadingRulesView : UserControl
             _name = rule.Name;
             _mode = rule.Mode;
             _instructions = rule.Instructions;
-            _reviewAnswers = rule.ReviewsAnswers;
             // Unset options follow the mode until one is edited here.
             _customReading = rule.Reading is not null;
             _reading = rule.Options;
@@ -1161,12 +1159,6 @@ public partial class AcademicReadingRulesView : UserControl
             get => _instructions;
             set { if (SetProperty(ref _instructions, value)) _changed(); }
         }
-        /// <summary>Questions that include this group's chats get the review pass by default.</summary>
-        public bool ReviewAnswers
-        {
-            get => _reviewAnswers;
-            set { if (SetProperty(ref _reviewAnswers, value)) _changed(); }
-        }
         public string DisplayName => string.IsNullOrWhiteSpace(Name) ? "未命名规则组" : Name;
         public string ModeLabel => Modes.First(mode => mode.Mode == Mode).Label;
         public string Subtitle => $"{ModeLabel} · {_groupCount:N0} 个群";
@@ -1224,7 +1216,7 @@ public partial class AcademicReadingRulesView : UserControl
 
         internal AcademicReadingRule ToRule() => _rule with
         {
-            Name = Name.Trim(), Mode = Mode, Instructions = Instructions.Trim(), ReviewAnswers = ReviewAnswers,
+            Name = Name.Trim(), Mode = Mode, Instructions = Instructions.Trim(),
             Reading = _customReading && Mode != AcademicReadingMode.Excluded ? _reading : null,
             CategoryIds = Members.Where(item => item.IsCategory).Select(item => item.Id).ToArray(),
             GroupIds = Members.Where(item => !item.IsCategory).Select(item => item.Id).ToArray()

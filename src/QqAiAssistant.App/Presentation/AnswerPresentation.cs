@@ -5,7 +5,15 @@ public sealed record PresentationDocument(IReadOnlyList<PresentationSection> Sec
 {
     /// <summary>A short note shown under the answer, e.g. when internal ids could not be restored; empty when none.</summary>
     public string Notice { get; init; } = string.Empty;
+    public PresentationFullReadDraft? FullReadDraft { get; init; }
 }
+
+public sealed record PresentationFullReadDraft(int Count, IReadOnlyList<PresentationFullReadSection> Sections);
+
+public sealed record PresentationFullReadSection(string Heading, IReadOnlyList<PresentationFullReadFinding> Findings);
+
+public sealed record PresentationFullReadFinding(IReadOnlyList<PresentationSection> Sections,
+    IReadOnlyList<PresentationFullReadFinding> Duplicates);
 
 public sealed record PresentationSection(string? Heading, IReadOnlyList<PresentationBlock> Blocks,
     IReadOnlyList<PresentationCitation> Citations, IReadOnlyList<PresentationResource> Resources,

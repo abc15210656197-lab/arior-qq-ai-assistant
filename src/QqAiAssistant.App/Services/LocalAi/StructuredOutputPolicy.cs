@@ -100,6 +100,54 @@ internal static class StructuredOutputPolicy
         }
         """);
 
+    internal static readonly StructuredOutputSpec FullReadArrangementOverviewSpec = new(
+        "full_read_arrangement_overview",
+        """
+        {
+          "type": "object",
+          "properties": {
+            "sections": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": { "type": "string" },
+                  "finding_ids": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["title", "finding_ids"],
+                "additionalProperties": false
+              }
+            },
+            "overview": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "text": { "type": "string" },
+                  "finding_ids": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["text", "finding_ids"],
+                "additionalProperties": false
+              }
+            },
+            "duplicate_groups": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "primary_id": { "type": "string" },
+                  "duplicate_ids": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["primary_id", "duplicate_ids"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["sections", "overview", "duplicate_groups"],
+          "additionalProperties": false
+        }
+        """);
+
     internal static readonly StructuredOutputSpec FullReadEvidenceReviewSpec = new(
         "full_read_evidence_review",
         """
@@ -214,7 +262,8 @@ internal static class StructuredOutputPolicy
         if (request.EnablePublicWeb) return null;
         if (request.IsChatRouting) return request.AllowPublicWebRoute ? ChatRoutingWithWebSpec : ChatRoutingSpec;
         if (request.FullReadResponse == FullReadResponseKind.Findings) return FullReadFindingsSpec;
-        if (request.FullReadResponse == FullReadResponseKind.Arrangement) return FullReadArrangementSpec;
+        if (request.FullReadResponse == FullReadResponseKind.Arrangement)
+            return request.IncludeFullReadOverview ? FullReadArrangementOverviewSpec : FullReadArrangementSpec;
         if (request.FullReadResponse == FullReadResponseKind.EvidenceReview) return FullReadEvidenceReviewSpec;
         if (request.IsNoFindingsAnswer) return FullReadNoFindingsAnswerSpec;
         if (request.IsAcademicExtraction || request.IsAcademicMemoryLearning ||

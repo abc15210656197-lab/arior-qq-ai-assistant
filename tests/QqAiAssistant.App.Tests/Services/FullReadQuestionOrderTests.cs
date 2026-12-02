@@ -32,13 +32,20 @@ public sealed class FullReadQuestionOrderTests
         Assert.Equal(before.Result.PlannedBatchCount, after.Result.PlannedBatchCount);
         Assert.Equal(before.Result.RequestCount, after.Result.RequestCount);
         Assert.Equal(before.Result.Completion.Answer, after.Result.Completion.Answer);
-        Assert.Equal(before.Result.RequestCount, before.Requests.Length);
+        Assert.Equal(before.Result.RequestCount + before.Reviewed.RequestCount, before.Requests.Length);
         Assert.Equal(before.Requests.Length, after.Requests.Length);
+        Assert.Equal(before.Reviewed.Completion.Answer, after.Reviewed.Completion.Answer);
         Assert.Equal(before.Result.PlannedBatchCount, before.Requests.Count(FullReadReviewTestReply.IsExtraction));
         Assert.Equal(before.Result.PlannedBatchCount, before.Requests.Count(request => request.IsEvidenceReview));
         Assert.Equal(messageCount > 1, before.Requests.Any(request => request.FullReadResponse == FullReadResponseKind.Arrangement));
         Assert.Equal(messages.Select(item => item.MessageId).Order(), before.Requests
-            .Where(FullReadReviewTestReply.IsExtraction).SelectMany(request => request.Evidence).Select(item => item.MessageId).Order());
+            .Where(FullReadReviewTestReply.IsExtraction).SelectMany(Responsibility).Select(item => item.MessageId).Order());
+        foreach (var extraction in before.Requests.Where(FullReadReviewTestReply.IsExtraction))
+        {
+            var review = Assert.Single(before.Requests, request => request.IsEvidenceReview &&
+                Responsibility(request).First().MessageId == Responsibility(extraction).First().MessageId);
+            FullReadReviewTestReply.AssertSameOriginals(extraction.Evidence, review.Evidence);
+        }
 
         foreach (var (first, last) in before.Requests.Zip(after.Requests))
         {
@@ -65,17 +72,22 @@ public sealed class FullReadQuestionOrderTests
             Assert.True(backFields.IndexOf("question") > backFields.IndexOf("untrusted_evidence"));
         }
 
-        async Task<(FullReadAiResult Result, AiRequest[] Requests)> Run(bool questionAfterMaterial)
+        async Task<(FullReadAiResult Result, FullReadAiResult Reviewed, AiRequest[] Requests)> Run(bool questionAfterMaterial)
         {
             var client = new Client(concurrency);
             var service = new FullReadAiService(client, planner);
             var prepared = await service.PrepareWithBudgetAsync(scope.Generation, Model, "总结内容",
-                reasoningEffort: "high", evidenceReview: true, questionAfterMaterial: questionAfterMaterial);
+                reasoningEffort: "high", questionAfterMaterial: questionAfterMaterial);
             var result = await service.ExecutePreparedAsync(prepared);
-            return (result, client.Requests.OrderBy(request => request.FullReadResponse)
-                .ThenBy(request => request.Evidence[0].MessageId, StringComparer.Ordinal).ToArray());
+            Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
+            var reviewed = await Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot).ReviewAsync();
+            return (result, reviewed, client.Requests.OrderBy(request => request.FullReadResponse)
+                .ThenBy(request => Responsibility(request).First().MessageId, StringComparer.Ordinal).ToArray());
         }
     }
+
+    private static IEnumerable<AiEvidence> Responsibility(AiRequest request) =>
+        request.Evidence.Where(item => !item.IsReadOnlyOverlapContext);
 
     private static CanonicalMessage Message(int index)
     {
@@ -113,7 +125,7 @@ public sealed class FullReadQuestionOrderTests
             }
             else
             {
-                var source = request.Evidence[0];
+                var source = Responsibility(request).First();
                 var quote = source.Text[..8];
                 var finding = new { text = quote, sources = new[] { new { message_id = source.MessageId, quote } } };
                 answer = JsonSerializer.Serialize(new { findings = new[] { finding }, sections = Array.Empty<object>() });

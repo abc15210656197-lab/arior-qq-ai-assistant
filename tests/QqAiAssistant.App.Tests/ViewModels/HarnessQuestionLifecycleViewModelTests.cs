@@ -83,12 +83,33 @@ public sealed partial class FullReadMainWindowViewModelTests
         test.ViewModel.ConfigureHarnessFileMaterials((_, _) => { files++; throw new InvalidOperationException("QQ file catalog must not be used for local material."); });
         test.ViewModel.AiQuestion = "总结本机附件"; Assert.Equal(0, test.ViewModel.SelectedCount); Assert.True(test.ViewModel.CanAskAi);
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
-        Assert.Single(test.ViewModel.ChatTurns); Assert.Equal(2, test.Client.CompletionCalls);
+        var original = Assert.Single(test.ViewModel.ChatTurns);
+        Assert.Equal(1, test.Client.CompletionCalls);
         Assert.Equal(0, images); Assert.Equal(0, files);
         var question = Assert.Single(test.Harness!.Questions); Assert.Null(question.Options.ImageMaterials); Assert.Null(question.Options.FileMaterials);
-        Assert.Equal("本机合成正文",
-            Assert.Single(Assert.Single(test.Client.Requests, FullReadReviewTestReply.IsExtraction).Evidence).Text);
-        Assert.Single(test.Client.Requests, request => request.IsEvidenceReview);
+        Assert.True(question.Disposed);
+        var extraction = Assert.Single(test.Client.Requests);
+        Assert.True(FullReadReviewTestReply.IsExtraction(extraction));
+        Assert.Equal("本机合成正文", Assert.Single(extraction.Evidence).Text);
+
+        await test.ViewModel.ReviewAnswerAsync(original);
+
+        var reviewed = Assert.Single(test.ViewModel.ChatTurns);
+        Assert.True(reviewed.IsReviewed);
+        Assert.Equal(original.TurnId, reviewed.TurnId);
+        var review = Assert.Single(test.Client.Requests, request => request.IsEvidenceReview);
+        FullReadReviewTestReply.AssertSameOriginals(extraction.Evidence, review.Evidence);
+        Assert.Equal(2, test.Client.CompletionCalls);
+        var reviewQuestion = Assert.Single(test.Harness.Questions, item => !ReferenceEquals(item, question));
+        Assert.True(reviewQuestion.Disposed);
+        Assert.Equal(question.Options.ScopeGeneration, reviewQuestion.Options.ScopeGeneration);
+        Assert.Null(reviewQuestion.Options.ImageMaterials);
+        Assert.Null(reviewQuestion.Options.FileMaterials);
+        Assert.Null(reviewQuestion.Options.ExplicitInputIds);
+        Assert.False(reviewQuestion.Options.EnablePublicWeb);
+        Assert.Equal(0, images);
+        Assert.Equal(0, files);
+        Assert.Equal(0, test.Harness.LegacyCalls);
         Assert.True(test.Session.ScopeManager.GetCurrent()!.Scope.HasSameCoverage(localScope)); AssertNoQqOperations(test);
     }
 
@@ -191,19 +212,36 @@ public sealed partial class FullReadMainWindowViewModelTests
         var facade = test.Harness!;
         var question = Assert.Single(facade.Questions);
         Assert.InRange(question.Older.Count, 1, 11);
-        Assert.Equal(2, test.Client.Requests.Count);
-        Assert.Single(test.Client.Requests, FullReadReviewTestReply.IsExtraction);
-        Assert.Single(test.Client.Requests, request => request.IsEvidenceReview);
-        Assert.All(test.Client.Requests, request => Assert.InRange(request.ConversationTurns!.Count, 1, 12 - question.Older.Count));
+        var extraction = Assert.Single(test.Client.Requests);
+        Assert.True(FullReadReviewTestReply.IsExtraction(extraction));
+        Assert.InRange(extraction.ConversationTurns.Count, 1, 12 - question.Older.Count);
         Assert.Equal(0, question.Options.TokenLimit);
         Assert.True(question.Disposed);
         Assert.Equal(0, facade.LegacyCalls);
-        Assert.Equal(120, Assert.Single(test.ViewModel.ChatTurns, turn => turn.Question == "课程的具体要求是什么？").TokenUsage!.TotalTokens);
-        Assert.Equal(120, history.LastSaved!.TokenUsage!.TotalTokens);
-        Assert.Equal(3, history.LastSaved.ModelRequests);
-        Assert.Equal(3, history.LastSaved.UsageReportedRequests);
+        var original = Assert.Single(test.ViewModel.ChatTurns, turn => turn.Question == "课程的具体要求是什么？");
+        Assert.Equal(105, original.TokenUsage!.TotalTokens);
+        Assert.Equal(105, history.LastSaved!.TokenUsage!.TotalTokens);
+        Assert.Equal(2, history.LastSaved.ModelRequests);
+        Assert.Equal(2, history.LastSaved.UsageReportedRequests);
         Assert.Equal(15, test.ViewModel.ContextUsedTokens);
         Assert.False(test.ViewModel.ContextUsageIsEstimated);
+
+        await test.ViewModel.ReviewAnswerAsync(original);
+
+        var review = Assert.Single(test.Client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(extraction.ConversationTurns, review.ConversationTurns);
+        var reviewQuestion = Assert.Single(facade.Questions, item => !ReferenceEquals(item, question));
+        Assert.Empty(reviewQuestion.Older);
+        Assert.True(reviewQuestion.Disposed);
+        var reviewed = Assert.Single(test.ViewModel.ChatTurns, turn => turn.Question == original.Question);
+        Assert.True(reviewed.IsReviewed);
+        Assert.Equal(original.TurnId, reviewed.TurnId);
+        var saved = Assert.IsType<ChatHistoryTurn>(history.LastSaved);
+        Assert.Equal(original.TurnId, saved.TurnId);
+        Assert.Equal(120, saved.TokenUsage!.TotalTokens);
+        Assert.Equal(3, saved.ModelRequests);
+        Assert.Equal(3, saved.UsageReportedRequests);
+        Assert.Equal(0, facade.LegacyCalls);
         AssertNoQqOperations(test);
     }
 
@@ -435,6 +473,7 @@ public sealed partial class FullReadMainWindowViewModelTests
             CancellationToken cancellationToken = default) => CompleteAsync(request, cancellationToken);
         public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
+            ObjectDisposedException.ThrowIf(Disposed, this);
             if (facade.Failure is { } state)
             { _state = state; _calls = 2; _used = 120; throw new LocalAiException("engine_model", "synthetic internal"); }
             var answer = await client.CompleteAsync(request, cancellationToken);

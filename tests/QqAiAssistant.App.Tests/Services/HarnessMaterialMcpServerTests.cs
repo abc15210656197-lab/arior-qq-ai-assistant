@@ -50,6 +50,38 @@ public sealed class HarnessMaterialMcpServerTests
     }
 
     [Fact]
+    public async Task ReadOnlyOverlapIsIdentifiableAndExcludedFromMaterialReadCoverage()
+    {
+        await using var server = new HarnessMaterialMcpServer(_ => true, Token);
+        await server.StartAsync();
+        var context = new AiEvidence("earlier", "前批只读语境") { IsReadOnlyOverlapContext = true };
+        var responsible = new AiEvidence("sliced", "本批责任区") { ReadOnlyOverlapPrefix = "上一片末尾" };
+        var set = server.RegisterMaterialSet(Scope, [context, responsible]);
+        using var client = Client();
+        using var list = await Rpc(client, set, "tools/call", new { name = "qqai_material_list", arguments = new { } });
+        using var listing = Payload(list);
+        Assert.Equal(2, listing.RootElement.GetProperty("total_units").GetInt32());
+        Assert.Equal(1, listing.RootElement.GetProperty("responsible_units").GetInt32());
+        Assert.True(listing.RootElement.GetProperty("units")[0].GetProperty("is_read_only_overlap_context").GetBoolean());
+
+        using var overlap = await Rpc(client, set, "tools/call",
+            new { name = "qqai_material_read", arguments = new { unit_id = context.MessageId } });
+        using var overlapPayload = Payload(overlap);
+        Assert.True(overlapPayload.RootElement.GetProperty("is_read_only_overlap_context").GetBoolean());
+        Assert.Equal(context.Text, overlapPayload.RootElement.GetProperty("text").GetString());
+        Assert.Equal(new HarnessMaterialReadCoverage(1, 0, responsible.Text.Length, 0), server.GetReadCoverage(set));
+
+        using var read = await Rpc(client, set, "tools/call",
+            new { name = "qqai_material_read", arguments = new { unit_id = responsible.MessageId } });
+        using var payload = Payload(read);
+        Assert.Equal(responsible.MessageId, payload.RootElement.GetProperty("unit_id").GetString());
+        Assert.Equal(responsible.Text, payload.RootElement.GetProperty("text").GetString());
+        Assert.Equal(responsible.ReadOnlyOverlapPrefix, payload.RootElement.GetProperty("read_only_overlap_prefix").GetString());
+        await WaitCoverage(server, set);
+        Assert.Equal(new HarnessMaterialReadCoverage(1, 1, responsible.Text.Length, responsible.Text.Length), server.GetReadCoverage(set));
+    }
+
+    [Fact]
     public async Task CjkEmojiAndQuotesRoundTripInUnicodeCompletePagesUnderTheEntireEightKiBEnvelope()
     {
         var original = string.Concat(Enumerable.Repeat("甲😀乙\"\\\n", 3500));

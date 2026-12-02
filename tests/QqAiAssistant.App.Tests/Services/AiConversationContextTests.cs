@@ -198,22 +198,28 @@ public sealed class AiConversationContextTests
         AiConversationTurn[] turns = [new("之前提到哪些事项？", "之前的派生回答，不是原文证据。")];
         var result = await new FullReadAiService(client, planner).AnswerAsync(active.Generation,
             "gpt-test", "那它们的截止日期呢？", conversationTurns: turns);
+        Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
         Assert.Contains(client.Requests, request => request.EvidenceKind == AiEvidenceKind.Original);
         Assert.Contains(client.Requests, request => request.EvidenceKind == AiEvidenceKind.DerivedSummary);
+        var extractions = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
+        var originals = extractions.SelectMany(request => request.Evidence)
+            .Where(item => !item.IsReadOnlyOverlapContext).ToArray();
+        Assert.Equal(source.Select(message => message.MessageId), originals.Select(item => item.MessageId));
+        Assert.Equal(source.Select(message => message.VisibleText), originals.Select(item => item.Text));
+        Assert.Equal(client.Requests.Count, result.UsageReportedRequests);
+        Assert.Equal(client.Requests.Count * 15L, result.TokenUsage!.TotalTokens);
+        Assert.Equal(source.Length, result.ProcessedMessages);
+
+        var reviewed = await Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot).ReviewAsync();
+        Assert.Equal(extractions.Length, reviewed.ReviewRequestCount);
+        Assert.Equal(extractions.Length, reviewed.UsageReportedRequests);
+        Assert.Equal(extractions.Length * 15L, reviewed.TokenUsage!.TotalTokens);
         Assert.All(client.Requests, request =>
         {
             Assert.Equal(turns, request.ConversationTurns);
             Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1,
                 request.IsEvidenceReview ? LocalAiRequestSizer.MaximumInputUtf8Bytes : budget);
         });
-        var originals = client.Requests.Where(FullReadReviewTestReply.IsExtraction)
-            .SelectMany(request => request.Evidence).ToArray();
-        Assert.Equal(source.Select(message => message.MessageId), originals.Select(item => item.MessageId));
-        Assert.Equal(source.Select(message => message.VisibleText), originals.Select(item => item.Text));
-        Assert.Equal(client.Requests.Count(FullReadReviewTestReply.IsExtraction), result.ReviewRequestCount);
-        Assert.Equal(client.Requests.Count, result.UsageReportedRequests);
-        Assert.Equal(client.Requests.Count * 15L, result.TokenUsage!.TotalTokens);
-        Assert.Equal(source.Length, result.ProcessedMessages);
     }
 
     [Fact]
@@ -286,7 +292,7 @@ public sealed class AiConversationContextTests
                         using var document = JsonDocument.Parse(item.Text);
                         return document.RootElement.GetProperty("finding_id").GetString();
                     }).ToArray() } } })
-                : fixedAnswer ?? JsonSerializer.Serialize(new { findings = request.Evidence.Select(item => new
+                : fixedAnswer ?? JsonSerializer.Serialize(new { findings = request.Evidence.Where(item => !item.IsReadOnlyOverlapContext).Select(item => new
                 {
                     text = "合成发现。", sources = new[] { new { message_id = item.MessageId, quote = item.Text } }
                 }).ToArray() });

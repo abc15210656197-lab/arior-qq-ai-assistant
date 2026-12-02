@@ -166,7 +166,6 @@ public sealed partial class MainWindowViewModel
         RefreshGroupingDiscoveryProperties();
         RefreshSettingsGroupingRows();
         RefreshMemoryConversationSelection();
-        ApplyQuestionDefaults();
         RefreshCoverageBoardStructure();
         AcademicGroupsChanged?.Invoke();
     }

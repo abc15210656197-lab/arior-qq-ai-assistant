@@ -76,11 +76,10 @@ internal static class AcademicReadingRulesOptionsTests
         var customNotice = Assert.IsType<Border>(view.FindName("RuleCustomVerificationNotice"));
         var verifyProgram = Assert.IsType<CheckBox>(view.FindName("RuleVerifyWithProgram"));
         var verifyAi = Assert.IsType<CheckBox>(view.FindName("RuleVerifyWithAi"));
-        var reviewAnswers = Assert.IsType<CheckBox>(view.FindName("RuleReviewAnswers"));
+        Assert.Null(view.FindName("RuleReviewAnswers"));
         var officialContext = Assert.IsType<StackPanel>(view.FindName("RuleOfficialContextWindow"));
         var communityContext = Assert.IsType<StackPanel>(view.FindName("RuleCommunityContextWindow"));
         Assert.Equal("图片", images.Content);
-        Assert.Equal("聊天提问时复核回答", reviewAnswers.Content);
         Assert.Equal(Visibility.Visible, officialContext.Visibility);
         Assert.Equal(Visibility.Collapsed, communityContext.Visibility);
         Assert.True(images.IsChecked);

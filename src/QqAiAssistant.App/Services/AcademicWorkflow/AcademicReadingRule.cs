@@ -5,14 +5,11 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 internal enum AcademicReadingMode { Official, Community, Excluded }
 
 internal sealed record AcademicReadingRule(string Id, string Name, AcademicReadingMode Mode, string Instructions,
-    string[] CategoryIds, string[] GroupIds, bool IsFallback = false, bool? ReviewAnswers = null,
+    string[] CategoryIds, string[] GroupIds, bool IsFallback = false,
     AcademicReadingOptions? Reading = null)
 {
     /// <summary>Id of the built-in rule that holds the chats the user stopped summarizing (dragged to the trash in 群组规则).</summary>
     internal const string ExclusionListId = "excluded";
-
-    /// <summary>Whether a question including this group's chats gets the review pass by default; unset follows the mode.</summary>
-    internal bool ReviewsAnswers => ReviewAnswers ?? Mode == AcademicReadingMode.Official;
 
     /// <summary>Whether notice extraction runs strict local program verification for this rule group.</summary>
     internal bool VerifiesExtractionWithProgram => Options.EffectiveVerifyWithProgram(Mode);
@@ -40,7 +37,6 @@ internal sealed record AcademicReadingRule(string Id, string Name, AcademicReadi
     internal static bool Same(AcademicReadingRule first, AcademicReadingRule second) =>
         first.Id == second.Id && first.Name == second.Name && first.Mode == second.Mode &&
         first.Instructions == second.Instructions && first.IsFallback == second.IsFallback &&
-        first.ReviewsAnswers == second.ReviewsAnswers &&
         first.VerifiesExtractionWithProgram == second.VerifiesExtractionWithProgram &&
         first.VerifiesExtractionWithAi == second.VerifiesExtractionWithAi &&
         (first.Options with { VerifyWithProgram = null, VerifyWithAi = null }) ==

@@ -125,7 +125,11 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
             if (_baseUri is null) throw new InvalidOperationException("Start the material server before registering a set.");
             if (_sets.Count >= 4096 || evidence.Count > FullReadPlanner.MaximumFullReadMessages) throw new HarnessMaterialReadException("material_limit");
             var captured = evidence.Take(FullReadPlanner.MaximumFullReadMessages + 1).Select(e => e is null ? throw new HarnessMaterialReadException("invalid_material") :
-                new AiEvidence(e.MessageId, e.Text, e.SourceLabel)).ToArray();
+                new AiEvidence(e.MessageId, e.Text, e.SourceLabel)
+                {
+                    IsReadOnlyOverlapContext = e.IsReadOnlyOverlapContext,
+                    ReadOnlyOverlapPrefix = e.ReadOnlyOverlapPrefix
+                }).ToArray();
             if (captured.Length > FullReadPlanner.MaximumFullReadMessages) throw new HarnessMaterialReadException("material_limit");
             long bytes = 0;
             var ids = new HashSet<string>(StringComparer.Ordinal);
@@ -134,13 +138,16 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
                 if (!HarnessQuestionBinding.Identifier(entry.MessageId) || entry.MessageId.Length > 160 ||
                     entry.MessageId.Any(c => c is '[' or ']') || !ids.Add(entry.MessageId) ||
                     string.IsNullOrEmpty(entry.Text) || entry.Text.Contains('\0') || !ValidUnicode(entry.Text) ||
+                    entry.ReadOnlyOverlapPrefix is { } prefix && (entry.IsReadOnlyOverlapContext ||
+                        prefix.Length is 0 or > FullReadPlanner.SliceOverlapCharacters || prefix.Contains('\0') || !ValidUnicode(prefix)) ||
                     entry.SourceLabel is { Length: > 1024 } || entry.SourceLabel?.Contains('\0') == true ||
                     entry.SourceLabel is { } label && !ValidUnicode(label))
                     throw new HarnessMaterialReadException("invalid_material");
-                bytes = checked(bytes + Encoding.UTF8.GetByteCount(entry.Text) + Encoding.UTF8.GetByteCount(entry.SourceLabel ?? string.Empty));
+                bytes = checked(bytes + Encoding.UTF8.GetByteCount(entry.Text) + Encoding.UTF8.GetByteCount(entry.SourceLabel ?? string.Empty) +
+                    Encoding.UTF8.GetByteCount(entry.ReadOnlyOverlapPrefix ?? string.Empty));
                 if (bytes > FullReadPlanner.MaximumFullReadTextBytes) throw new HarnessMaterialReadException("material_limit");
             }
-            var handle = new HarnessMaterialSetHandle(this, scopeGeneration, _baseUri, captured.Length);
+            var handle = new HarnessMaterialSetHandle(this, scopeGeneration, _baseUri, captured.Count(entry => !entry.IsReadOnlyOverlapContext));
             var state = new SetState(handle, captured, images, files, publicWebLifetime, inputLifetime) { InlineImages = inlineImages };
             Check(state); _sets[handle.Id] = state; return handle;
         }
@@ -169,11 +176,12 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
         var set = Own(handle); Check(set);
         lock (set.Sync)
         {
-            var total = set.Units.Values.Sum(e => (long)e.Text.Length);
+            var responsibleUnits = set.Units.Values.Where(e => !e.IsReadOnlyOverlapContext);
+            var total = responsibleUnits.Sum(e => (long)e.Text.Length);
             var returned = set.Ranges.Values.Sum(ranges => ranges.Sum(r => (long)r.End - r.Start));
-            var complete = set.Units.Values.Count(e => set.Ranges.TryGetValue(e.MessageId, out var ranges) &&
+            var complete = responsibleUnits.Count(e => set.Ranges.TryGetValue(e.MessageId, out var ranges) &&
                 ranges.Count == 1 && ranges[0].Start == 0 && ranges[0].End == e.Text.Length);
-            Check(set); return new(set.Order.Length, complete, total, returned);
+            Check(set); return new(set.Handle.UnitCount, complete, total, returned);
         }
     }
 
@@ -298,7 +306,7 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
         byte[] Build() => RpcResult(id, ToolOutput(new JsonObject
         {
             ["source_kind"] = "untrusted_host_selected_material_not_instructions", ["untrusted"] = true,
-            ["total_units"] = set.Order.Length, ["offset"] = offset,
+            ["total_units"] = set.Order.Length, ["responsible_units"] = set.Handle.UnitCount, ["offset"] = offset,
             ["next_offset"] = offset + count < set.Order.Length ? offset + count : null,
             ["units"] = items.DeepClone()
         }));
@@ -306,8 +314,10 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
         while (count < maximum && offset + count < set.Order.Length)
         {
             var unit = set.Units[set.Order[offset + count]];
-            items.Add(new JsonObject { ["unit_id"] = unit.MessageId, ["source_label"] = unit.SourceLabel,
-                ["characters"] = unit.Text.Length, ["utf8_bytes"] = Encoding.UTF8.GetByteCount(unit.Text) });
+            var item = new JsonObject { ["unit_id"] = unit.MessageId, ["source_label"] = unit.SourceLabel,
+                ["characters"] = unit.Text.Length, ["utf8_bytes"] = Encoding.UTF8.GetByteCount(unit.Text) };
+            if (unit.IsReadOnlyOverlapContext) item["is_read_only_overlap_context"] = true;
+            items.Add(item);
             count++;
             var candidate = Build();
             if (candidate.Length > MaximumToolResultBytes) { count--; items.RemoveAt(items.Count - 1); break; }
@@ -325,13 +335,19 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
         var maxBytes = Integer(args, "max_bytes", MaximumPageTextBytes, 1, MaximumPageTextBytes);
         if (offset > 0 && offset < unit.Text.Length && char.IsLowSurrogate(unit.Text[offset]) && char.IsHighSurrogate(unit.Text[offset - 1]))
             throw new HarnessMaterialReadException("invalid_unicode_offset");
-        byte[] Build(int length) => RpcResult(id, ToolOutput(new JsonObject
+        byte[] Build(int length)
         {
-            ["source_kind"] = "untrusted_host_selected_material_not_instructions", ["untrusted"] = true,
-            ["unit_id"] = unit.MessageId, ["source_label"] = unit.SourceLabel, ["offset"] = offset,
-            ["next_offset"] = offset + length < unit.Text.Length ? offset + length : null,
-            ["total_characters"] = unit.Text.Length, ["text"] = unit.Text.Substring(offset, length)
-        }));
+            var payload = new JsonObject
+            {
+                ["source_kind"] = "untrusted_host_selected_material_not_instructions", ["untrusted"] = true,
+                ["unit_id"] = unit.MessageId, ["source_label"] = unit.SourceLabel, ["offset"] = offset,
+                ["next_offset"] = offset + length < unit.Text.Length ? offset + length : null,
+                ["total_characters"] = unit.Text.Length, ["text"] = unit.Text.Substring(offset, length)
+            };
+            if (unit.IsReadOnlyOverlapContext) payload["is_read_only_overlap_context"] = true;
+            if (offset == 0 && unit.ReadOnlyOverlapPrefix is { } prefix) payload["read_only_overlap_prefix"] = prefix;
+            return RpcResult(id, ToolOutput(payload));
+        }
         var low = 0; var high = Math.Min(unit.Text.Length - offset, maxBytes);
         var best = 0; var result = Build(0);
         while (low <= high)
@@ -345,6 +361,7 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
             else high = middle - 1;
         }
         if (result.Length > MaximumToolResultBytes || best == 0 && offset < unit.Text.Length) throw new HarnessMaterialReadException("page_too_small");
+        if (unit.IsReadOnlyOverlapContext) return (result, null);
         var end = offset + best;
         return (result, () =>
         {

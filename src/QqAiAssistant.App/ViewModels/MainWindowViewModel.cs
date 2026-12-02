@@ -426,7 +426,6 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     private void RefreshSearchAvailability()
     {
         // Every selection change ends here; the defaults only reset when the selection's kind changes.
-        ApplyQuestionDefaults();
         OnPropertyChanged(nameof(CanSearch));
         SearchCommand.NotifyCanExecuteChanged();
         OnPropertyChanged(nameof(CanSynchronize));

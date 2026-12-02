@@ -359,12 +359,13 @@ public sealed class FullReadEvidenceReviewTests
     private static FullReadEvidenceReviewPlan MediaPlan()
     {
         var nextId = 300;
+        AiEvidence[] extractionEvidence = [.. Evidence, new("read-image", "[图片]")];
         var draft = FullReadFindings.Parse("""
             {"findings":[
               {"text":"已读图片中的合成事实。","sources":[{"message_id":"read-image","quote":null}]},
               {"text":"图文混合的合成事实。","sources":[{"message_id":"source-one","quote":"周五开放"},{"message_id":"read-image","quote":null}]},
               {"text":"仅文字的合成事实。","sources":[{"message_id":"source-two","quote":"提交后保留回执。"}]}]}
-            """, Evidence, new HashSet<string>(StringComparer.Ordinal) { "read-image" }, ref nextId);
+            """, extractionEvidence, new HashSet<string>(StringComparer.Ordinal) { "read-image" }, ref nextId);
         return FullReadFindings.PrepareEvidenceReview(draft, Evidence);
     }
 

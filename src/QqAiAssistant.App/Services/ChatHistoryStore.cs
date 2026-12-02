@@ -49,6 +49,10 @@ public sealed record ChatHistoryTurn(string TurnId, string Question, string Answ
     public ChatHistoryScope? ContextScope { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ChatHistoryProcessingStep[]? ProcessingSteps { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public FullReadAnswerDraft? AnswerDraft { get; init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReviewFeedback { get; init; }
 }
 
 public sealed record ChatHistoryMediaScope(string[] AttachmentIds, bool QqImages, bool QqFiles)
@@ -149,7 +153,11 @@ internal static class ChatHistoryCodec
             return length == source.Text.Length ? source : source with
             { Text = source.Text[..length] + "\n[历史引用摘录；完整解析正文保存在本机附件缓存。]" };
         }).ToArray() };
+        turn = DropInvalidAnswerDraft(turn);
         var json = JsonSerializer.Serialize(new Envelope(1, turn), Options);
+        // Retain the full textual answer if the additional presentation hits the existing per-turn storage limit.
+        if (turn.AnswerDraft is not null && Encoding.UTF8.GetByteCount(json) > EncryptedMessageArchive.MaximumChatTurnBytes)
+            json = JsonSerializer.Serialize(new Envelope(1, turn with { AnswerDraft = null }), Options);
         if (Encoding.UTF8.GetByteCount(json) > EncryptedMessageArchive.MaximumChatTurnBytes)
             throw new InvalidDataException("Chat history turn exceeds its storage budget.");
         return json;
@@ -162,7 +170,35 @@ internal static class ChatHistoryCodec
         if (envelope.SchemaVersion != 1 || envelope.Turn is null) throw new InvalidDataException("Unsupported chat history version.");
         var turn = envelope.Turn;
         Validate(turn, accountId);
-        return turn;
+        return DropInvalidAnswerDraft(turn);
+    }
+
+    private static ChatHistoryTurn DropInvalidAnswerDraft(ChatHistoryTurn turn)
+    {
+        if (turn.AnswerDraft is not { } draft) return turn;
+        if (turn.Status != ChatHistoryTurnStatus.Completed || turn.PublicWebSources is not null ||
+            draft.Findings is not { Count: > 0 } || draft.Sections is null ||
+            draft.Overview is not { Count: > 0 } || draft.DuplicateGroups is null)
+            return turn with { AnswerDraft = null };
+        var sourceIds = turn.Sources.Select(source => source.MessageId).ToHashSet(StringComparer.Ordinal);
+        var findingIds = new HashSet<string>(StringComparer.Ordinal);
+        var sourcedFindingIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var finding in draft.Findings)
+        {
+            if (finding is null || string.IsNullOrWhiteSpace(finding.Id) || !findingIds.Add(finding.Id) ||
+                string.IsNullOrWhiteSpace(finding.Text) || finding.Sources is null ||
+                finding.Sources.Any(source => source is null || !sourceIds.Contains(source.MessageId)))
+                return turn with { AnswerDraft = null };
+            if (finding.Sources.Count > 0) sourcedFindingIds.Add(finding.Id);
+        }
+        bool Known(IReadOnlyList<string>? ids) => ids is { Count: > 0 } && ids.All(findingIds.Contains);
+        var groupMembers = new HashSet<string>(StringComparer.Ordinal);
+        return draft.Sections.All(section => section is not null && section.Title is not null && Known(section.FindingIds)) &&
+               draft.Overview.All(item => item is not null && !string.IsNullOrWhiteSpace(item.Text) && Known(item.FindingIds) &&
+                   item.FindingIds.Any(sourcedFindingIds.Contains)) &&
+               draft.DuplicateGroups.All(group => group is not null && findingIds.Contains(group.PrimaryId) &&
+                   groupMembers.Add(group.PrimaryId) && Known(group.DuplicateIds) && group.DuplicateIds.All(groupMembers.Add))
+            ? turn : turn with { AnswerDraft = null };
     }
     private static readonly HashSet<string> AllowedProcessingStepKinds = new(StringComparer.Ordinal)
     {
@@ -195,6 +231,9 @@ internal static class ChatHistoryCodec
         }
         if (turn.Sources.Any(source => source is null || source.MessageId is null || source.Text is null))
             throw new InvalidDataException("Invalid chat history sources.");
+        if (turn.ReviewFeedback is { } feedback && (turn.Status != ChatHistoryTurnStatus.Completed ||
+            string.IsNullOrWhiteSpace(feedback) || feedback.Length > 256 || feedback.Contains('\0')))
+            throw new InvalidDataException("Invalid chat history review feedback.");
         if (turn.PublicWebSources is { } webSources &&
             (turn.Status != ChatHistoryTurnStatus.Completed || turn.Sources.Length != 0 || turn.Scope is not null ||
              webSources.Length > AnswerLinkPolicy.MaximumPublicSources ||

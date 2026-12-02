@@ -23,7 +23,8 @@ public sealed class FullReadGeneralizationLiveValidationFactAttribute : FactAttr
 
 /// <summary>
 /// Reads only synthetic-input.json, never the independently frozen expected results.
-/// Each question gets an isolated scope, one extraction, at most one quote repair and one review.
+/// Each question gets an isolated scope, one extraction and at most one quote repair.
+/// The runner explicitly requests one review when the completed answer contains findings.
 /// Success here means structural completion only; a separate reviewer assesses semantic quality.
 /// </summary>
 public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper output)
@@ -143,6 +144,7 @@ public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper 
             return Task.CompletedTask;
         });
         FullReadAiResult? result = null;
+        FullReadAiResult? reviewed = null;
         Exception? failure = null;
         AiQuestionBudgetStatus? failureBudget = null;
         var structurallyCompleted = false;
@@ -165,7 +167,6 @@ public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper 
             // This runner is deliberately one original request, not a multi-batch benchmark.
             Assert.Equal(1, prepared.Preview.OriginalBatchCount);
             Assert.Equal(1, prepared.Preview.KnownOriginalRequests);
-            Assert.Equal(1, prepared.Preview.KnownReviewRequests);
             Assert.Equal(messages.Count, prepared.Preview.MessageCount);
             result = await service.ExecutePreparedAsync(prepared, cancellationToken: timeout.Token);
 
@@ -191,14 +192,31 @@ public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper 
             Assert.False(string.IsNullOrWhiteSpace(result.Completion.Answer));
             Assert.Equal(messages.Count, result.TotalMessages);
             Assert.Equal(messages.Count, result.ProcessedMessages);
-            Assert.InRange(result.RequestCount, 2, 3);
-            Assert.Equal(1, result.ReviewRequestCount);
+            Assert.InRange(result.RequestCount, 1, 3);
+            Assert.Equal(0, result.ReviewRequestCount);
             Assert.Equal(client.Calls, result.RequestCount);
             Assert.Equal(result.RequestCount, result.UsageReportedRequests);
             Assert.NotNull(result.TokenUsage);
             Assert.True(result.FindingCount is >= 0);
             var allowedIds = messages.Select(message => message.MessageId).ToHashSet(StringComparer.Ordinal);
             Assert.All(result.SourceEvidence, source => Assert.Contains(source.MessageId, allowedIds));
+            if (result.FindingCount > 0)
+            {
+                var snapshot = Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot);
+                client.AllowManualReview();
+                reviewed = await snapshot.ReviewAsync(timeout.Token);
+                await WriteJsonNewAsync(directory, "review-result.json", reviewed);
+                Assert.Equal(1, reviewed.ReviewRequestCount);
+                Assert.Equal(1, reviewed.RequestCount);
+                Assert.Equal(1, reviewed.UsageReportedRequests);
+                Assert.Equal(result.RequestCount + reviewed.RequestCount, client.Calls);
+                Assert.Equal(messages.Count, reviewed.ProcessedMessages);
+                Assert.All(reviewed.SourceEvidence, source => Assert.Contains(source.MessageId, allowedIds));
+            }
+            else
+            {
+                Assert.Null(result.ReviewSnapshot);
+            }
             Assert.Equal(1, store.ScopedReads);
             Assert.Equal(0, store.UnscopedReads);
             structurallyCompleted = true;
@@ -228,9 +246,13 @@ public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper 
             watch.Stop();
             manager.Revoke();
         }
+        var usage = new AiTokenUsageAccumulator();
+        usage.Add(result?.TokenUsage);
+        usage.Add(reviewed?.TokenUsage);
         var outcome = new QuestionOutcome(question, structurallyCompleted, startedAt, DateTimeOffset.UtcNow,
-            watch.Elapsed.TotalSeconds, client.Calls, callbackAttempts, result?.TokenUsage,
-            result?.BudgetStatus ?? failureBudget, failure is null ? null : failure.GetType().Name + ": " + failure.Message);
+            watch.Elapsed.TotalSeconds, client.Calls, callbackAttempts, usage.Usage,
+            result?.BudgetStatus, reviewed?.BudgetStatus, failureBudget,
+            failure is null ? null : failure.GetType().Name + ": " + failure.Message);
         await WriteJsonNewAsync(directory, "receipt.json", outcome);
         output.WriteLine($"{name}: structural completion={structurallyCompleted}; calls={client.Calls}; {watch.Elapsed.TotalSeconds:F1}s");
         return outcome;
@@ -319,7 +341,8 @@ public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper 
     private sealed record CapturedMaterial(IReadOnlyList<CanonicalMessage> Messages, IReadOnlyList<CanonicalIdMapping> Mapping);
     private sealed record QuestionOutcome(string Question, bool StructurallyCompleted, DateTimeOffset StartedAtUtc,
         DateTimeOffset CompletedAtUtc, double ElapsedSeconds, int ActualModelCalls, int BeforeRequestAttempts,
-        AiTokenUsage? TokenUsage, AiQuestionBudgetStatus? BudgetStatus, string? Failure);
+        AiTokenUsage? TokenUsage, AiQuestionBudgetStatus? BudgetStatus,
+        AiQuestionBudgetStatus? ManualReviewBudgetStatus, AiQuestionBudgetStatus? FailureBudgetStatus, string? Failure);
 
     private sealed class FixedTimeProvider(DateTimeOffset asOf) : TimeProvider
     {
@@ -349,6 +372,9 @@ public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper 
         public int Calls { get; private set; }
         private bool _repaired;
         private bool _reviewed;
+        private bool _noFindingsAnswer;
+        private bool _manualReviewRequested;
+        internal void AllowManualReview() => _manualReviewRequested = true;
         public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
             _inner.GetModelsAsync(cancellationToken);
         public long GetInputUtf8ByteUpperBound(AiRequest request) => _inner.GetInputUtf8ByteUpperBound(request);
@@ -356,13 +382,16 @@ public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper 
         public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (Calls >= 3 || _reviewed ||
-                (Calls == 0 ? request.FullReadResponse != FullReadResponseKind.Findings || request.IsQuoteRepair
-                    : request.IsEvidenceReview ? false
-                    : !request.IsQuoteRepair || _repaired || request.FullReadResponse != FullReadResponseKind.Findings))
-                throw new InvalidOperationException("Only one extraction, one optional quote repair and one evidence review are permitted; splitting, arrangement and retries are forbidden.");
+            var allowed = Calls == 0 ? FullReadReviewTestReply.IsExtraction(request)
+                : _reviewed || _noFindingsAnswer ? false
+                : _manualReviewRequested ? request.IsEvidenceReview
+                : request.IsNoFindingsAnswer ||
+                  request.FullReadResponse == FullReadResponseKind.Findings && request.IsQuoteRepair && !_repaired;
+            if (Calls >= 3 || !allowed)
+                throw new InvalidOperationException("Only one extraction, one optional quote repair and either an explicitly requested review or a no-findings answer are permitted.");
             _repaired |= request.IsQuoteRepair;
             _reviewed |= request.IsEvidenceReview;
+            _noFindingsAnswer |= request.IsNoFindingsAnswer;
             Assert.Equal(Model, request.ModelId);
             Assert.Equal(Effort, request.ReasoningEffort);
             Assert.Empty(request.ConversationTurns);
@@ -380,7 +409,7 @@ public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper 
             var started = DateTimeOffset.UtcNow;
             var watch = Stopwatch.StartNew();
             Calls++;
-            output.WriteLine($"{Path.GetFileName(directory)} {prefix}: {(request.IsEvidenceReview ? "evidence review" : request.IsQuoteRepair ? "quote repair" : "original extraction")} started.");
+            output.WriteLine($"{Path.GetFileName(directory)} {prefix}: {request.FullReadResponse}{(request.IsQuoteRepair ? " (quote repair)" : "")} started.");
             try
             {
                 var response = await _inner.CompleteAsync(request, cancellationToken);

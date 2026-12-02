@@ -196,6 +196,7 @@ public static class LocalAiRequestSizer
                         source_label = evidence.SourceLabel
                     })
                 }, Options);
+        body = FullReadPrompt.AddReadOnlyOverlap(body, request);
         body = ReplyEvidenceTransport.AddToBody(body, request);
         body = BackgroundGroupBindingTransport.AddToBody(body, request);
         if (request.IsQuoteRepair)

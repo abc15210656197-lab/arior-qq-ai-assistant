@@ -85,6 +85,37 @@ public sealed class AcademicReadingOptionsTests
     }
 
     [Fact]
+    public void LegacyChatReviewFieldsAreIgnoredWhenLoadingSavedGroupRules()
+    {
+        const string account = "10001";
+        using var fixture = new ArchiveFixture();
+        var store = fixture.Open();
+        var rules = AcademicReadingRule.Defaults();
+        rules[0] = rules[0] with { Reading = AcademicReadingOptions.OfficialDefaults with { VerifyWithAi = false } };
+        store.SaveReadingRules(rules, Ids(), Ids(), Now);
+        var (payload, _) = fixture.Archive.ReadAcademicWorkflowState(account);
+        var legacy = JsonNode.Parse(payload!)!;
+        var legacyRules = legacy["ReadingRules"]!.AsArray();
+        legacyRules[0]!["ReviewAnswers"] = true;
+        legacyRules[1]!["review_answers"] = "obsolete";
+        fixture.Archive.WriteAcademicWorkflowState(account, payload, legacy.ToJsonString(), [], []);
+
+        store = fixture.Open();
+        var loaded = store.ReadReadingRules();
+        Assert.True(loaded[0].VerifiesExtractionWithProgram);
+        Assert.False(loaded[0].VerifiesExtractionWithAi);
+        Assert.False(loaded[1].VerifiesExtractionWithProgram);
+        Assert.False(loaded[1].VerifiesExtractionWithAi);
+        loaded[0] = loaded[0] with { Name = "课程通知" };
+        store.SaveReadingRules(loaded, Ids(), Ids(), Now);
+
+        var (saved, _) = fixture.Archive.ReadAcademicWorkflowState(account);
+        var savedRules = JsonNode.Parse(saved!)!["ReadingRules"]!.AsArray();
+        Assert.False(savedRules[0]!.AsObject().ContainsKey("ReviewAnswers"));
+        Assert.False(savedRules[1]!.AsObject().ContainsKey("review_answers"));
+    }
+
+    [Fact]
     public void SameComparesTheEffectiveOptions()
     {
         var rule = AcademicReadingRule.Defaults()[0];

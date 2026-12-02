@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Presentation;
@@ -29,6 +30,13 @@ public static class AnswerPresentationBuilder
         IReadOnlyList<AiPublicWebSource>? webSources = null) =>
         Build(answer, sources, streaming: false, webSources);
 
+    public static PresentationDocument Build(FullReadAnswerDraft draft, IReadOnlyList<AiEvidence>? sources = null,
+        IReadOnlyList<AiPublicWebSource>? webSources = null)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        return Build(string.Empty, sources, streaming: false, webSources, draft);
+    }
+
     internal static PresentationDocument BuildStreaming(string answer) => Build(answer, null, streaming: true, null);
 
     // Ids of alias-shaped text that the cited sources themselves contain, in their text or label.
@@ -47,7 +55,7 @@ public static class AnswerPresentationBuilder
     }
 
     private static PresentationDocument Build(string answer, IReadOnlyList<AiEvidence>? sources, bool streaming,
-        IReadOnlyList<AiPublicWebSource>? webSources)
+        IReadOnlyList<AiPublicWebSource>? webSources, FullReadAnswerDraft? draft = null)
     {
         answer ??= string.Empty;
         // Request-local transport ids mean nothing to the reader. A streaming draft is not restored yet, so
@@ -56,12 +64,10 @@ public static class AnswerPresentationBuilder
         // from an answer saved before ids written without the prefix were restored: hidden and disclosed.
         var hiddenIds = 0;
         var sourceLiterals = streaming ? null : SourceLiterals(sources);
-        var original = answer;
-        answer = CitationAliasTransport.TransportIdRun.Replace(answer, match =>
+        string CleanChunk(string chunk) => CitationAliasTransport.TransportIdRun.Replace(chunk, match =>
         {
-            // The id inside a citation token is the citation itself (rendered as a numbered placeholder while
-            // streaming), not stray text: removing it turned every live citation into "未核实引用".
-            if (streaming && original.AsSpan(0, match.Index).TrimEnd().EndsWith("message_id:", StringComparison.Ordinal)) return match.Value;
+            // Leave the placeholder in an in-progress citation until the final answer restores it.
+            if (streaming && chunk.AsSpan(0, match.Index).TrimEnd().EndsWith("message_id:", StringComparison.Ordinal)) return match.Value;
             var ids = match.Groups["id"].Captures.Select(capture => capture.Value).ToArray();
             if (sourceLiterals is not null && ids.Any(sourceLiterals.Contains)) return match.Value;
             hiddenIds += ids.Length;
@@ -75,6 +81,7 @@ public static class AnswerPresentationBuilder
 
         var citations = new Dictionary<string, PresentationCitation>(StringComparer.Ordinal);
         var publicSources = AnswerLinkPolicy.CapturePublicSources(webSources);
+        var publicReferences = new HashSet<string>(StringComparer.Ordinal);
         var sections = new List<PresentationSection>();
         var pending = new List<string>();
         string? heading = null;
@@ -231,39 +238,92 @@ public static class AnswerPresentationBuilder
             pending.Clear();
         }
 
-        // StringReader avoids a second complete split array for oversized but otherwise valid answers.
-        using var reader = new StringReader(answer);
-        while (reader.ReadLine() is { } line)
+        void AppendMarkdown(string markdown)
         {
-            var nextHeading = GetHeading(line);
-            if (nextHeading is not null)
+            markdown = CleanChunk(markdown);
+            if (publicSources.Length != 0)
+                foreach (Match match in SourceUrlPattern.Matches(markdown))
+                    publicReferences.Add(AnswerLinkPolicy.PublicSourceIdentity(TrimUrlPunctuation(match.Value)));
+
+            // StringReader avoids a second complete split array for oversized but otherwise valid answers.
+            using var reader = new StringReader(markdown);
+            while (reader.ReadLine() is { } line)
             {
-                FinishSection();
-                heading = nextHeading;
+                var nextHeading = GetHeading(line);
+                if (nextHeading is not null)
+                {
+                    FinishSection();
+                    heading = nextHeading;
+                }
+                else if (!string.IsNullOrWhiteSpace(line)) pending.Add(line);
+                // Preserve one blank line as a boundary between adjacent tables.
+                else if (pending.Count > 0 && pending[^1].Length != 0) pending.Add(string.Empty);
             }
-            else if (!string.IsNullOrWhiteSpace(line)) pending.Add(line);
-            // A blank line is kept once as a boundary (two tables are not merged); it renders nothing.
-            else if (pending.Count > 0 && pending[^1].Length != 0) pending.Add(string.Empty);
+            FinishSection();
+            heading = null;
         }
-        FinishSection();
+
+        List<PresentationSection>? overviewSections = null;
+        PresentationFullReadDraft? fullReadDraft = null;
+        if (draft is null)
+        {
+            AppendMarkdown(answer);
+        }
+        else
+        {
+            var byId = draft.Findings.ToDictionary(finding => finding.Id, StringComparer.Ordinal);
+            var duplicates = draft.DuplicateGroups.ToDictionary(group => group.PrimaryId, group => group.DuplicateIds, StringComparer.Ordinal);
+            var duplicateIds = draft.DuplicateGroups.SelectMany(group => group.DuplicateIds).ToHashSet(StringComparer.Ordinal);
+            var overviewMarkdown = "## " + FullReadFindings.OverviewHeading + "\n\n" + string.Join("\n",
+                draft.Overview.Select(item => "- " + FullReadFindings.RenderOverviewItem(item, byId)));
+            AppendMarkdown(overviewMarkdown);
+            overviewSections = new List<PresentationSection>(sections);
+
+            sections.Add(new PresentationSection(FullReadFindings.DraftHeading, [], [], []));
+            var draftSections = new List<PresentationFullReadSection>();
+            foreach (var section in FullReadFindings.NormalizeSections(draft.Findings, draft.Sections))
+            {
+                var primaryIds = section.FindingIds.Where(id => !duplicateIds.Contains(id)).ToArray();
+                if (primaryIds.Length == 0) continue;
+                var title = CleanChunk(section.Title);
+                sections.Add(new PresentationSection(title, [], [], []));
+                var findings = new List<PresentationFullReadFinding>(primaryIds.Length);
+                foreach (var id in primaryIds)
+                {
+                    var primary = ReadFinding(id);
+                    var forwards = duplicates.TryGetValue(id, out var duplicateGroup) ? duplicateGroup : [];
+                    findings.Add(primary with { Duplicates = forwards.Select(ReadFinding).ToArray() });
+                }
+                draftSections.Add(new(title, findings));
+            }
+            fullReadDraft = new(draft.Findings.Count, draftSections);
+
+            PresentationFullReadFinding ReadFinding(string id)
+            {
+                var start = sections.Count;
+                AppendMarkdown(FullReadFindings.RenderFinding(byId[id]));
+                return new(sections.GetRange(start, sections.Count - start), []);
+            }
+        }
         if (streaming) return new PresentationDocument(sections, [], string.Empty);
         if (publicSources.Length != 0)
         {
-            var referenced = SourceUrlPattern.Matches(answer).Select(match => AnswerLinkPolicy.PublicSourceIdentity(TrimUrlPunctuation(match.Value)))
-                .ToHashSet(StringComparer.Ordinal);
-            var selected = publicSources.Where(source => source.WasOpened || referenced.Contains(AnswerLinkPolicy.PublicSourceIdentity(source.Url))).ToArray();
+            var selected = publicSources.Where(source => source.WasOpened || publicReferences.Contains(AnswerLinkPolicy.PublicSourceIdentity(source.Url))).ToArray();
             var resources = selected.Length == 0 ? publicSources.Take(4) : selected;
-            sections.Add(new(null, [], [], resources.Select(source =>
+            var publicResources = new PresentationSection(null, [], [], resources.Select(source =>
             {
                 var parsed = AnswerLinkPolicy.TryGetWebUri(source.Url, out var pubUri) ? pubUri : null;
                 return new PresentationResource(LinkDisplayFormatter.FormatCardTitle(source.Title, parsed, maxLength: 36),
                     source.Url, source.WasOpened ? "web" : "搜索出处", 0);
-            }).ToArray()));
+            }).ToArray());
+            sections.Add(publicResources);
+            overviewSections?.Add(publicResources);
         }
         var resultCitations = citations.Values.OrderBy(value => value.Number).ToArray();
-        return new PresentationDocument(sections, resultCitations, BuildCopyText(sections, resultCitations))
+        return new PresentationDocument(overviewSections ?? sections, resultCitations, BuildCopyText(sections, resultCitations))
         {
-            Notice = hiddenIds == 0 ? string.Empty : $"有 {hiddenIds} 处内部引用编号未能还原为原文出处，已隐藏。"
+            Notice = hiddenIds == 0 ? string.Empty : $"有 {hiddenIds} 处内部引用编号未能还原为原文出处，已隐藏。",
+            FullReadDraft = fullReadDraft
         };
     }
 

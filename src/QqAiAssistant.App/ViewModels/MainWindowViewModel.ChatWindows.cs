@@ -89,7 +89,6 @@ public sealed partial class MainWindowViewModel
     internal void ConfigureChatAcademicContext(AcademicWorkflowController workflow)
     {
         _academicFeedback = workflow;
-        UseRuleGroupReviewDefaults(workflow);
     }
 
     internal void CopyChatConnectionStatusFrom(MainWindowViewModel source)

@@ -251,11 +251,8 @@ public sealed class StructuredOutputAndAppendOnlyTests
     public void OneMillionWindowPlanningBudgetIsCappedAt600KWithoutPerGroupHardIsolation()
     {
         Assert.Equal(600_000, RequestTokenEstimator.PlanningInputTokenBudget1M);
-        Assert.Equal(500_000, RequestTokenEstimator.PlanningInputTokenBudget1MWithReview);
-        Assert.Equal(600_000, RequestTokenEstimator.PlanningInputTokenBudgetForCodex(CodexCliAiClient.ModelId, evidenceReview: false));
-        Assert.Equal(500_000, RequestTokenEstimator.PlanningInputTokenBudgetForCodex(CodexCliAiClient.ModelId, evidenceReview: true));
-        Assert.Equal(600_000, RequestTokenEstimator.PlanningInputTokenBudgetForCodex("gpt-6-luna", evidenceReview: false));
-        Assert.Equal(500_000, RequestTokenEstimator.PlanningInputTokenBudgetForCodex("gpt-6-luna", evidenceReview: true));
+        Assert.Equal(600_000, RequestTokenEstimator.PlanningInputTokenBudgetForCodex(CodexCliAiClient.ModelId));
+        Assert.Equal(600_000, RequestTokenEstimator.PlanningInputTokenBudgetForCodex("gpt-6-luna"));
     }
 
     // -------------------------------------------------------------------------

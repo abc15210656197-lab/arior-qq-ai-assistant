@@ -199,15 +199,16 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         public long GetInputUtf8ByteUpperBound(AiRequest request)
         {
             if (request.IsMemoryEditing || request.EnablePublicWeb || request.IsNoFindingsAnswer) return TextInputBound(request, null, default);
+            var archiveTextOnly = IsArchiveTextOnly(request);
             var wire = request.IsAcademicScheduleReview ? request :
-                _citations.CreateCitations(request, request.IsTextOnlyVerification ? null : MediaSourceIds).WireRequest;
-            return checked(TextInputBound(wire, _memory, request.IsTextOnlyVerification ? default : MediaOffer) + Images(request).Sum(asset =>
+                _citations.CreateCitations(request, archiveTextOnly ? null : MediaSourceIds).WireRequest;
+            return checked(TextInputBound(wire, _memory, archiveTextOnly ? default : MediaOffer) + Images(request).Sum(asset =>
                 asset.InputTokenUpperBound + ((long)asset.EncodedBytes.Length + 2) / 3 * 4 + 512));
         }
 
         private long InputLimit => InputUtf8ByteLimit(owner._provider, options, MediaOffer);
 
-        public long GetInputUtf8ByteLimit(AiRequest request) => request.IsMemoryEditing || request.IsTextOnlyArchiveStage
+        public long GetInputUtf8ByteLimit(AiRequest request) => request.IsMemoryEditing || IsArchiveTextOnly(request)
             ? InputUtf8ByteLimit(owner._provider, options, default) : InputLimit;
 
         public int GetPlanningInputByteBudget(int requestedBudget)
@@ -237,18 +238,24 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 if (ReasoningEffortPolicy.Resolve(owner._provider == "qwen", captured.ModelId, captured.ReasoningEffort) != options.ReasoningEffort)
                     throw Failure("harness_question_changed");
                 IReadOnlyList<HarnessImageAsset> selectedImages = captured.IsMemoryEditing || captured.IsKnowledgeReading ? [] : Images(captured);
+                var archiveTextOnly = IsArchiveTextOnly(captured);
                 // The review claims already refer to the academic wire's m1/m2 IDs and validate those same IDs in the reply.
                 var citations = captured.IsMemoryEditing || captured.IsKnowledgeReading || captured.EnablePublicWeb ||
                     captured.IsAcademicScheduleReview || captured.IsNoFindingsAnswer
-                    ? null : _citations.CreateCitations(captured, captured.IsTextOnlyVerification ? null : MediaSourceIds);
+                    ? null : _citations.CreateCitations(captured, archiveTextOnly ? null : MediaSourceIds);
                 var wire = citations?.WireRequest ?? captured;
-                var textOnly = captured.IsChatRouting || captured.IsMemoryEditing || captured.IsKnowledgeReading ||
-                    captured.FullReadResponse == FullReadResponseKind.Arrangement || captured.IsTextOnlyArchiveStage ||
-                    captured.IsAcademicScheduleReview;
-                var imageView = !textOnly && _imageMaterials is not null ? new HarnessImageMaterialView(_imageMaterials, citations!.WireSourceId) : null;
+                var textOnlyProviderOrigin = captured.IsChatRouting || captured.IsMemoryEditing || archiveTextOnly;
+                var textOnly = textOnlyProviderOrigin || captured.IsKnowledgeReading || captured.IsAcademicScheduleReview;
+                var overlapOnly = captured.Evidence.Where(item => item.IsReadOnlyOverlapContext)
+                    .Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
+                var imageView = !textOnly && _imageMaterials is not null
+                    ? new HarnessImageMaterialView(_imageMaterials, citations!.WireSourceId, overlapOnly) : null;
                 // Without an offered page tool the file list must not advertise page images either.
                 var fileView = !textOnly && options.FileMaterials is { Items.Count: > 0 } selectedFiles
-                    ? new HarnessFileMaterialView(selectedFiles, citations!.WireSourceId, MediaOffer.PageImages ? imageView : null) : null;
+                    ? new HarnessFileMaterialView(selectedFiles, citations!.WireSourceId, MediaOffer.PageImages ? imageView : null, overlapOnly) : null;
+                if (fileView?.Items.Count == 0) fileView = null;
+                var offer = new HarnessMediaOffer(MediaOffer.Images && imageView is { Items.Count: > 0 },
+                    fileView is not null, fileView?.SupportsPageImages == true);
                 var parts = new List<object> { new { type = "text", text = BuildText(wire, _memory) } };
                 foreach (var asset in selectedImages)
                 {
@@ -262,7 +269,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 }
                 var partsPayload = JsonSerializer.SerializeToUtf8Bytes(parts);
                 if (partsPayload.Length > LocalAiClient.MaximumRequestBytes - 65536) throw Failure("input_too_large");
-                var systemText = SystemInstructions(wire, wire.IsMemoryEditing || wire.IsTextOnlyArchiveStage ? default : MediaOffer);
+                var systemText = SystemInstructions(wire, offer);
                 var systemBytes = Encoding.UTF8.GetByteCount(systemText);
                 var stopwatch = Stopwatch.StartNew();
                 var audit = TokenAuditEvents.Current is { Enabled: true }
@@ -287,7 +294,8 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                                     effectiveProgress.Report(new(0, "") { Stage = value.Text });
                             }), token).ConfigureAwait(false),
                         effectiveToken, imageView, fileView,
-                        textOnlyProviderOrigin: captured.IsChatRouting || captured.IsMemoryEditing || captured.IsTextOnlyArchiveStage,
+                         textOnlyProviderOrigin: textOnlyProviderOrigin,
+                         allowSizeRecovery: AllowsSizeRecovery(captured),
                         singleCallOutputTokens: captured.IsNoFindingsAnswer
                             ? owner._provider == "qwen" && QwenAiDefaults.IsApprovedModel(options.ModelId)
                                 ? Math.Min(options.MaximumOutputTokens, captured.MaximumOutputTokens ?? FullReadPrompt.NoFindingsAnswerMaximumOutputTokens)
@@ -325,6 +333,10 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                     throw;
                 }
             }
+            catch (LocalAiException error) when (request is not null && AllowsSizeRecovery(request) &&
+                (error.Code is "input_too_large" or "output_limit" or "response_too_large") &&
+                BudgetStatus is { State: HarnessBudgetState.Open, PendingReservationTokens: 0, UncertainReservedTokens: 0 })
+            { throw; }
             catch { FailQuestion(); throw; }
             finally { _calls.Release(); }
         }
@@ -383,12 +395,12 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             IReadOnlyList<AiEvidence> evidence, bool images,
             Func<IHarnessEngineClient, string, string, CancellationToken, Task<HarnessEngineAnswer>> run, CancellationToken token,
             HarnessImageMaterialView? imageView = null, HarnessFileMaterialView? fileView = null,
-            bool textOnlyProviderOrigin = false, int? singleCallOutputTokens = null)
+            bool textOnlyProviderOrigin = false, bool allowSizeRecovery = false, int? singleCallOutputTokens = null)
         {
             EnsureCurrent();
             var isolatedTextTurn = singleCallOutputTokens.HasValue;
             var material = options.EnablePublicWeb ? owner._materials.RegisterPublicWebSet(options.ScopeGeneration, token) :
-                options.ExplicitInputIds is not null || isolatedTextTurn ? owner._materials.RegisterEmptySet(options.ScopeGeneration, token) :
+                options.ExplicitInputIds is not null || textOnlyProviderOrigin ? owner._materials.RegisterEmptySet(options.ScopeGeneration, token) :
                 owner._materials.RegisterMaterialSet(options.ScopeGeneration, evidence, imageView, fileView);
             owner._gateway.SetImageMaterials(lease, imageView);
             var checkpoint = Hash("checkpoint-v1|" + Fingerprint() + "|" + identity);
@@ -405,7 +417,18 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 var session = await engine.CreateSessionAsync("授权材料问答", token).ConfigureAwait(false);
                 var message = "msg_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + Guid.NewGuid().ToString("N");
                 owner._gateway.RegisterAlias(lease, session, message, textOnlyProviderOrigin, singleCallOutputTokens);
-                var answer = await run(engine, session, message, token).ConfigureAwait(false);
+                HarnessEngineAnswer answer;
+                try { answer = await run(engine, session, message, token).ConfigureAwait(false); }
+                catch (LocalAiException error) when (allowSizeRecovery && !token.IsCancellationRequested)
+                {
+                    if (owner._gateway.WasInputSizeRejected(lease, session, message))
+                        throw Failure("input_too_large");
+                    if (error.Code == "engine_response_size")
+                        throw Failure("response_too_large");
+                    throw;
+                }
+                if (allowSizeRecovery && owner._gateway.WasInputSizeRejected(lease, session, message))
+                    throw Failure("input_too_large");
                 EnsureCurrent();
                 var status = BudgetStatus;
                 if (status.State != HarnessBudgetState.Open || status.PendingReservationTokens != 0 || status.UncertainReservedTokens != 0)
@@ -427,7 +450,8 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         private IReadOnlyList<HarnessImageAsset> Images(AiRequest request)
         {
             if (request.EvidenceKind != AiEvidenceKind.Original || request.IsTextOnlyArchiveStage) return [];
-            var ids = request.Evidence.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
+            var ids = request.Evidence.Where(item => !item.IsReadOnlyOverlapContext)
+                .Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
             return (options.Assets ?? []).Where(asset => ids.Contains(asset.SourceEvidenceId)).ToArray();
         }
         private string Fingerprint() => options.ScopeGeneration.ToString("N") + "|" + owner._provider + "|" + options.ModelId + "|" +
@@ -458,6 +482,13 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             finally { _calls.Release(); _lifetime.Dispose(); }
         }
     }
+
+    private static bool AllowsSizeRecovery(AiRequest request) =>
+        request.FullReadResponse is FullReadResponseKind.Findings or FullReadResponseKind.EvidenceReview or FullReadResponseKind.Arrangement ||
+        request.IsAcademicCommunityExtraction;
+
+    private static bool IsArchiveTextOnly(AiRequest request) =>
+        request.IsTextOnlyArchiveStage || request.FullReadResponse == FullReadResponseKind.Arrangement;
 
     internal static string BuildText(AiRequest request, string? memory)
     {
@@ -509,7 +540,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         ? MemoryEditService.Instructions : request.IsKnowledgeReading
         ? LocalAiRequestSizer.KnowledgeReadingInstructions : request.IsAcademicScheduleReview
         ? AcademicExtractionWire.InstructionsFor(request) :
-        (request.FullReadResponse == FullReadResponseKind.Arrangement || request.IsTextOnlyArchiveStage ? FullReadPrompt.SystemInstructions(request) :
+        (IsArchiveTextOnly(request) ? FullReadPrompt.SystemInstructions(request) :
             Instructions(request.EvidenceKind, offer, request.FullReadResponse != FullReadResponseKind.None) +
             (request.FullReadResponse == FullReadResponseKind.Findings ? FullReadPrompt.SystemInstructions(request) : string.Empty)) +
         CitationAliasTransport.InstructionsFor(request) +

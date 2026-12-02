@@ -112,16 +112,22 @@ public sealed class AnswerSourceIntegrationTests
         var result = await new FullReadAiService(client, fixture.Planner)
             .AnswerAsync(fixture.Generation, Model, "课程文件和活动通知在哪里？");
 
-        Assert.Equal(3, Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction).Evidence.Count);
-        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        var extraction = Assert.Single(client.Requests);
+        Assert.True(FullReadReviewTestReply.IsExtraction(extraction));
+        Assert.Equal(3, extraction.Evidence.Count);
         Assert.Equal(3, result.ProcessedMessages);
-        Assert.Equal(2, result.RequestCount);
+        Assert.Equal(1, result.RequestCount);
         Assert.Equal(new[] { second.MessageId, first.MessageId },
             result.SourceEvidence.Select(source => source.MessageId));
         Assert.DoesNotContain(result.SourceEvidence, source => source.MessageId == unreferenced.MessageId);
         Assert.Collection(result.SourceEvidence,
             source => AssertSource(source, second, "活动通知", "https://campus.example.test/event", "网页"),
             source => AssertSource(source, first, "课程安排.pdf", "https://files.example.test/course.pdf", "群文件"));
+
+        var reviewed = await Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot).ReviewAsync();
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(result.SourceEvidence, reviewed.SourceEvidence);
+        Assert.Equal(result.Citations, reviewed.Citations);
     }
 
     [Theory]
@@ -157,7 +163,8 @@ public sealed class AnswerSourceIntegrationTests
         Assert.Contains(extraction.Evidence, item => item.Text.Contains(text, StringComparison.Ordinal));
         Assert.Contains(extraction.Evidence, item => item.Text == attachmentText);
         Assert.Equal(turns, extraction.ConversationTurns);
-        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
+        Assert.Null(result.ReviewSnapshot);
         var finalRequest = Assert.Single(client.Requests, request => request.FullReadResponse == FullReadResponseKind.NoFindingsAnswer);
         Assert.Same(finalRequest, client.Requests[^1]);
         using var context = JsonDocument.Parse(finalRequest.Question);
@@ -189,7 +196,7 @@ public sealed class AnswerSourceIntegrationTests
         Assert.DoesNotContain(previousAnswer, input, StringComparison.Ordinal);
         Assert.DoesNotContain(workspaceMemory, input, StringComparison.Ordinal);
         Assert.DoesNotContain(dynamicMemory, input, StringComparison.Ordinal);
-        Assert.Equal(3, result.RequestCount);
+        Assert.Equal(2, result.RequestCount);
         Assert.Equal(2, result.ProcessedMessages);
         Assert.Equal(answer, result.Completion.Answer);
         Assert.Empty(result.SourceEvidence);
@@ -209,7 +216,7 @@ public sealed class AnswerSourceIntegrationTests
         var client = new SyntheticClient(request =>
         {
             if (FullReadReviewTestReply.IsExtraction(request))
-                return Findings(request.Evidence.Select(source =>
+                return Findings(request.Evidence.Where(source => !source.IsReadOnlyOverlapContext).Select(source =>
                     Finding("合成通知", source.MessageId, new string('a', 32))).ToArray());
 
             Assert.Equal(FullReadResponseKind.Arrangement, request.FullReadResponse);
@@ -230,7 +237,7 @@ public sealed class AnswerSourceIntegrationTests
 
         var extractionCount = client.Requests.Count(FullReadReviewTestReply.IsExtraction);
         Assert.True(extractionCount > 1);
-        Assert.Equal(extractionCount, client.Requests.Count(request => request.IsEvidenceReview));
+        Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
         Assert.Contains(client.Requests, request => request.FullReadResponse == FullReadResponseKind.Arrangement);
         Assert.Equal(messages.Select(message => message.MessageId).Order(),
             result.SourceEvidence.Select(source => source.MessageId).Order());

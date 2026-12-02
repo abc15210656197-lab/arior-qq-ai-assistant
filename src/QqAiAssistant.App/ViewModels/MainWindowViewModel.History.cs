@@ -309,7 +309,13 @@ public sealed partial class MainWindowViewModel
         _currentHistorySession = session;
         _pendingHistoryTurn = null;
         if (_chatHistoryStore is null) return;
-        var stored = new ChatHistoryTurn(turn.TurnId, turn.Question, turn.Answer, turn.Citations,
+        ChatHistorySaveTask = PersistChatTurnAsync(session, ToStoredTurn(turn));
+    }
+
+    private static ChatHistoryTurn ToStoredTurn(ChatTurnViewModel turn)
+    {
+        var now = turn.CompletedAtUtc ?? DateTimeOffset.UtcNow;
+        return new ChatHistoryTurn(turn.TurnId, turn.Question, turn.Answer, turn.Citations,
             turn.EvidenceNotice, turn.ModelLabel, turn.Sources?.ToArray() ?? [], turn.ScopeSnapshot,
             turn.StartedAtUtc ?? now, now, turn.Elapsed.Ticks, turn.TokenUsage, turn.ModelRequests,
             turn.UsageReportedRequests, ChatHistoryTurnStatus.Completed)
@@ -319,9 +325,10 @@ public sealed partial class MainWindowViewModel
             PublicWebSources = turn.PublicWebSources,
             IsAcademicChatContext = turn.IsAcademicChatContext,
             ContextScope = turn.ContextScope,
-            ProcessingSteps = turn.ProcessingSteps is { Count: > 0 } steps ? steps.ToArray() : null
+            ProcessingSteps = turn.ProcessingSteps is { Count: > 0 } steps ? steps.ToArray() : null,
+            AnswerDraft = turn.AnswerDraft,
+            ReviewFeedback = turn.IsReviewed ? turn.ReviewFeedback : null
         };
-        ChatHistorySaveTask = PersistChatTurnAsync(session, stored);
     }
 
     private const string HistorySaveFailure = "历史保存失败；当前回答仍显示，尚未确认重启后可恢复。";
@@ -475,7 +482,10 @@ public sealed partial class MainWindowViewModel
         IsAcademicChatContext = turn.IsAcademicChatContext,
         Elapsed = TimeSpan.FromTicks(turn.ElapsedTicks), TokenUsage = turn.TokenUsage,
         ModelRequests = turn.ModelRequests, UsageReportedRequests = turn.UsageReportedRequests,
-        ProcessingSteps = turn.ProcessingSteps
+        ProcessingSteps = turn.ProcessingSteps,
+        AnswerDraft = turn.AnswerDraft,
+        ReviewFeedback = turn.ReviewFeedback,
+        IsReviewed = turn.ReviewFeedback is not null
     };
 
     private void RefreshHistoryCommands()

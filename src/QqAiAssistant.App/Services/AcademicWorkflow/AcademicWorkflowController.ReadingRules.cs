@@ -9,14 +9,6 @@ internal sealed partial class AcademicWorkflowController
     private Dictionary<string, AcademicReadingRule> _readingRulesByGroup = new(StringComparer.Ordinal);
     private string _readingRulesContext = Guid.NewGuid().ToString("N");
 
-    /// <summary>Whether a question over these group chats gets the review pass by default, from their rule groups.</summary>
-    internal bool ReviewsAnswersFor(IReadOnlyList<(string GroupId, string CategoryId)> groups)
-    {
-        var rules = Volatile.Read(ref _readingRules);
-        return groups.Count == 0 ? rules[^1].ReviewsAnswers :
-            groups.Any(group => AcademicReadingRule.For(rules, group.GroupId, group.CategoryId).ReviewsAnswers);
-    }
-
     /// <summary>What summarizing may read for a notice of this source, from its rule group (its mode's defaults if none).</summary>
     internal AcademicReadingOptions ReadingOptionsFor(AcademicSource source)
     {

@@ -69,7 +69,6 @@ public sealed partial class MainWindowViewModel
     {
         DisposeLearningSettings();
         _academicFeedback = workflow;
-        UseRuleGroupReviewDefaults(workflow);
         ClearAcademicFeedbackCommand = new AsyncRelayCommand(ClearAcademicFeedbackAsync, () => _hasAcademicFeedback);
         ConfigureLearningSettings();
         SubscribeLearningChanges(workflow);

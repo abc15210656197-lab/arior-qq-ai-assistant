@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
+using QqAiAssistant.App.Services;
 
 namespace QqAiAssistant.App.Services.LocalAi;
 
@@ -270,29 +271,47 @@ internal sealed class CodexCliScopedMedia : IDisposable
         (_fileCatalogComplete ? "" : "文件目录未完整列出。") +
         (_fileFailures == 0 ? "" : $"有 {_fileFailures} 个文件读取未完成，其内容模型没有看到。");
 
-    internal (string Answer, IReadOnlyList<AiEvidence> Sources) RestoreSourceIds(string answer, IReadOnlyList<AiEvidence> sources)
+    internal AnswerSourceMap? CaptureAnswerSourceMap() => _qqOrigins.Count == 0 ? null : new(_qqOrigins);
+
+    // Capture only the source lookup. Images, tools, and the rest of the question's media are disposed at completion.
+    internal sealed class AnswerSourceMap(IReadOnlyDictionary<string, (string MessageId, AiSourceMetadata Metadata)> origins)
     {
-        if (_qqOrigins.Count == 0) return (answer, sources);
-        var mapped = new Dictionary<string, AiEvidence>(StringComparer.Ordinal);
-        foreach (var source in sources)
+        internal FullReadAiResult RestoreSourceIds(FullReadAiResult result)
         {
-            var evidence = _qqOrigins.TryGetValue(source.MessageId, out var origin)
-                ? source with { MessageId = origin.MessageId, Metadata = origin.Metadata, LocalAttachment = null }
-                : source;
-            if (!mapped.TryGetValue(evidence.MessageId, out var existing))
+            var mapped = new Dictionary<string, AiEvidence>(StringComparer.Ordinal);
+            foreach (var source in result.SourceEvidence)
             {
-                mapped.Add(evidence.MessageId, evidence);
-                continue;
+                var evidence = origins.TryGetValue(source.MessageId, out var origin)
+                    ? source with { MessageId = origin.MessageId, Metadata = origin.Metadata, LocalAttachment = null }
+                    : source;
+                if (!mapped.TryGetValue(evidence.MessageId, out var existing))
+                {
+                    mapped.Add(evidence.MessageId, evidence);
+                    continue;
+                }
+                var metadata = existing.Metadata ?? evidence.Metadata;
+                if (metadata is null) continue;
+                var resources = (existing.Metadata?.Resources ?? []).Concat(evidence.Metadata?.Resources ?? []).Distinct().ToArray();
+                mapped[evidence.MessageId] = existing with
+                {
+                    Metadata = metadata with { Resources = resources },
+                    Text = existing.Text == evidence.Text ? existing.Text : existing.Text + "\n\n" + evidence.Text
+                };
             }
-            var metadata = existing.Metadata ?? evidence.Metadata;
-            if (metadata is null) continue;
-            var resources = (existing.Metadata?.Resources ?? []).Concat(evidence.Metadata?.Resources ?? []).Distinct().ToArray();
-            mapped[evidence.MessageId] = existing with { Metadata = metadata with { Resources = resources },
-                Text = existing.Text == evidence.Text ? existing.Text : existing.Text + "\n\n" + evidence.Text };
+            var answer = Citation.Replace(result.Completion.Answer, match => origins.TryGetValue(match.Groups[1].Value, out var origin)
+                ? "[message_id:" + origin.MessageId + "]" : match.Value);
+            var draft = result.AnswerDraft;
+            if (draft is not null)
+            {
+                var findings = draft.Findings.Select(finding =>
+                    new FullReadFinding(finding.Id, finding.Text,
+                        finding.Sources.Select(source => origins.TryGetValue(source.MessageId, out var origin)
+                            ? source with { MessageId = origin.MessageId } : source).ToArray())
+                    { HasUnverifiedQuotes = finding.HasUnverifiedQuotes }).ToArray();
+                draft = new FullReadAnswerDraft(findings, draft.Sections, draft.Overview, draft.DuplicateGroups);
+            }
+            return result with { Completion = result.Completion with { Answer = answer }, SourceEvidence = mapped.Values.ToArray(), AnswerDraft = draft };
         }
-        var restored = Citation.Replace(answer, match => _qqOrigins.TryGetValue(match.Groups[1].Value, out var origin)
-            ? "[message_id:" + origin.MessageId + "]" : match.Value);
-        return (restored, mapped.Values.ToArray());
     }
 
     public void Dispose()

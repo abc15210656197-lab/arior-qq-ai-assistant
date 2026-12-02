@@ -43,7 +43,6 @@ public sealed class AcademicReadingRulesDragTests
         Assert.Equal(AcademicReadingMode.Excluded, exclusions.Mode);
         Assert.Equal(Muted, Assert.Single(exclusions.GroupIds));
         // An excluded chat never gets the review pass by default either.
-        Assert.False(exclusions.ReviewsAnswers);
         Assert.Throws<ArgumentException>(() => AcademicWorkflowStore.NormalizeReadingRules(
         [
             new("official", "官方通知", AcademicReadingMode.Official, "", ["academic"], [Muted]),

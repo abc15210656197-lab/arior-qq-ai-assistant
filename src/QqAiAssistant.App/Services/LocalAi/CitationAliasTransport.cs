@@ -22,6 +22,9 @@ internal sealed class CitationAliasTransport
         FullReadResponseKind.Findings => "\n本次输出使用发现清单JSON：sources中的message_id逐字复制本次原文或实际读取工具提供的编号，" +
             "不要加[message_id:]包裹。text不写引用编号；quote只复制当前片段连续原文，不改动原文中的任何编号形状文字。" +
             "sections中的finding_ids是findings从1开始的位置字符串，与消息编号无关。",
+        FullReadResponseKind.Arrangement when request.IncludeFullReadOverview =>
+            "\n本次返回章节编排与总览JSON。finding_ids、primary_id、duplicate_ids逐字复制材料正文中的finding_id。" +
+            "不要输出外层message_id或任何原文引用标记。",
         FullReadResponseKind.Arrangement => "\n本次只返回章节编排JSON。finding_ids逐字复制各条材料正文中的finding_id，" +
             "不是外层message_id，不是原文引用；不输出或改写任何事实正文。",
         FullReadResponseKind.EvidenceReview => "\n复核返回JSON中的sources.message_id逐字复制本次原文编号，不加[message_id:]包裹；" +
@@ -95,7 +98,12 @@ internal sealed class CitationAliasTransport
         Reserve(request.Question);
         if (request.WorkspaceMemory is { } workspaceMemory) Reserve(workspaceMemory);
         if (request.DynamicContextMemory is { } dynamicMemory) Reserve(dynamicMemory);
-        foreach (var item in request.Evidence) { Reserve(item.Text); if (item.SourceLabel is not null) Reserve(item.SourceLabel); }
+        foreach (var item in request.Evidence)
+        {
+            Reserve(item.Text);
+            if (item.ReadOnlyOverlapPrefix is { } prefix) Reserve(prefix);
+            if (item.SourceLabel is not null) Reserve(item.SourceLabel);
+        }
         foreach (var repair in request.QuoteRepairTargets)
         {
             Reserve(repair.Key);
@@ -173,7 +181,8 @@ internal sealed class CitationAliasTransport
     /// <summary>
     /// Reuses this session's established alias map for an append-only continuation turn (QuoteRepair,
     /// EvidenceReview, or same-scope follow-up) so citations stay consistent with Turn 1 in context.
-    /// Returns null if the continuation introduces any source ID not present in the original turn.
+    /// A cached continuation must keep exactly the original material, including slice boundaries.
+    /// A quotation repair may address an unchanged subset of the original sources.
     /// </summary>
     internal CitationAliasTransport? TryReuseForContinuation(AiRequest request)
     {
@@ -189,6 +198,7 @@ internal sealed class CitationAliasTransport
         Reserve(request.Question);
         Reserve(request.WorkspaceMemory);
         Reserve(request.DynamicContextMemory);
+        foreach (var item in request.Evidence) Reserve(item.ReadOnlyOverlapPrefix);
         foreach (var repair in request.QuoteRepairTargets)
         {
             Reserve(repair.Key);
@@ -213,6 +223,27 @@ internal sealed class CitationAliasTransport
                     .Distinct(StringComparer.Ordinal).Select(id => _sourceToAlias[id]).ToArray()
             };
         }).ToArray();
+        var priorEvidence = request.IsQuoteRepair
+            ? WireRequest.Evidence.Where(item => actualSourceIds.Contains(_aliasToSource[item.MessageId])).ToArray()
+            : WireRequest.Evidence;
+        if (priorEvidence.Count != evidence.Length) return null;
+        for (var index = 0; index < evidence.Length; index++)
+        {
+            var prior = priorEvidence[index];
+            var current = evidence[index];
+            var priorReplies = request.IsQuoteRepair
+                ? prior.ReplyToMessageIds.Where(alias => actualSourceIds.Contains(_aliasToSource[alias]))
+                : prior.ReplyToMessageIds;
+            if (prior.MessageId != current.MessageId || prior.Text != current.Text ||
+                prior.SourceLabel != current.SourceLabel || prior.IsReadOnlyOverlapContext != current.IsReadOnlyOverlapContext ||
+                prior.ReadOnlyOverlapPrefix != current.ReadOnlyOverlapPrefix ||
+                prior.Metadata?.GroupId != current.Metadata?.GroupId ||
+                prior.Metadata?.GroupDisplayName != current.Metadata?.GroupDisplayName ||
+                prior.Metadata?.SenderDisplayName != current.Metadata?.SenderDisplayName ||
+                prior.Metadata?.ServerTimestampUtc != current.Metadata?.ServerTimestampUtc ||
+                !priorReplies.SequenceEqual(current.ReplyToMessageIds, StringComparer.Ordinal))
+                return null;
+        }
         var wire = request with
         {
             Evidence = Array.AsReadOnly(evidence),

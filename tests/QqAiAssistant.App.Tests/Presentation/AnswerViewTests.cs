@@ -75,6 +75,119 @@ public sealed class AnswerViewTests
     });
 
     [Fact]
+    public void Full_read_overview_is_visible_and_draft_and_forwarded_findings_expand_separately() => InSta(() =>
+    {
+        const string draftTitle = "完整原始发现底稿 · 共 2 条（点击展开核对）";
+        const string duplicateTitle = "另有 1 处同内容转发";
+        const string duplicateId = "msg_native_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        var firstSource = new PresentationCitation(1, NativeId, "通知来源", "原始通知");
+        var duplicateSource = new PresentationCitation(2, duplicateId, "转发来源", "转发通知");
+        PresentationSection Section(string? heading, string text, PresentationCitation source) =>
+            new(heading, [new PresentationBlock([new(text), new($"[{source.Number}]", CitationNumber: source.Number)])],
+                [source], []);
+        var forward = new PresentationFullReadFinding([Section(null, "转发发现正文", duplicateSource)], []);
+        var first = new PresentationFullReadFinding([Section(null, "原始发现正文", firstSource)], [forward]);
+        var document = new PresentationDocument([Section("综合总览", "综合结论", firstSource)],
+            [firstSource, duplicateSource], "综合结论[1]\n原始发现正文[1]\n转发发现正文[2]")
+        {
+            FullReadDraft = new PresentationFullReadDraft(2, [new PresentationFullReadSection("通知归档", [first])])
+        };
+        var opened = new List<PresentationCitation>();
+        var view = new AnswerView(document, streaming: false, navigateSource: citation =>
+        {
+            opened.Add(citation);
+            return Task.CompletedTask;
+        });
+        Layout(view);
+        var draft = Assert.Single(Descendants<Expander>(view), control => AutomationProperties.GetName(control) == draftTitle);
+        Assert.False(draft.IsExpanded);
+        Assert.Null(draft.Content);
+        Assert.Contains("综合总览", DisplayedText(view));
+        Assert.Contains("综合结论", DisplayedText(view));
+        Assert.DoesNotContain("原始发现正文", DisplayedText(view));
+        ClickCitation(view, "综合结论");
+        Assert.Equal([firstSource], opened);
+
+        draft.IsExpanded = true;
+        Layout(view);
+        var duplicates = Assert.Single(Descendants<Expander>(draft), control => AutomationProperties.GetName(control) == duplicateTitle);
+        Assert.False(duplicates.IsExpanded);
+        Assert.Null(duplicates.Content);
+        Assert.Contains("通知归档", DisplayedText(view));
+        Assert.Contains("原始发现正文", DisplayedText(view));
+        Assert.DoesNotContain("转发发现正文", DisplayedText(view));
+        ClickCitation(draft, "原始发现正文");
+        Assert.Equal([firstSource, firstSource], opened);
+
+        duplicates.IsExpanded = true;
+        Layout(view);
+        Assert.Contains("转发发现正文", DisplayedText(view));
+        ClickCitation(duplicates, "转发发现正文");
+        Assert.Equal([firstSource, firstSource, duplicateSource], opened);
+    });
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Review_button_is_hidden_without_a_reviewable_answer_or_while_streaming(bool streaming) => InSta(() =>
+    {
+        var view = new AnswerView(SampleDocument(), streaming,
+            reviewAnswer: streaming ? () => Task.CompletedTask : null);
+        Layout(view);
+
+        Assert.DoesNotContain(Descendants<Button>(view), button => Equals(button.Content, "复核回答"));
+    });
+
+    [Fact]
+    public void Review_click_prevents_duplicate_dispatch_while_running_and_allows_retry_on_error() => InSta(() =>
+    {
+        Button? review = null;
+        var attempts = 0;
+        var enabledDuringRequest = true;
+        object? labelDuringRequest = null;
+        var view = new AnswerView(SampleDocument(), streaming: false, reviewAnswer: () =>
+        {
+            attempts++;
+            enabledDuringRequest = review!.IsEnabled;
+            labelDuringRequest = review.Content;
+            if (attempts == 1) review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            return Task.FromException(new InvalidOperationException());
+        });
+        Layout(view);
+        review = Assert.Single(Descendants<Button>(view), button => Equals(button.Content, "复核回答"));
+        Assert.True(review.IsEnabled);
+        Assert.Single(Descendants<Button>(view), button => Equals(button.Content, "复制回答"));
+        review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+
+        Assert.Equal(1, attempts);
+        Assert.False(enabledDuringRequest);
+        Assert.Equal("正在复核…", labelDuringRequest);
+        Assert.Contains("暂时无法复核回答，请再试一次。", DisplayedText(view));
+        Assert.True(review.IsEnabled);
+        Assert.Equal("复核回答", review.Content);
+    });
+
+    [Theory]
+    [InlineData(true, false, "正在复核…", "正在对照原文")]
+    [InlineData(false, true, "已复核", "复核完成：与原文一致，未发现遗漏")]
+    public void Running_and_reviewed_answers_display_feedback_and_disable_dispatch(
+        bool running, bool complete, string label, string feedback) => InSta(() =>
+    {
+        var dispatched = false;
+        var view = new AnswerView(SampleDocument(), streaming: false, reviewAnswer: () =>
+        {
+            dispatched = true;
+            return Task.CompletedTask;
+        }, reviewFeedback: feedback, isReviewing: running, isReviewed: complete);
+        Layout(view);
+        var review = Assert.Single(Descendants<Button>(view), button => Equals(button.Content, label));
+        Assert.False(review.IsEnabled);
+        Assert.Contains(feedback, DisplayedText(view));
+        review.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.False(dispatched);
+    });
+
+    [Fact]
     public void Citation_click_reveals_local_original_and_can_hide_it() => InSta(() =>
     {
         var view = CreateView();
@@ -511,6 +624,15 @@ public sealed class AnswerViewTests
 
     private static bool ButtonHasText(Button button, string text) =>
         Descendants<TextBlock>(button).Any(block => block.Text == text);
+
+    private static void ClickCitation(DependencyObject root, string body)
+    {
+        var rich = Assert.Single(Descendants<RichTextBox>(root), box =>
+            new TextRange(box.Document.ContentStart, box.Document.ContentEnd).Text.StartsWith(body, StringComparison.Ordinal));
+        var link = Assert.Single(rich.Document.Blocks.OfType<Paragraph>()
+            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()));
+        link.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+    }
 
     private static string DisplayedText(DependencyObject root) => string.Join("\n",
         Descendants<TextBlock>(root).Select(block => block.Text)

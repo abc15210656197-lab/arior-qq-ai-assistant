@@ -1,4 +1,6 @@
+using System.IO;
 using System.Text;
+using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.ViewModels;
 
@@ -44,19 +46,50 @@ public sealed class ClientTimetablePreferencesTests
     }
 
     [Fact]
-    public void QuestionDefaultsAreOptionalAndOfficialGroupsReadEverythingByDefault()
+    public void LegacyQuestionReviewPreferencesAreIgnoredAndMaterialPreferencesStillLoad()
     {
         var old = """{"schema":"qq-ai-client-preferences/v1","autoReceive":false}"""u8.ToArray();
-        var defaults = ClientPreferences.ParseQuestionDefaults(old);
-        Assert.Equal((true, true, true), defaults.For(includesOfficial: true));
-        Assert.Equal((false, false, false), defaults.For(includesOfficial: false));
+        Assert.Equal(new QuestionMaterialDefaults(), ClientPreferences.ParseQuestionDefaults(old));
 
-        var partial = """{"schema":"qq-ai-client-preferences/v1","autoReceive":true,"questionDefaults":{"officialReview":false,"otherFiles":true}}"""u8.ToArray();
-        Assert.Equal(new QuestionMaterialDefaults(OfficialReview: false, OtherFiles: true), ClientPreferences.ParseQuestionDefaults(partial));
+        var partial = """{"schema":"qq-ai-client-preferences/v1","autoReceive":true,"questionDefaults":{"officialReview":false,"otherReview":"obsolete","otherFiles":true}}"""u8.ToArray();
+        Assert.Equal(new QuestionMaterialDefaults(OtherFiles: true), ClientPreferences.ParseQuestionDefaults(partial));
         Assert.Equal((true, "Brad", true), ClientPreferences.ParseState(partial));
 
         var invalid = """{"schema":"qq-ai-client-preferences/v1","autoReceive":true,"questionDefaults":{"officialImages":"yes"}}"""u8.ToArray();
         Assert.Throws<InvalidDataException>(() => ClientPreferences.ParseQuestionDefaults(invalid));
+    }
+
+    [Fact]
+    public void RewritingLegacyPreferencesDropsOnlyTheObsoleteQuestionReviewFields()
+    {
+        var directory = Path.Combine(@"D:\QQ-AI-Assistant\Temp\dev", $"client-preferences-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        var file = Path.Combine(directory, "client-preferences.json");
+        try
+        {
+            File.WriteAllText(file, """
+                {"schema":"qq-ai-client-preferences/v1","autoReceive":true,"questionAfterMaterials":true,
+                 "questionDefaults":{"officialReview":false,"otherReview":"obsolete","otherFiles":true}}
+                """);
+            var preferences = ClientPreferences.LoadFromDirectory(directory);
+            Assert.True(preferences.AutoReceiveEnabled);
+            Assert.True(preferences.QuestionAfterMaterials);
+            Assert.True(preferences.QuestionDefaults.OtherFiles);
+            preferences.SaveShowTimetable(false);
+
+            using var saved = JsonDocument.Parse(File.ReadAllBytes(file));
+            var material = saved.RootElement.GetProperty("questionDefaults");
+            Assert.False(material.TryGetProperty("officialReview", out _));
+            Assert.False(material.TryGetProperty("otherReview", out _));
+            Assert.True(material.GetProperty("otherFiles").GetBoolean());
+            Assert.True(saved.RootElement.GetProperty("questionAfterMaterials").GetBoolean());
+            Assert.False(saved.RootElement.GetProperty("showTimetable").GetBoolean());
+        }
+        finally
+        {
+            File.Delete(file);
+            Directory.Delete(directory);
+        }
     }
 
     [Fact]

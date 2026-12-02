@@ -444,7 +444,10 @@ public partial class MainWindow : Window
             OpenAnswerAttachmentAsync(attachment, document.Citations.FirstOrDefault(citation => citation.MessageId == attachment.MessageId)),
             navigateSource: citation => NavigateToInboxMessageAsync(citation.GroupId, citation.MessageId),
             openAttachmentFolder: attachment => OpenLocalAnswerAttachmentAsync(attachment, selectInExplorer: true),
-            animateEntrance: turn.TryConsumeCompletionEntrance());
+            animateEntrance: turn.TryConsumeCompletionEntrance(),
+            reviewAnswer: turn.ReviewSnapshot is not null && DataContext is MainWindowViewModel viewModel
+                ? () => viewModel.ReviewAnswerAsync(turn) : null,
+            reviewFeedback: turn.ReviewFeedback, isReviewing: turn.IsReviewing, isReviewed: turn.IsReviewed);
     }
 
     private void OnChatDataContextChanged(object sender, DependencyPropertyChangedEventArgs eventArgs)

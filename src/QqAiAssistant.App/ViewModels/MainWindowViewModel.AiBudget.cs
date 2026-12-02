@@ -69,7 +69,6 @@ public sealed partial class MainWindowViewModel
         AiBudgetPreviewText = preview.KnownOriginalRequests == 0 ? "本次仅本地检查，不消耗模型 token" :
             $"{preview.MessageCount:N0} 条 · {preview.OriginalBatchCount:N0} 段 · 首轮保护量 {preview.KnownReservationTokens:N0}" +
             (preview.TokenLimit is > 0 and var limit ? $" / 可选累计上限 {limit:N0}" : " · 无累计限额") +
-            (preview.KnownReviewRequests > 0 ? " · 文字复核用量另计" : "") +
             (preview.RequiresReduction ? " · 汇总用量另计" : "") + " · 非精确账单";
     }
 

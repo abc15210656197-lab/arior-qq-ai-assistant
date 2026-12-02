@@ -19,6 +19,11 @@ public sealed record AiEvidence(string MessageId, string Text, string? SourceLab
     /// <summary>Local display-only reference to the explicitly selected original, never a model-supplied path.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AiLocalAttachmentSource? LocalAttachment { get; init; }
+    /// <summary>An earlier message supplied for context and supplemental quotations only.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsReadOnlyOverlapContext { get; init; }
+    /// <summary>Verbatim suffix of the previous slice, carried separately under this source's unique ID.</summary>
+    internal string? ReadOnlyOverlapPrefix { get; init; }
     /// <summary>Local archive identities for evidence whose wire ID is an alias or whose quotes span messages.</summary>
     internal IReadOnlyList<AiQqMessageSource> QqMessageSources { get; init; } = [];
     internal bool IsPriorGroupBackground { get; init; }
@@ -164,6 +169,7 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     // Set only on archive chat requests. Other workflows retain their own wire format.
     internal bool? QuestionAfterMaterial { get; init; }
     internal FullReadResponseKind FullReadResponse { get; init; }
+    internal bool IncludeFullReadOverview { get; init; }
     internal bool IsStandaloneArchiveSummary { get; init; }
     internal AiAppendSession? AppendSession { get; init; }
     internal IReadOnlyList<AiQuoteRepairTarget> QuoteRepairTargets { get; init; } = [];
@@ -269,6 +275,8 @@ internal interface ILocalAiVisualBudget
 public sealed class LocalAiException(string code, string message) : Exception(message)
 {
     public string Code { get; } = code;
+    // Set only where the transport can prove this request never reached the model.
+    internal bool RejectedBeforeDispatch { get; set; }
     public DateTimeOffset? RetryAtUtc { get; init; }
     public bool IsAccountQuota { get; init; }
 }

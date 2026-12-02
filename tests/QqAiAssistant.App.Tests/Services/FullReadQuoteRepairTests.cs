@@ -137,18 +137,14 @@ public sealed class FullReadQuoteRepairTests
     }
 
     [Fact]
-    public void PlanningLeavesAFindingWithoutSourcesToTheOneTimeMissingSourceRetry()
+    public void PlanningRejectsAFindingWithoutSourcesEvenWhenAnotherQuoteCouldBeRepaired()
     {
-        // Empty sources are not a quotation failure; the repair covers only the mismatched quote and the
-        // reply's empty-source finding is then handled by the missing-source retry of the same batch.
         const string json = """
             {"findings":[{"text":"bad quote first","sources":[{"message_id":"source-one","quote":"不存在的原话"}]},{"text":"extra","sources":[]}]}
             """;
 
-        var repair = FullReadFindings.PrepareQuoteRepair(json, Evidence, NoMedia);
-
-        Assert.NotNull(repair);
-        Assert.Equal("不存在的原话", Assert.Single(repair.Targets).InvalidQuote);
+        var failure = Assert.Throws<LocalAiException>(() => FullReadFindings.PrepareQuoteRepair(json, Evidence, NoMedia));
+        Assert.Contains("findings 第 2 项，sources 为空", failure.Message);
     }
 
     [Fact]
@@ -157,6 +153,29 @@ public sealed class FullReadQuoteRepairTests
         var media = new HashSet<string>(StringComparer.Ordinal) { "read-media" };
         const string json = """{"findings":[{"text":"media","sources":[{"message_id":"read-media","quote":"没有提供文字片段"}]}]}""";
         Assert.Throws<LocalAiException>(() => FullReadFindings.PrepareQuoteRepair(json, Evidence, media));
+    }
+
+    [Fact]
+    public void PartialRepairKeepsGroundedFindingsButDropsOneWithOnlyOverlapLeft()
+    {
+        var earlier = new AiEvidence("context", "上一批原话") { IsReadOnlyOverlapContext = true };
+        AiEvidence[] evidence = [earlier, .. Evidence];
+        const string json = """
+            {"findings":[
+               {"text":"只剩辅助来源","sources":[{"message_id":"context","quote":"上一批原话"},{"message_id":"source-one","quote":"错误引文"}]},
+               {"text":"保留有效出处","sources":[{"message_id":"source-two","quote":"错误引文"},{"message_id":"source-one","quote":"第一条完整原文。"}]}
+             ],"sections":[{"title":"主题","finding_ids":["1","2"]}]}
+            """;
+        var plan = Assert.IsType<FullReadQuoteRepairPlan>(FullReadFindings.PrepareQuoteRepair(json, evidence, NoMedia));
+        var nextId = 0;
+        var batch = FullReadFindings.ApplyAvailableQuoteRepairs(plan, """{"findings":[]}""", evidence, NoMedia,
+            ref nextId, out var corrected);
+        var finding = Assert.Single(batch.Findings);
+        Assert.Equal("保留有效出处", finding.Text);
+        Assert.True(finding.HasUnverifiedQuotes);
+        Assert.Equal("主题", Assert.Single(batch.Sections).Title);
+        Assert.Equal(1, nextId);
+        Assert.Equal(0, corrected);
     }
 
     [Fact]

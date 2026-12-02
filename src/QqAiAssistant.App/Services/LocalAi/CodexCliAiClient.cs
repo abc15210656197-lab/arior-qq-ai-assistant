@@ -211,7 +211,11 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var turn = Prepare(request, images, hasMaterialTools: materials is not null);
         if (InputSize(turn, images) > GetMaxWireUtf8Bytes(turn.ModelId) ||
             EstimateTurnTokensUpperBound(turn, images) > GetInputTokenLimit(request))
-            throw Error("input_too_large");
+        {
+            var error = Error("input_too_large");
+            error.RejectedBeforeDispatch = true;
+            throw error;
+        }
         var work = EnsureEmptyWorkDirectory();
         var stopwatch = Stopwatch.StartNew();
         var wireBytes = Math.Max(0L, turn.InputBytes - 1024L);
@@ -303,7 +307,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                     DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
             throw;
         }
-        if (request.AppendSession is { } appendSession && rawOutput is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
+        if (turn.AppendSessionKey is not null && request.AppendSession is { } appendSession &&
+            rawOutput is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
             appendSession.RecordCompletedTurn(turn.SystemPrompt, turn.ContinuationPrompt ?? turn.Prompt, rawOutput.Answer, turn.Citations);
         AiCompletion completion;
         try
@@ -389,8 +394,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     public long GetInputUtf8ByteLimit(AiRequest request) => GetMaxWireUtf8Bytes(request.ModelId);
 
-    public int GetPlanningInputTokenBudget(string modelId, bool evidenceReview) =>
-        RequestTokenEstimator.PlanningInputTokenBudgetForCodex(modelId, evidenceReview);
+    public int GetPlanningInputTokenBudget(string modelId) =>
+        RequestTokenEstimator.PlanningInputTokenBudgetForCodex(modelId);
 
     public long GetInputTokenLimit(AiRequest request) =>
         RequestTokenEstimator.HardInputTokenLimitForCodex(request.ModelId);
@@ -423,13 +428,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         request.IsTextOnlyArchiveStage || request.IsChatRouting || request.IsAcademicExtraction ||
         request.IsAcademicMemoryLearning || request.IsMemoryEditing || request.IsKnowledgeReading ? null : _materials;
 
-    private HarnessImageAsset[] ImagesFor(AiRequest request)
+    internal HarnessImageAsset[] ImagesFor(AiRequest request)
     {
         if (request.IsAcademicExtraction) return request.AcademicImages?.ToArray() ?? [];
         if (_images.Count == 0 || request.Evidence is null || request.EvidenceKind != AiEvidenceKind.Original ||
             request.IsTextOnlyArchiveStage || request.IsChatRouting || request.IsKnowledgeReading ||
             request.IsAcademicMemoryLearning || request.IsMemoryEditing) return [];
-        var evidenceIds = request.Evidence.Where(item => item is not null)
+        var evidenceIds = request.Evidence.Where(item => item is { IsReadOnlyOverlapContext: false })
             .Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
         return _images.Where(image => evidenceIds.Contains(image.SourceEvidenceId)).ToArray();
     }
@@ -525,12 +530,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                 SystemInstructionChars: publicInstructions.Length);
         }
         CitationAliasTransport? citations = null;
+        CitationAliasTransport? reusedCitations = null;
         if (!validated.IsMemoryEditing && !validated.IsAcademicExtraction && !validated.IsAcademicMemoryLearning &&
             !validated.IsChatRouting && !validated.IsKnowledgeReading && !validated.IsNoFindingsAnswer)
         {
-            citations = validated.AppendSession is { HasPriorTurns: true, ActiveCitations: { } priorCitations }
-                ? priorCitations.TryReuseForContinuation(validated) ?? CreateCitations(validated)
-                : CreateCitations(validated);
+            if (validated.AppendSession is { HasPriorTurns: true, ActiveCitations: { } priorCitations })
+                reusedCitations = priorCitations.TryReuseForContinuation(validated);
+            citations = reusedCitations ?? CreateCitations(validated);
         }
         var maxWireBytes = (int)Math.Min(int.MaxValue, RequestTokenEstimator.MaxWireUtf8BytesForCodex(validated.ModelId));
         var fitted = LocalAiRequestSizer.FitConversationTurns(citations?.WireRequest ?? validated,
@@ -558,7 +564,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         }
 
         string? continuationPrompt = null;
-        if (fitted.AppendSession is { HasPriorTurns: true } && !usesStructuredWire)
+        if (reusedCitations is not null && !usesStructuredWire)
             continuationPrompt = BuildAppendContinuationPrompt(fitted, images, citations, hasMaterialTools);
 
         var input = prompt.ToString();
@@ -569,16 +575,23 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             validated.IsStandaloneArchiveSummary && validated.FullReadResponse == FullReadResponseKind.Findings &&
             !validated.IsQuoteRepair;
         var outputSchema = usePromptOnlyForSummary ? null : StructuredOutputPolicy.SpecFor(validated);
-        var keepAlive = validated.AppendSession is { } session &&
+        // A fresh request with changed originals must never replace the thread that still
+        // belongs to an earlier answer's immutable review snapshot.
+        var appendSession = reusedCitations is not null || validated.AppendSession is { HasPriorTurns: false }
+            ? validated.AppendSession : null;
+        var keepAlive = appendSession is { } session &&
             (session.KeepAliveForFollowUps || validated.FullReadResponse == FullReadResponseKind.Findings && !validated.IsQuoteRepair);
         return new(input, checked(Utf8.GetByteCount(input) + 1024), effort, citations, validated.ModelId,
-            DetailedAnswer: !validated.IsChatRouting && !validated.IsMemoryEditing && !validated.IsKnowledgeReading && !validated.IsAcademicExtraction && !validated.IsAcademicMemoryLearning && !validated.IsTextOnlyArchiveStage &&
+            // Verification uses the same thread lane as extraction when their cached originals match.
+            DetailedAnswer: validated.IsTextOnlyVerification && continuationPrompt is not null ||
+                !validated.IsChatRouting && !validated.IsMemoryEditing && !validated.IsKnowledgeReading &&
+                !validated.IsAcademicExtraction && !validated.IsAcademicMemoryLearning && !validated.IsTextOnlyArchiveStage &&
                 validated.FullReadResponse != FullReadResponseKind.Arrangement,
             SystemInstructionBytes: Utf8.GetByteCount(systemText),
             SystemInstructionChars: systemText.Length,
             SystemPrompt: systemText,
             OutputSchema: outputSchema,
-            AppendSessionKey: validated.AppendSession?.SessionKey,
+            AppendSessionKey: appendSession?.SessionKey,
             ContinuationPrompt: continuationPrompt,
             KeepSessionThreadAlive: keepAlive);
     }
@@ -709,7 +722,10 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     private static string BuildEvidenceOnlyJson(AiRequest request)
     {
         if (CompactEvidenceTransport.UsesCompact(request))
-            return ReplyEvidenceTransport.AddToBody(CompactEvidenceTransport.Serialize(request, includeQuestion: false), request);
+        {
+            var compact = CompactEvidenceTransport.Serialize(request, includeQuestion: false);
+            return ReplyEvidenceTransport.AddToBody(FullReadPrompt.AddReadOnlyOverlap(compact, request), request);
+        }
 
         var body = request.EvidenceKind == AiEvidenceKind.DerivedSummary
             ? JsonSerializer.Serialize(new
@@ -733,6 +749,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                     source_label = evidence.SourceLabel
                 })
             }, PromptJsonOptions);
+        body = FullReadPrompt.AddReadOnlyOverlap(body, request);
         body = ReplyEvidenceTransport.AddToBody(body, request);
         return BackgroundGroupBindingTransport.AddToBody(body, request);
     }

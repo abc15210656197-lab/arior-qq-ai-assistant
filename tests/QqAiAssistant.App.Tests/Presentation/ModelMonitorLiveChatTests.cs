@@ -63,7 +63,6 @@ public sealed partial class GroupMemoryManagementRenderTests
             window.ConfigureModelMonitor(hub);
             window.Show();
             viewModel.Groups[0].IsSelected = true;
-            viewModel.EvidenceReviewEnabled = false;
             viewModel.AiQuestion = "课程的具体要求是什么？";
             AsInApplication(() => viewModel.ConnectAiModelCommand.Execute(null));
             Assert.True(PumpMonitorMotionUntil(() => viewModel.CanAskAi, 10_000), viewModel.AiRuntimeStatus);
@@ -176,7 +175,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             }
 
             var extraction = Interlocked.Increment(ref _extractions);
-            var source = request.Evidence[0];
+            var source = request.Evidence.First(item => !item.IsReadOnlyOverlapContext);
             var completion = Completed(new
             {
                 findings = new[] { new { text = $"合成发现 {extraction}", sources = new[]

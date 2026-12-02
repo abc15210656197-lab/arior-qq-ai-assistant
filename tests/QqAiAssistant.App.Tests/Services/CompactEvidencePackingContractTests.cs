@@ -129,7 +129,8 @@ public sealed class CompactEvidencePackingContractTests
         var planner = new FullReadPlanner(manager, store, 24_000);
         var plan = planner.Build(active.Generation, "完整总结，不抽样");
         var expectedIds = expected.Select(item => item.MessageId).ToArray();
-        var planRows = plan.Batches.SelectMany(batch => batch.Evidence).ToArray();
+        var planRows = plan.Batches.SelectMany(batch => batch.Evidence)
+            .Where(item => !item.IsReadOnlyOverlapContext).ToArray();
 
         Assert.True(plan.Batches.Count > 1);
         Assert.Equal(expected.Length, plan.MessageCount);
@@ -163,20 +164,18 @@ public sealed class CompactEvidencePackingContractTests
         Assert.Equal(expected.Length, result.ProcessedMessages);
         var originalRequests = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
         Assert.Equal(plan.Batches.Count, originalRequests.Length);
-        var reviewRequests = client.Requests.Where(request => request.IsEvidenceReview).ToArray();
-        Assert.Equal(originalRequests.Length, reviewRequests.Length);
-        Assert.Equal(originalRequests.Length, result.ReviewRequestCount);
-        // Review rereads each batch's same original text; it is not another extraction pass.
-        for (var index = 0; index < originalRequests.Length; index++)
-            Assert.Equal(originalRequests[index].Evidence, reviewRequests[index].Evidence);
-        Assert.Equal(expectedIds, originalRequests.SelectMany(request => request.Evidence).Select(item => item.MessageId).Distinct(StringComparer.Ordinal));
+        Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
+        Assert.Null(result.ReviewSnapshot);
+        var originalRows = originalRequests.SelectMany(request => request.Evidence)
+            .Where(item => !item.IsReadOnlyOverlapContext).ToArray();
+        Assert.Equal(expectedIds, originalRows.Select(item => item.MessageId).Distinct(StringComparer.Ordinal));
         foreach (var source in expected)
-            Assert.Equal(source.VisibleText, string.Concat(originalRequests.SelectMany(request => request.Evidence)
+            Assert.Equal(source.VisibleText, string.Concat(originalRows
                 .Where(item => item.MessageId == source.MessageId).Select(item => item.Text)));
         Assert.All(client.Requests, request =>
         {
             Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1,
-                request.IsEvidenceReview ? LocalAiRequestSizer.MaximumInputUtf8Bytes : planner.InputByteBudget);
+                planner.InputByteBudget);
             using var payload = JsonDocument.Parse(LocalAiRequestSizer.BuildUserContent(request));
             if (request.EvidenceKind == AiEvidenceKind.DerivedSummary)
             {
@@ -207,7 +206,6 @@ public sealed class CompactEvidencePackingContractTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             Requests.Add(request);
-            if (request.IsEvidenceReview) return Task.FromResult(FullReadReviewTestReply.NoChanges(request));
             if (request.IsNoFindingsAnswer)
                 return Task.FromResult(new AiCompletion("""{"answer":"所选聊天记录里没有可总结的发现。"}""",
                     AiCompletionStatus.Completed, "stop"));

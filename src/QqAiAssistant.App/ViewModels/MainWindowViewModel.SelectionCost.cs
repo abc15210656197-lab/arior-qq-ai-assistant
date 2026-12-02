@@ -155,7 +155,7 @@ public sealed partial class MainWindowViewModel
                         : request.Provider == CodexProvider ? "订阅额度，暂无按量价格" : "输入价格待确认";
                     SelectionCostText = $"已选 {result.MessageCount:N0} 条归档消息" +
                         (result.AttachmentUnitCount > 0 ? $"、{result.AttachmentUnitCount:N0} 个附件分段" : "") +
-                        $" · 首轮预计输入 {tokens} token · {cost}" + (EvidenceReviewEnabled ? " · 复核另计" : "");
+                        $" · 首轮预计输入 {tokens} token · {cost}";
                     SelectionCostDetails = result.Details;
                 }
                 catch (OperationCanceledException) { }

@@ -31,6 +31,13 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     internal ChatHistoryMediaReceipt? MediaReceipt { get; init; }
     internal AiPublicWebSource[]? PublicWebSources { get; init; }
     internal bool IsAcademicChatContext { get; init; }
+    internal FullReadAnswerDraft? AnswerDraft { get; init; }
+    internal FullReadReviewSnapshot? ReviewSnapshot { get; init; }
+    internal CodexCliScopedMedia.AnswerSourceMap? ReviewSourceMap { get; init; }
+    internal string FullReadNotice { get; init; } = string.Empty;
+    public string? ReviewFeedback { get; init; }
+    public bool IsReviewing { get; init; }
+    public bool IsReviewed { get; init; }
     /// <summary>
     /// For a recording conversation made in this session: that its chat range was recorded, and the range (null when
     /// none was chosen). One read back from saved history has no record of it.
@@ -98,7 +105,9 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     internal bool TryConsumeCompletionEntrance() => PendingEntrances.Remove(this);
 
     public PresentationDocument Presentation => PresentationCache.GetValue(this,
-        static turn => AnswerPresentationBuilder.Build(turn.Answer, turn.Sources, turn.PublicWebSources));
+        static turn => turn.AnswerDraft is { } draft
+            ? AnswerPresentationBuilder.Build(draft, turn.Sources, turn.PublicWebSources)
+            : AnswerPresentationBuilder.Build(turn.Answer, turn.Sources, turn.PublicWebSources));
 
     public IReadOnlyList<ChatTurnProcessingStepItem> ProcessingStepItems => ProcessingStepItemsCache.GetValue(this,
         static turn =>

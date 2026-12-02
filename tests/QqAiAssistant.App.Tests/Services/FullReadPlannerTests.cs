@@ -62,8 +62,14 @@ public sealed class FullReadPlannerTests
         var plan = planner.Build(active.Generation, "总结全部");
 
         Assert.True(plan.Batches.Count > 10);
+        Assert.Equal(messages.Length, plan.Batches.Sum(batch => batch.MessageCount));
+        Assert.Contains(plan.Batches.Skip(1), batch => batch.Evidence.Any(item => item.IsReadOnlyOverlapContext));
         foreach (var batch in plan.Batches)
         {
+            Assert.Equal(batch.Evidence.Count(item => !item.IsReadOnlyOverlapContext), batch.MessageCount);
+            var context = batch.Evidence.TakeWhile(item => item.IsReadOnlyOverlapContext).ToArray();
+            Assert.InRange(context.Length, 0, 12);
+            Assert.InRange(context.Sum(item => item.Text.Length), 0, 3_000);
             Assert.Equal(batch.Evidence.Count, batch.Evidence.Select(value => value.MessageId).Distinct().Count());
             Assert.True(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(
                 new AiRequest(LocalAiDefaults.PreferredModelId, plan.Question, batch.Evidence)) <=
@@ -71,7 +77,7 @@ public sealed class FullReadPlannerTests
         }
         foreach (var message in messages)
             Assert.Equal(message.VisibleText, string.Concat(plan.Batches.SelectMany(value => value.Evidence)
-                .Where(value => value.MessageId == message.MessageId).Select(value => value.Text)));
+                .Where(value => value.MessageId == message.MessageId && !value.IsReadOnlyOverlapContext).Select(value => value.Text)));
     }
 
     [Fact]
@@ -94,6 +100,54 @@ public sealed class FullReadPlannerTests
             Assert.False(char.IsHighSurrogate(part.Text[^1]));
         });
         Assert.All(plan.Batches, batch => Assert.Single(batch.Evidence));
+        Assert.Null(parts[0].ReadOnlyOverlapPrefix);
+        for (var index = 1; index < parts.Length; index++)
+        {
+            var prefix = Assert.IsType<string>(parts[index].ReadOnlyOverlapPrefix);
+            Assert.EndsWith(prefix, parts[index - 1].Text, StringComparison.Ordinal);
+            Assert.InRange(prefix.Length, 499, 500);
+            Assert.False(char.IsLowSurrogate(prefix[0]));
+        }
+    }
+
+    [Fact]
+    public void PlanAddsAnExplicitEarlierReplyTargetBeyondThePreviousBatchTail()
+    {
+        var manager = new ActiveQueryScopeManager();
+        var active = Authorize(manager);
+        var target = Message("target", "旧通知的具体范围", minute: 1);
+        var fillers = Enumerable.Range(2, 7).Select(index => Message("other-" + index, new string('a', 3_500), minute: index));
+        var at = Start.AddMinutes(13);
+        var reply = new CanonicalMessage(MessageIdentity.CreateStableNative("group-a", "reply"), "group-a",
+            "合成群", "sender", "合成同学", at, at, at,
+            [new MessageElement(0, MessageElementKind.ReplyReference, "[回复]", new Dictionary<string, string>
+                { ["message_id"] = target.MessageId }),
+             new MessageElement(1, MessageElementKind.Text, "更正为周五")]);
+        var plan = new FullReadPlanner(manager, new FullStore([target, .. fillers, reply]), 30_000)
+            .Build(active.Generation, "总结");
+
+        var batch = Assert.Single(plan.Batches, item =>
+            item.Evidence.Any(evidence => !evidence.IsReadOnlyOverlapContext && evidence.MessageId == reply.MessageId));
+        Assert.True(batch.Index > 2);
+        var context = Assert.Single(batch.Evidence, item => item.MessageId == target.MessageId);
+        Assert.True(context.IsReadOnlyOverlapContext);
+        Assert.Equal(target.VisibleText, context.Text);
+        Assert.Equal(plan.MessageCount, plan.Batches.Sum(item => item.MessageCount));
+    }
+
+    [Fact]
+    public void PlannerDoesNotCarryTailAcrossDifferentGroups()
+    {
+        var manager = new ActiveQueryScopeManager();
+        var proposal = manager.Propose(new QueryScope(["group-a", "group-b"], Start, Start.AddDays(1)));
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var first = Message("first", new string('a', 6_000));
+        var second = Message("second", new string('b', 6_000), group: "group-b");
+        var plan = new FullReadPlanner(manager, new FullStore([first, second]), 30_000).Build(active.Generation, "总结");
+
+        Assert.Equal(2, plan.Batches.Count);
+        Assert.Equal(second.MessageId, Assert.Single(plan.Batches[1].Evidence).MessageId);
+        Assert.DoesNotContain(plan.Batches[1].Evidence, item => item.IsReadOnlyOverlapContext);
     }
 
     [Fact]

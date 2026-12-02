@@ -95,19 +95,19 @@ public sealed class AiQuestionBudgetTests
         Assert.Equal(18_192, prepared.Preview.InputReservationTokens);
         Assert.Equal(128, prepared.Preview.OutputReservationTokens);
         Assert.False(prepared.Preview.RequiresReduction);
-        Assert.Equal(1, prepared.Preview.KnownReviewRequests);
+        Assert.Equal(1, prepared.Preview.KnownOriginalRequests);
         var result = await service.ExecutePreparedAsync(prepared);
 
         Assert.Equal(1, fixture.Store.Reads);
-        Assert.Equal(2, client.Requests.Count);
-        Assert.All(client.Requests, request => Assert.Equal(128, request.MaximumOutputTokens));
-        Assert.Single(client.Requests, request => request.IsEvidenceReview);
-        Assert.Equal(new AiTokenUsage(180, 20, 200), result.TokenUsage);
+        var extraction = Assert.Single(client.Requests);
+        Assert.True(FullReadReviewTestReply.IsExtraction(extraction));
+        Assert.Equal(128, extraction.MaximumOutputTokens);
+        Assert.Equal(new AiTokenUsage(90, 10, 100), result.TokenUsage);
         Assert.Equal(result.TokenUsage, result.BudgetStatus!.ActualUsage);
-        Assert.Equal(2, result.BudgetStatus.StartedRequests);
+        Assert.Equal(1, result.BudgetStatus.StartedRequests);
         Assert.True(client.SizerCalls >= 2);
         await Assert.ThrowsAsync<InvalidOperationException>(() => service.ExecutePreparedAsync(prepared));
-        Assert.Equal(2, client.Requests.Count);
+        Assert.Single(client.Requests);
     }
 
     [Fact]
@@ -128,10 +128,10 @@ public sealed class AiQuestionBudgetTests
     }
 
     [Fact]
-    public async Task PreviewCanWarnWithoutRejectingTheSumAndAllOriginalReviewAndReductionCallsShareOneLedger()
+    public async Task PreviewWarnsWithoutRejectingTheSumAndEachActionAccountsForItsOwnRequests()
     {
         var messages = Enumerable.Range(1, 3).Select(index => Message(index.ToString(), new string('a', 5000), index)).ToArray();
-        var fixture = Create(messages, 34_000);
+        var fixture = Create(messages, 26_000);
         var client = new Client();
         var service = new FullReadAiService(client, fixture.Planner);
         var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结", budgetSettings: new(20_000, 128));
@@ -143,16 +143,27 @@ public sealed class AiQuestionBudgetTests
         var result = await service.ExecutePreparedAsync(prepared);
 
         Assert.Contains(client.Requests, request => request.EvidenceKind == AiEvidenceKind.DerivedSummary);
-        Assert.Equal(prepared.Preview.OriginalBatchCount, client.Requests.Count(request => request.IsEvidenceReview));
+        Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
         Assert.Equal(result.RequestCount, result.BudgetStatus!.StartedRequests);
         Assert.Equal(result.RequestCount, result.BudgetStatus.UsageReportedRequests);
         Assert.Equal(result.RequestCount * 100L, result.BudgetStatus.ActualTotalTokens);
-        Assert.Equal(messages.Select(item => item.VisibleText), client.Requests
-            .Where(FullReadReviewTestReply.IsExtraction).SelectMany(request => request.Evidence).Select(item => item.Text));
+        var extractions = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
+        var originalRows = extractions.SelectMany(request => request.Evidence)
+            .Where(item => !item.IsReadOnlyOverlapContext).ToArray();
+        Assert.Equal(messages.Select(item => item.MessageId),
+            originalRows.Select(item => item.MessageId).Distinct(StringComparer.Ordinal));
+        Assert.All(messages, message => Assert.Equal(message.VisibleText, string.Concat(originalRows
+            .Where(item => item.MessageId == message.MessageId).Select(item => item.Text))));
+        var reviewed = await Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot).ReviewAsync();
+        Assert.Equal(extractions.Length, reviewed.ReviewRequestCount);
+        Assert.Equal(reviewed.ReviewRequestCount, reviewed.BudgetStatus!.StartedRequests);
+        Assert.Equal(reviewed.ReviewRequestCount, reviewed.BudgetStatus.UsageReportedRequests);
+        Assert.Equal(reviewed.ReviewRequestCount * 100L, reviewed.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(result.RequestCount + reviewed.RequestCount, client.Requests.Count);
     }
 
     [Fact]
-    public async Task InsufficientRemainderStopsBeforeReviewWithoutPublishingTheUnreviewedDraft()
+    public async Task InsufficientRemainderStopsBeforeTheNextBatchWithoutPublishingAPartialAnswer()
     {
         var messages = Enumerable.Range(1, 3).Select(index => Message(index.ToString(), new string('a', 5000), index)).ToArray();
         var fixture = Create(messages, 26_000);
@@ -190,22 +201,27 @@ public sealed class AiQuestionBudgetTests
     }
 
     [Fact]
-    public async Task FailedReviewPreservesExtractionUsageAndTheFailedCallReservation()
+    public async Task FailedManualReviewRetainsItsReservationWithoutChangingTheAnswerBudget()
     {
-        var fixture = Create([Message("one", new string('a', 20_000))], 26_000);
+        var fixture = Create([Message("one", "合成通知")], 26_000);
         var client = new Client { FailAtCall = 2 };
         var service = new FullReadAiService(client, fixture.Planner);
         var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结", budgetSettings: new());
 
-        var error = await Assert.ThrowsAsync<AiQuestionBudgetException>(() => service.ExecutePreparedAsync(prepared));
+        var result = await service.ExecutePreparedAsync(prepared);
+        var snapshot = Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot);
+
+        var error = await Assert.ThrowsAsync<AiQuestionBudgetException>(() => snapshot.ReviewAsync());
 
         Assert.Equal("full_read_connection_failed", error.Code);
         Assert.Equal(2, client.Requests.Count);
         Assert.True(FullReadReviewTestReply.IsExtraction(client.Requests[0]));
         Assert.True(client.Requests[1].IsEvidenceReview);
-        Assert.Equal(new AiTokenUsage(90, 10, 100), error.BudgetStatus.ActualUsage);
-        Assert.Equal(1, error.BudgetStatus.UsageReportedRequests);
-        Assert.Equal(2, error.BudgetStatus.StartedRequests);
+        Assert.Equal(new AiTokenUsage(90, 10, 100), result.BudgetStatus!.ActualUsage);
+        Assert.Equal(1, result.BudgetStatus.StartedRequests);
+        Assert.Null(error.BudgetStatus.ActualUsage);
+        Assert.Equal(0, error.BudgetStatus.UsageReportedRequests);
+        Assert.Equal(1, error.BudgetStatus.StartedRequests);
         // The unconfirmed call keeps its input reservation plus the whole answer allowance.
         Assert.Equal(26_384 - 8192 + AiQuestionBudgetSettings.DefaultMaximumOutputTokens, error.BudgetStatus.UncertainReservedTokens);
     }
@@ -254,7 +270,7 @@ public sealed class AiQuestionBudgetTests
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
         Assert.Null(result.BudgetStatus);
         Assert.Null(result.TokenUsage);
-        Assert.Equal(2, client.Requests.Count);
+        Assert.Single(client.Requests);
         Assert.All(client.Requests, request => Assert.Null(request.MaximumOutputTokens));
     }
 
@@ -300,7 +316,7 @@ public sealed class AiQuestionBudgetTests
             var answer = request.FullReadResponse == FullReadResponseKind.Arrangement
                 ? JsonSerializer.Serialize(new { sections = new[] { new { title = "合成分组",
                     finding_ids = request.Evidence.Select(item => item.MessageId).ToArray() } } })
-                : JsonSerializer.Serialize(new { findings = request.Evidence.Select(item => new {
+                : JsonSerializer.Serialize(new { findings = request.Evidence.Where(item => !item.IsReadOnlyOverlapContext).Select(item => new {
                     text = "合成发现", sources = new[] { new { message_id = item.MessageId, quote = item.Text } }
                 }).ToArray() });
             return Task.FromResult(new AiCompletion(answer,

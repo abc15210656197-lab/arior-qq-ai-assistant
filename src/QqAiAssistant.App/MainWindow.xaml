@@ -1229,7 +1229,7 @@
                 </DataTemplate>
               </ItemsControl.ItemTemplate>
             </ItemsControl>
-            <StackPanel Visibility="{Binding IsAiBusy, Converter={StaticResource BooleanVisibility}}">
+            <StackPanel Visibility="{Binding ShowAiGenerationPanel, Converter={StaticResource BooleanVisibility}}">
               <Border x:Name="PendingQuestionBubble" Background="{StaticResource AccentSoftBrush}" CornerRadius="12,12,3,12" Padding="15,12" HorizontalAlignment="Right" MaxWidth="660" Margin="45,0,0,22">
                 <StackPanel>
                   <ContentControl Content="{Binding PendingQuestionImages}" ContentTemplate="{StaticResource ChatQuestionImages}"/>
@@ -2413,7 +2413,6 @@
                     <Geometry x:Key="ComposerLibraryGlyph">M2,5 V13 Q2,15 4,15 H14 Q16,15 16,13 V6 Q16,5 14,5 H8 L6,3 H4 Q2,3 2,5 Z M2,7 H16</Geometry>
                     <Geometry x:Key="ComposerWebGlyph">M16,8 A7,7 0 1 1 2,8 A7,7 0 1 1 16,8 M2,8 H16 M9,1 C5,4 5,12 9,15 C13,12 13,4 9,1</Geometry>
                     <Geometry x:Key="ComposerSyncGlyph">M14,7 A6,6 0 0 0 4,4 L2,6 M2,2 V6 H6 M4,11 A6,6 0 0 0 14,14 L16,12 M12,12 H16 V16</Geometry>
-                    <Geometry x:Key="ComposerReviewGlyph">M9,1 L15,3 V8 C15,12 12,14 9,16 C6,14 3,12 3,8 V3 Z M6,8 L8,10 L12,6</Geometry>
                     <Style x:Key="ComposerPlusMenuRow" TargetType="{x:Type ButtonBase}">
                       <Setter Property="Height" Value="33"/>
                       <Setter Property="Padding" Value="9,0"/>
@@ -2490,9 +2489,6 @@
                               ToolTip="按需搜索和读取公开网页：问本地群聊归档时仍优先查本地归档，联网请求不发送群聊原文。"/>
                     <CheckBox Content="发送前先补查" Tag="{StaticResource ComposerSyncGlyph}" Style="{StaticResource ComposerPlusMenuOption}"
                               IsChecked="{Binding SyncBeforeAsk, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" AutomationProperties.Name="发送前先补查"/>
-                    <CheckBox Content="复核回答" Tag="{StaticResource ComposerReviewGlyph}" Style="{StaticResource ComposerPlusMenuOption}"
-                              IsChecked="{Binding EvidenceReviewEnabled, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}"
-                        ToolTip="全量阅读会逐段处理所选会话和时段内的全部已归档文本。开启复核后，每段多一次模型请求，用同批原文核对初稿。" AutomationProperties.Name="复核回答"/>
                   </StackPanel>
                 </Border>
               </Popup>
@@ -2584,7 +2580,25 @@
               </Popup>
               <Grid x:Name="ComposerActionSlot" Grid.Column="4" Width="32" Height="32">
                 <Button x:Name="ComposerSendButton" Command="{Binding AskAiCommand}" ToolTip="发送" AutomationProperties.Name="发送"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource ComposerRoundAction}"><Setter Property="Visibility" Value="Visible"/><Style.Triggers><DataTrigger Binding="{Binding IsAiBusy}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger></Style.Triggers></Style></Button.Style><Path Data="M0,6 L6,0 12,6 M6,0 L6,15" Stroke="White" StrokeThickness="1.8" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/></Button>
-                <Button x:Name="ComposerStopButton" Command="{Binding CancelAiCommand}" ToolTip="停止生成" AutomationProperties.Name="停止生成"><Button.Style><Style TargetType="Button" BasedOn="{StaticResource ComposerRoundAction}"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding IsAiBusy}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></Button.Style><Rectangle Width="10" Height="10" RadiusX="1" RadiusY="1" Fill="White"/></Button>
+                <Button x:Name="ComposerStopButton" Command="{Binding CancelAiCommand}">
+                  <Button.Style>
+                    <Style TargetType="Button" BasedOn="{StaticResource ComposerRoundAction}">
+                      <Setter Property="Visibility" Value="Collapsed"/>
+                      <Setter Property="ToolTip" Value="停止生成"/>
+                      <Setter Property="AutomationProperties.Name" Value="停止生成"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding IsAiBusy}" Value="True">
+                          <Setter Property="Visibility" Value="Visible"/>
+                        </DataTrigger>
+                        <DataTrigger Binding="{Binding IsAnswerReviewInProgress}" Value="True">
+                          <Setter Property="ToolTip" Value="停止复核"/>
+                          <Setter Property="AutomationProperties.Name" Value="停止复核"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </Button.Style>
+                  <Rectangle Width="10" Height="10" RadiusX="1" RadiusY="1" Fill="White"/>
+                </Button>
               </Grid>
             </Grid>
           </Grid>
@@ -2975,7 +2989,6 @@
                 </Style>
               </TextBlock.Style>
             </TextBlock>
-            <TextBlock Text="{Binding QuestionDefaultsStatus}" Style="{StaticResource Caption}" Foreground="{StaticResource WarningBrush}" Margin="0,4,0,0"/>
             <Button Content="恢复上次草稿" Command="{Binding RestoreAiDraftCommand}" Style="{StaticResource QuietButton}" HorizontalAlignment="Left" Margin="0,12,0,0"
                     Visibility="{Binding HasRecoverableAiDraft, Converter={StaticResource BooleanVisibility}}"/>
           </StackPanel><StackPanel>

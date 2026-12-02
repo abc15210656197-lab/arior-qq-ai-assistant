@@ -11,6 +11,8 @@ internal static class AiRequestPolicy
         RequireText(request.Question, LocalAiClient.MaximumQuestionCharacters, error);
         if (!Enum.IsDefined(request.EvidenceKind)) throw error("invalid_input");
         if (!Enum.IsDefined(request.FullReadResponse)) throw error("invalid_input");
+        if (request.IncludeFullReadOverview && request.FullReadResponse != FullReadResponseKind.Arrangement)
+            throw error("invalid_input");
         if (request.EnablePublicWeb && !IsIsolatedPublicWebRequest(request)) throw error("invalid_input");
         if (request.IsNoFindingsAnswer && (request.EnablePublicWeb || !HasOnlyCurrentQuestionText(request)))
             throw error("invalid_input");
@@ -74,6 +76,15 @@ internal static class AiRequestPolicy
             if (item is null || !IsSourceId(item.MessageId) || !ids.Add(item.MessageId)) throw error("invalid_input");
             if (string.IsNullOrEmpty(item.Text) || item.Text.IndexOf('\0') >= 0) throw error("invalid_input");
             if (item.Text.Length > LocalAiClient.MaximumEvidenceCharacters) throw error("input_too_large");
+            if (item.IsReadOnlyOverlapContext || item.ReadOnlyOverlapPrefix is not null)
+            {
+                if (request.FullReadResponse is not (FullReadResponseKind.Findings or FullReadResponseKind.EvidenceReview) ||
+                    item.ReadOnlyOverlapPrefix is { } prefix &&
+                    (item.IsReadOnlyOverlapContext || prefix.Length is 0 or > FullReadPlanner.SliceOverlapCharacters ||
+                     prefix.Contains('\0')))
+                    throw error("invalid_input");
+                total = checked(total + (item.ReadOnlyOverlapPrefix?.Length ?? 0));
+            }
             if (item.SourceLabel is not null) RequireText(item.SourceLabel, 1024, error);
             if (item.AcademicLearningContext is { } learningContext)
             {
@@ -169,6 +180,7 @@ internal static class AiRequestPolicy
             EnablePublicWeb = request.EnablePublicWeb,
             QuestionAfterMaterial = request.QuestionAfterMaterial,
             FullReadResponse = request.FullReadResponse,
+            IncludeFullReadOverview = request.IncludeFullReadOverview,
             IsStandaloneArchiveSummary = request.IsStandaloneArchiveSummary,
             QuoteRepairTargets = Array.AsReadOnly(repairs),
             ReviewFindings = Array.AsReadOnly(reviewFindings),

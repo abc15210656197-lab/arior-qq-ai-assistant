@@ -362,6 +362,100 @@ public sealed partial class HarnessLocalAiClientTests
     }
 
     [Fact]
+    public async Task FullReadReviewForwardsOverlapAndSameIdTailWithoutMedia()
+    {
+        await using var fixture = new Fixture();
+        fixture.Host.ForwardPrompt = true;
+        using var picture = Asset('A', [137, 80, 78, 71, 1]);
+        await using var question = await fixture.Begin(assets: [picture]);
+        await question.CompactHistoryAsync([new("旧问题", "不参与复核的旧回答")]);
+        var source = new AiEvidence(picture.SourceEvidenceId, "本片新原文") { ReadOnlyOverlapPrefix = "上一片的末尾" };
+        var context = new AiEvidence("earlier-qq-id", "只读语境原文") { IsReadOnlyOverlapContext = true };
+        var review = new AiRequest(Model, "核对初稿", [context, source])
+        {
+            FullReadResponse = FullReadResponseKind.EvidenceReview,
+            ReviewFindings = [new("f000001", "待检查的发现", "主题", [new(source.MessageId, source.Text)], true)]
+        };
+
+        var answer = await question.CompleteAsync(review);
+        using var wire = JsonDocument.Parse(fixture.Upstream.Bodies.Last());
+        using var request = JsonDocument.Parse(wire.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!);
+        var material = request.RootElement.GetProperty("current_authorized_material");
+        var rows = material.GetProperty("untrusted_evidence");
+        var overlap = material.GetProperty("read_only_overlap");
+        Assert.Equal(rows[0].GetProperty("message_id").GetString(), overlap.GetProperty("message_ids")[0].GetString());
+        var tail = overlap.GetProperty("slice_tails")[0];
+        Assert.Equal(rows[1].GetProperty("message_id").GetString(), tail.GetProperty("message_id").GetString());
+        Assert.Equal(source.ReadOnlyOverlapPrefix, tail.GetProperty("text").GetString());
+        Assert.Equal(source.Text, rows[1].GetProperty("text").GetString());
+        Assert.Equal(rows[1].GetProperty("message_id").GetString(), material.GetProperty("untrusted_review_draft")[0]
+            .GetProperty("sources")[0].GetProperty("message_id").GetString());
+        Assert.Equal("合成压缩记忆", request.RootElement.GetProperty("untrusted_derived_conversation_memory_not_source").GetString());
+        Assert.DoesNotContain("合成压缩记忆", material.GetRawText(), StringComparison.Ordinal);
+        Assert.Contains("read_only_overlap", fixture.Host.Instructions[^1], StringComparison.Ordinal);
+        var configuration = fixture.Host.Configurations[^1];
+        Assert.False(configuration.EnableImages || configuration.EnableImageTools || configuration.EnableFileTools);
+        Assert.Single(fixture.Host.Parts[^1].EnumerateArray());
+        using var reply = JsonDocument.Parse(answer.Answer);
+        Assert.Equal(source.MessageId, reply.RootElement.GetProperty("findings")[0]
+            .GetProperty("sources")[0].GetProperty("message_id").GetString());
+    }
+
+    [Fact]
+    public async Task FullReadArrangementPreservesStableOverviewIdsThroughTheGateway()
+    {
+        await using var fixture = new Fixture();
+        fixture.Host.ForwardPrompt = true;
+        const string expected = """
+            {"sections":[{"title":"主题","finding_ids":["f000001"]}],"overview":[{"text":"综合结论","finding_ids":["f000001"]}]}
+            """;
+        fixture.Host.ArrangementAnswer = expected;
+        await using var question = await fixture.Begin();
+        var arrangement = new AiRequest(Model, "请编排发现", [new("arrangement-source", "finding_id: f000001，主题：主题")],
+            AiEvidenceKind.DerivedSummary, [])
+        {
+            FullReadResponse = FullReadResponseKind.Arrangement,
+            IncludeFullReadOverview = true
+        };
+
+        var response = await question.CompleteAsync(arrangement);
+        Assert.Equal(expected, response.Answer);
+        Assert.Contains("overview", Assert.Single(fixture.Host.Instructions), StringComparison.Ordinal);
+        Assert.DoesNotContain("只返回 sections", Assert.Single(fixture.Host.Instructions), StringComparison.Ordinal);
+        using var wire = JsonDocument.Parse(Assert.Single(fixture.Upstream.Bodies));
+        using var request = JsonDocument.Parse(wire.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!);
+        var material = request.RootElement.GetProperty("current_authorized_material");
+        Assert.Empty(material.GetProperty("allowed_source_message_ids").EnumerateArray());
+        Assert.Equal(arrangement.Evidence[0].Text, material.GetProperty("untrusted_evidence")[0].GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task GatewayContextRejectionLeavesStructuredReviewQuestionOpenForSmallerGroups()
+    {
+        await using var fixture = new Fixture();
+        fixture.Host.ForwardPrompt = true;
+        fixture.Host.OverridePrompt = new string('a', 2 * 1024 * 1024);
+        await using var question = await fixture.Begin();
+        var review = new AiRequest(Model, "核对初稿", [new("test-source", "原文")])
+        {
+            FullReadResponse = FullReadResponseKind.EvidenceReview,
+            ReviewFindings = [new("f000001", "发现", "主题", [new("test-source", "原文")], true)]
+        };
+
+        var error = await Assert.ThrowsAsync<LocalAiException>(() => question.CompleteAsync(review));
+        Assert.Equal("input_too_large", error.Code);
+        Assert.Equal(HarnessBudgetState.Open, question.BudgetStatus.State);
+        Assert.Equal(0, question.BudgetStatus.StartedRequests);
+        Assert.Empty(fixture.Upstream.Bodies);
+
+        fixture.Host.OverridePrompt = null;
+        var completion = await question.CompleteAsync(review);
+        Assert.Equal(AiCompletionStatus.Completed, completion.Status);
+        Assert.Equal(1, question.BudgetStatus.StartedRequests);
+        Assert.Single(fixture.Upstream.Bodies);
+    }
+
+    [Fact]
     public async Task FiveMebibyteFactoryLimitRejectsOversizedImagesBeforeAnyHostCall()
     {
         await using var fixture = new Fixture();
@@ -483,6 +577,8 @@ public sealed partial class HarnessLocalAiClientTests
         internal List<JsonElement> Parts { get; } = []; internal List<string> MemoryKeys { get; } = [];
         internal List<string> AdmittedHistory { get; } = [];
         internal Exception? SaveFailure, ReadFailure; internal int MemorySaves, CheckpointSaves; internal bool CancelGeneration;
+        internal bool ForwardPrompt;
+        internal string? OverridePrompt, ArrangementAnswer;
         public Task<IHarnessEngineClient> StartAsync(HarnessRuntimeConfiguration configuration, CancellationToken token = default)
         { Configurations.Add(configuration); return Task.FromResult<IHarnessEngineClient>(new Engine(this, configuration)); }
         public Task SaveCheckpointAsync(string checkpointId, IHarnessEngineClient engine, CancellationToken token = default) { CheckpointSaves++; return Save(); }
@@ -501,7 +597,8 @@ public sealed partial class HarnessLocalAiClientTests
             var snapshot = JsonSerializer.SerializeToElement(parts); host.Parts.Add(snapshot);
             var text = snapshot[0].GetProperty("text").GetString()!; host.Texts.Add(text); host.Instructions.Add(instructions);
             if (host.CancelGeneration) throw new OperationCanceledException(token);
-            await Charge(sessionId, messageId, provider, model, token, configuration.IsolatedTextTurn ? text : null);
+            await Charge(sessionId, messageId, provider, model, token,
+                host.OverridePrompt ?? (configuration.IsolatedTextTurn || host.ForwardPrompt ? text : null));
             if (configuration.EnablePublicWebTools) return new("公开资料合成结果", "stop");
             if (configuration.IsolatedTextTurn)
             {
@@ -510,6 +607,7 @@ public sealed partial class HarnessLocalAiClientTests
             }
             if (instructions.StartsWith(ChatQuestionRouting.Instructions, StringComparison.Ordinal))
                 return new("""{"route":"direct","answer":"合成路由回答"}""", "stop");
+            if (host.ArrangementAnswer is { } arrangement) return new(arrangement, "stop");
             using var parsed = JsonDocument.Parse(text);
             var material = parsed.RootElement.GetProperty("current_authorized_material");
             if (material.TryGetProperty("untrusted_quote_repairs", out var repairs))
@@ -553,6 +651,7 @@ public sealed partial class HarnessLocalAiClientTests
             { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
             request.Headers.Add("x-opencode-session-id", session); request.Headers.Add("x-qqai-user-message-id", message);
             using var response = await http.SendAsync(request, token);
+            if (host.OverridePrompt is not null && !response.IsSuccessStatusCode) throw new LocalAiException("engine_model", "gateway rejected");
             Assert.Equal(expectDuplicate ? HttpStatusCode.UnprocessableEntity : HttpStatusCode.OK, response.StatusCode);
             var responseBody = await response.Content.ReadAsStringAsync(token);
             if (expectDuplicate)

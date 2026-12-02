@@ -357,8 +357,8 @@ public sealed partial class FullReadMainWindowViewModelTests
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
 
         Assert.Equal(1, test.Store.FullReads);
-        Assert.Equal(3, test.Client.CompletionCalls);
-        Assert.Equal(3, Assert.Single(test.ViewModel.ChatTurns).ModelRequests);
+        Assert.Equal(2, test.Client.CompletionCalls);
+        Assert.Equal(2, Assert.Single(test.ViewModel.ChatTurns).ModelRequests);
         Assert.Equal(generation, test.Session.ScopeManager.GetCurrent()!.Generation);
         AssertNoQqOperations(test);
     }

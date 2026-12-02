@@ -771,16 +771,6 @@
                 </Expander>
               </StackPanel>
             </Expander>
-
-            <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,8"
-                    Visibility="{Binding ReadsMessages, Converter={StaticResource BooleanVisibility}}"/>
-
-            <StackPanel Margin="0,2">
-              <CheckBox x:Name="RuleReviewAnswers" Content="聊天提问时复核回答" IsChecked="{Binding ReviewAnswers, Mode=TwoWay}"
-                        ToolTip="仅影响对话框普通提问：涉及本组群聊时，每段多一次模型请求，用原文核对初稿；不影响上方学业通知整理的复核设置"/>
-              <TextBlock Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="26,2,0,0"
-                         Text="仅影响主窗口对话提问：涉及本组群聊时额外用原文核对初稿，不影响上方通知整理。"/>
-            </StackPanel>
           </StackPanel>
         </Border>
       </StackPanel>

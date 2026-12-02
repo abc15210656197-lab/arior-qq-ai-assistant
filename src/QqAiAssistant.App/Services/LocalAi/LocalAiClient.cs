@@ -110,7 +110,7 @@ public sealed class LocalAiClient : ILocalAiClient, IDisposable
         var captured = LocalAiRequestSizer.FitConversationTurns(ValidateAndCapture(request),
             LocalAiRequestSizer.MaximumInputUtf8Bytes);
         if (LocalAiRequestSizer.GetInputUtf8ByteUpperBound(captured) > LocalAiRequestSizer.MaximumInputUtf8Bytes)
-            throw Error("input_too_large");
+            throw InputTooLargeBeforeDispatch();
         // A closed schema: callers cannot add provider options, tools, URLs or additional roles.
         var messages = LocalAiRequestSizer.BuildMessages(captured);
         var body = new Dictionary<string, object?>
@@ -123,7 +123,7 @@ public sealed class LocalAiClient : ILocalAiClient, IDisposable
         };
         // No output parameter: the proxied model's own maximum applies (an 8192 cap cut long answers, thinking included).
         var payload = JsonSerializer.SerializeToUtf8Bytes(body);
-        if (payload.Length > MaximumRequestBytes) throw Error("input_too_large");
+        if (payload.Length > MaximumRequestBytes) throw InputTooLargeBeforeDispatch();
         var stopwatch = Stopwatch.StartNew();
         var systemText = messages[0].content;
         var systemBytes = Encoding.UTF8.GetByteCount(systemText);
@@ -264,6 +264,13 @@ public sealed class LocalAiClient : ILocalAiClient, IDisposable
             throw Error("invalid_response");
         }
         return text;
+    }
+
+    private static LocalAiException InputTooLargeBeforeDispatch()
+    {
+        var error = Error("input_too_large");
+        error.RejectedBeforeDispatch = true;
+        return error;
     }
 
     private static LocalAiException Error(string code) => new(code, code switch

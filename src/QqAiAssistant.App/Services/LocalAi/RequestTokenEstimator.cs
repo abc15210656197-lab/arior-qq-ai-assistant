@@ -10,7 +10,7 @@ namespace QqAiAssistant.App.Services.LocalAi;
 internal interface ILocalAiTokenBudget
 {
     /// <summary>Safe planning input token budget (estimated upper bound, excluding base CLI reserve).</summary>
-    int GetPlanningInputTokenBudget(string modelId, bool evidenceReview);
+    int GetPlanningInputTokenBudget(string modelId);
 
     /// <summary>Hard pre-send input token ceiling (estimated upper bound, including base CLI reserve and images).</summary>
     long GetInputTokenLimit(AiRequest request);
@@ -38,24 +38,19 @@ internal static class RequestTokenEstimator
     // Cap 1M-window single-pass planning at 600K tokens: preserves cross-group association context
     // without hard group isolation while avoiding 700K+ long-context degradation.
     public const int PlanningInputTokenBudget1M = 600_000;
-    // When EvidenceReview is enabled, reserve headroom so Extraction + Review fit cleanly in one context.
-    public const int PlanningInputTokenBudget1MWithReview = 500_000;
     // Hard UTF-8 wire ceiling for 1M models (~2.48 MiB handles 600K+ Chinese-heavy estimated tokens safely).
     public const int MaxWireUtf8Bytes1M = 2_600_000;
 
     // Conservative fallback for non-1M (131,072-token) models.
     public const int HardInputTokenLimitSmall = 114_688;
     public const int PlanningInputTokenBudgetSmall = 85_000;
-    public const int PlanningInputTokenBudgetSmallWithReview = 68_000;
 
     internal static bool IsOneMillionCodexModel(string? modelId) =>
         !string.IsNullOrWhiteSpace(modelId) &&
         HarnessModelContextPolicy.Window("codex", modelId) >= OneMillionContextWindow;
 
-    internal static int PlanningInputTokenBudgetForCodex(string? modelId, bool evidenceReview) =>
-        IsOneMillionCodexModel(modelId)
-            ? (evidenceReview ? PlanningInputTokenBudget1MWithReview : PlanningInputTokenBudget1M)
-            : (evidenceReview ? PlanningInputTokenBudgetSmallWithReview : PlanningInputTokenBudgetSmall);
+    internal static int PlanningInputTokenBudgetForCodex(string? modelId) =>
+        IsOneMillionCodexModel(modelId) ? PlanningInputTokenBudget1M : PlanningInputTokenBudgetSmall;
 
     internal static long HardInputTokenLimitForCodex(string? modelId) =>
         IsOneMillionCodexModel(modelId) ? HardInputTokenLimit1M : HardInputTokenLimitSmall;

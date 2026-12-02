@@ -60,15 +60,18 @@ public sealed record HarnessImageReadStatus(int CandidateImages, bool ListingIsC
 internal sealed record HarnessScopedImageInjection(string ImageId, string SourceEvidenceId, int ElementPosition,
     HarnessImageAsset Asset, string? VisualNotice = null);
 
-internal sealed class HarnessImageMaterialView(HarnessQuestionImageMaterials owner, Func<string, string> alias)
+internal sealed class HarnessImageMaterialView(HarnessQuestionImageMaterials owner, Func<string, string> alias,
+    IReadOnlySet<string>? excludedSourceIds = null)
 {
     private readonly Lock _sync = new();
     private readonly HashSet<string> _requested = new(StringComparer.Ordinal);
-    internal IReadOnlyList<HarnessImageMaterialDescriptor> Items => owner.Items;
+    internal IReadOnlyList<HarnessImageMaterialDescriptor> Items { get; } = excludedSourceIds is { Count: > 0 } excluded
+        ? owner.Items.Where(item => !excluded.Contains(item.SourceMessageId)).ToArray() : owner.Items;
     internal HarnessImageReadStatus Status => owner.Status;
     internal string SourceAlias(string id) => alias(id);
     internal async Task ReadAsync(string id, CancellationToken token)
     {
+        EnsureVisible(id);
         _ = await owner.ReadAsync(id, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested(); owner.EnsureActive();
         lock (_sync) _requested.Add(id);
@@ -76,6 +79,7 @@ internal sealed class HarnessImageMaterialView(HarnessQuestionImageMaterials own
     /// <summary>For a Codex CLI turn: the picture goes back in the tool result, so it counts as delivered at once.</summary>
     internal async Task<HarnessImageAsset> ReadInlineAsync(string id, CancellationToken token)
     {
+        EnsureVisible(id);
         var asset = await owner.ReadAsync(id, token).ConfigureAwait(false);
         token.ThrowIfCancellationRequested(); owner.EnsureActive();
         owner.MarkDelivered([id]);
@@ -97,6 +101,12 @@ internal sealed class HarnessImageMaterialView(HarnessQuestionImageMaterials own
     internal HarnessScopedImageInjection[] Capture()
     { lock (_sync) return owner.Capture(_requested, alias); }
     internal void MarkDelivered(IEnumerable<string> ids) => owner.MarkDelivered(ids);
+    private void EnsureVisible(string id)
+    {
+        if (excludedSourceIds is { Count: > 0 } excluded &&
+            owner.Items.Any(item => item.Id == id && excluded.Contains(item.SourceMessageId)))
+            throw new HarnessMaterialReadException("image_not_in_selected_scope");
+    }
 }
 
 /// <summary>One question's bounded, RAM-only visual cache. A new native batch must request a cached image again to inject it.</summary>

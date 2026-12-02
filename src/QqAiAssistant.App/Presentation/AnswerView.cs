@@ -38,7 +38,11 @@ public sealed class AnswerView : ContentControl
         Func<PresentationAttachment, Task<string?>>? openAttachment = null,
         Func<PresentationCitation, Task>? navigateSource = null,
         Func<PresentationAttachment, Task<string?>>? openAttachmentFolder = null,
-        bool animateEntrance = false)
+        bool animateEntrance = false,
+        Func<Task>? reviewAnswer = null,
+        string? reviewFeedback = null,
+        bool isReviewing = false,
+        bool isReviewed = false)
     {
         Document = document ?? throw new ArgumentNullException(nameof(document));
         _streaming = streaming;
@@ -53,6 +57,15 @@ public sealed class AnswerView : ContentControl
             _sections.Children.Add(CreateSection(section));
         Content = _sections;
         if (streaming) return;
+        if (document.FullReadDraft is { } draft)
+        {
+            var disclosure = CreateCollapsedDisclosure($"完整原始发现底稿 · 共 {draft.Count} 条（点击展开核对）",
+                () => CreateFullReadDraft(draft));
+            disclosure.BorderBrush = Line;
+            disclosure.BorderThickness = new Thickness(0, 1, 0, 0);
+            disclosure.Padding = new Thickness(0, 6, 0, 0);
+            _sections.Children.Add(disclosure);
+        }
         if (document.Notice.Length > 0)
         {
             var notice = Caption(document.Notice);
@@ -83,7 +96,44 @@ public sealed class AnswerView : ContentControl
             }
         };
         footer.Children.Add(copy);
-        footer.Children.Add(_feedback);
+        var messages = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        if (reviewAnswer is not null || isReviewing || isReviewed)
+        {
+            var status = Caption(reviewFeedback ?? string.Empty);
+            status.Visibility = string.IsNullOrWhiteSpace(reviewFeedback) ? Visibility.Collapsed : Visibility.Visible;
+            AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
+            var review = MakeQuietButton(isReviewed ? "已复核" : isReviewing ? "正在复核…" : "复核回答");
+            review.FontSize = 12;
+            review.IsEnabled = reviewAnswer is not null && !isReviewing && !isReviewed;
+            DockPanel.SetDock(review, Dock.Right);
+            if (reviewAnswer is not null)
+            {
+                review.Click += async (_, _) =>
+                {
+                    if (!review.IsEnabled) return;
+                    review.IsEnabled = false;
+                    review.Content = "正在复核…";
+                    status.Visibility = Visibility.Collapsed;
+                    try { await reviewAnswer(); }
+                    catch (Exception)
+                    {
+                        status.Text = "暂时无法复核回答，请再试一次。";
+                        status.Visibility = Visibility.Visible;
+                    }
+                    finally
+                    {
+                        review.Content = "复核回答";
+                        review.IsEnabled = true;
+                    }
+                };
+            }
+            footer.Children.Add(review);
+            messages.Children.Add(status);
+        }
+        else if (!string.IsNullOrWhiteSpace(reviewFeedback))
+            messages.Children.Add(Caption(reviewFeedback));
+        messages.Children.Add(_feedback);
+        footer.Children.Add(messages);
         _sections.Children.Add(footer);
 
         if (animateEntrance && SystemParameters.ClientAreaAnimation)
@@ -152,6 +202,70 @@ public sealed class AnswerView : ContentControl
         for (var index = unchanged; index < document.Sections.Count; index++)
             _sections.Children.Add(CreateSection(document.Sections[index]));
         Document = document;
+    }
+
+    private StackPanel CreateFullReadDraft(PresentationFullReadDraft draft)
+    {
+        var body = new StackPanel { Margin = new Thickness(14, 6, 0, 0) };
+        foreach (var section in draft.Sections)
+        {
+            if (!string.IsNullOrWhiteSpace(section.Heading))
+            {
+                var heading = Caption(section.Heading);
+                heading.FontSize = 14;
+                heading.FontWeight = FontWeights.SemiBold;
+                heading.Foreground = Ink;
+                heading.Margin = new Thickness(0, 2, 0, 6);
+                body.Children.Add(heading);
+            }
+            foreach (var finding in section.Findings)
+                body.Children.Add(CreateFullReadFinding(finding));
+        }
+        return body;
+    }
+
+    private StackPanel CreateFullReadFinding(PresentationFullReadFinding finding)
+    {
+        var body = new StackPanel();
+        foreach (var section in finding.Sections)
+            body.Children.Add(CreateSection(section));
+        if (finding.Duplicates.Count > 0)
+        {
+            var disclosure = CreateCollapsedDisclosure($"另有 {finding.Duplicates.Count} 处同内容转发", () =>
+            {
+                var duplicates = new StackPanel { Margin = new Thickness(14, 4, 0, 0) };
+                foreach (var duplicate in finding.Duplicates)
+                    duplicates.Children.Add(CreateFullReadFinding(duplicate));
+                return duplicates;
+            });
+            disclosure.Margin = new Thickness(0, 0, 0, 12);
+            body.Children.Add(disclosure);
+        }
+        return body;
+    }
+
+    private static Expander CreateCollapsedDisclosure(string title, Func<FrameworkElement> content)
+    {
+        var header = Caption(title);
+        header.FontSize = 12;
+        header.Foreground = Accent;
+        var disclosure = new Expander
+        {
+            Header = header,
+            IsExpanded = false,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch
+        };
+        AutomationProperties.SetName(disclosure, title);
+
+        // A long draft can contain hundreds of selectable documents. Create controls on first expansion.
+        disclosure.Expanded += ShowContent;
+        return disclosure;
+
+        void ShowContent(object sender, RoutedEventArgs args)
+        {
+            disclosure.Expanded -= ShowContent;
+            disclosure.Content = content();
+        }
     }
 
     private static bool SameDraftSection(PresentationSection first, PresentationSection second)

@@ -26,6 +26,33 @@ public sealed class ChatHistoryCodecTests
     }
 
     [Fact]
+    public void StructuredDraftRoundTripsWithReviewFeedbackAndDropsUnknownSourceReferences()
+    {
+        var draft = new FullReadAnswerDraft(
+            [new("f000001", "底稿原有发现", [new("original", "逐字引文")])],
+            [new("原有主题", ["f000001"])],
+            [new("精简结论", ["f000001"])],
+            []);
+        var turn = Turn() with
+        {
+            AnswerDraft = draft,
+            Sources = [new("original", "逐字引文")],
+            ReviewFeedback = "复核完成：与原文一致，未发现遗漏。"
+        };
+
+        var restored = ChatHistoryCodec.Decode(ChatHistoryCodec.Encode(turn, "10001"), "10001");
+
+        var restoredDraft = Assert.IsType<FullReadAnswerDraft>(restored.AnswerDraft);
+        Assert.Equal("底稿原有发现", Assert.Single(restoredDraft.Findings).Text);
+        Assert.Equal("逐字引文", Assert.Single(Assert.Single(restoredDraft.Findings).Sources).Quote);
+        Assert.Equal("精简结论", Assert.Single(restoredDraft.Overview).Text);
+        Assert.Equal(turn.ReviewFeedback, restored.ReviewFeedback);
+        var broken = ChatHistoryCodec.Decode(ChatHistoryCodec.Encode(turn with { Sources = [] }, "10001"), "10001");
+        Assert.Null(broken.AnswerDraft);
+        Assert.Equal(turn.Answer, broken.Answer);
+    }
+
+    [Fact]
     public void CrossAccountAndInvalidTokenUsageAreRejected()
     {
         Assert.Throws<InvalidDataException>(() => ChatHistoryCodec.Encode(Turn("20002"), "10001"));

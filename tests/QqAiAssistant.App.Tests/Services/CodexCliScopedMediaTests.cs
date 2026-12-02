@@ -65,5 +65,48 @@ public sealed class CodexCliScopedMediaTests
         foreach (var image in big) image.Dispose();
     }
 
+    [Fact]
+    public void ReadOnlyOverlapKeepsTheOriginalTextButDoesNotCarryItsImagesOrUseTheirBudget()
+    {
+        var images = Enumerable.Range(0, 4).Select(index =>
+        {
+            var id = Id("overlap-image-" + index);
+            return new HarnessImageAsset(id, "attachment_" + id + "_1", "image/png",
+                new byte[2 * 1024 * 1024 - 1], 100);
+        }).ToArray();
+        try
+        {
+            var client = new CodexCliAiClient().WithImages(images);
+            var evidence = images.Select((image, index) => new AiEvidence(image.SourceEvidenceId, "[图片]")
+            {
+                IsReadOnlyOverlapContext = index < 3
+            }).ToArray();
+            var request = new AiRequest(CodexCliAiClient.ModelId, "看图", evidence)
+            {
+                FullReadResponse = FullReadResponseKind.Findings
+            };
+
+            var selected = client.ImagesFor(request);
+            Assert.Same(images[3], Assert.Single(selected));
+            Assert.True(client.GetInputTokenUpperBound(request) <= client.GetInputTokenLimit(request));
+
+            var wire = CodexCliAiClient.Prepare(request, selected);
+            Assert.Contains("\"read_only_overlap\"", wire.Prompt, StringComparison.Ordinal);
+            Assert.Contains("第 1 张图像", wire.Prompt, StringComparison.Ordinal);
+            Assert.DoesNotContain("第 2 张图像", wire.Prompt, StringComparison.Ordinal);
+
+            var withoutOverlap = request with
+            {
+                Evidence = evidence.Select(item => item with { IsReadOnlyOverlapContext = false }).ToArray()
+            };
+            Assert.Equal(4, client.ImagesFor(withoutOverlap).Length);
+            Assert.True(client.GetInputTokenUpperBound(withoutOverlap) > client.GetInputTokenLimit(withoutOverlap));
+        }
+        finally
+        {
+            foreach (var image in images) image.Dispose();
+        }
+    }
+
     private static string Id(string seed) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(seed)));
 }

@@ -512,6 +512,10 @@ internal sealed class CodexCliAppServerPool
         // Keep the threadId in the orphan registry if deletion did not complete so the next startup deletes it.
     }
 
+    private static bool IsExpiredBatchSession(string sessionKey, PooledSessionThread entry, long now) =>
+        sessionKey.StartsWith("batch:", StringComparison.Ordinal) &&
+        Stopwatch.GetElapsedTime(entry.LastUsedTimestamp, now) >= WarmThreadTtl;
+
     private string? TryTakeSessionThread(string sessionKey, ThreadLaneKey lane)
     {
         string? staleToDelete = null;
@@ -520,7 +524,7 @@ internal sealed class CodexCliAppServerPool
         {
             if (_sessionThreads.Remove(sessionKey, out var entry))
             {
-                if (entry.Lane == lane)
+                if (entry.Lane == lane && !IsExpiredBatchSession(sessionKey, entry, Stopwatch.GetTimestamp()))
                     matched = entry.ThreadId;
                 else
                     staleToDelete = entry.ThreadId;
@@ -684,7 +688,13 @@ internal sealed class CodexCliAppServerPool
                     if (stack.Count == 0) _idleLanes.Remove(key);
                 }
 
-                // A parked session belongs to an ongoing chat or batch. Its owner closes it.
+                // Batch threads can briefly outlive the answer so a manual review can reuse
+                // the originals. Let that cache expire even when the button is never clicked.
+                foreach (var entry in _sessionThreads.Where(pair => IsExpiredBatchSession(pair.Key, pair.Value, now)).ToArray())
+                {
+                    _sessionThreads.Remove(entry.Key);
+                    expired.Add(entry.Value.ThreadId);
+                }
                 shouldStopServer = _process is { HasExited: false } &&
                     _inFlightCount == 0 &&
                     CountTotalIdleLocked() == 0 &&

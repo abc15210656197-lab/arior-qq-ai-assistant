@@ -109,7 +109,8 @@ public sealed class FullReadFindingsDiagnosticsTests
              "sections":[{"title":"private-topic","finding_ids":["2","1"]}]}
             """;
 
-        var result = FullReadFindings.Parse(json, Evidence, readMedia, ref nextId);
+        var result = FullReadFindings.Parse(json,
+            [.. Evidence, new AiEvidence("private-delivered-media", "[已提供画面]")], readMedia, ref nextId);
 
         Assert.Equal(7, nextId);
         Assert.Equal(new[] { "private-finding-one", "private-media-finding" }, result.Findings.Select(item => item.Text));

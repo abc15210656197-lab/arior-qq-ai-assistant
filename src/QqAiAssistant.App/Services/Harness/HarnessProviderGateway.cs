@@ -37,6 +37,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
     private sealed record RegisteredOrigin(RootQuestion Root, bool TextOnly, int? SingleCallOutputTokens)
     {
         internal bool Used;
+        internal bool InputSizeRejected;
     }
     private readonly Func<HarnessQuestionBinding, HarnessProviderRequestKind, HarnessProviderGatewayUpstream> _resolveUpstream;
     private readonly HttpClient _http;
@@ -144,6 +145,12 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
         }
     }
     public HarnessQuestionBudgetStatus GetStatus(HarnessQuestionLease lease) => Budget.GetStatus(lease);
+    internal bool WasInputSizeRejected(HarnessQuestionLease lease, string sessionId, string userMessageId)
+    {
+        lock (_lifecycle)
+            return _origins.TryGetValue(new(sessionId, userMessageId), out var origin) &&
+                ReferenceEquals(origin.Root.Lease, lease) && origin.InputSizeRejected;
+    }
     internal void SetImageMaterials(HarnessQuestionLease lease, HarnessImageMaterialView? images)
     {
         lock (_lifecycle)
@@ -221,6 +228,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
             var stream = client.GetStream();
             var streaming = false;
             RootQuestion? activeRoot = null;
+            RegisteredOrigin? activeOrigin = null;
             try
             {
                 var request = await ReadRequestAsync(stream, timeout.Token).ConfigureAwait(false);
@@ -262,6 +270,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                     }
                     root.ActiveRequests++;
                     activeRoot = root;
+                    activeOrigin = origin;
                 }
                 using var operation = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, root.Cancellation.Token);
                 var token = operation.Token;
@@ -323,6 +332,11 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
             }
             catch (Exception exception)
             {
+                // The request policy rejects these before forwarding upstream. Record the
+                // origin because the sidecar may replace the gateway error with a generic one.
+                if (activeOrigin is not null && exception is HarnessProviderRequestException
+                    { Code: "harness_context_window_exceeded" or "harness_request_too_large" })
+                    lock (_lifecycle) activeOrigin.InputSizeRejected = true;
                 var (code, status) = exception switch
                 {
                     HarnessQuestionBudgetException failure => (failure.Code, 422),

@@ -55,7 +55,7 @@ public sealed class FullReadOptimizationTests
         Assert.Equal(1703, bytePlan.Batches[0].MessageCount);
 
         var codexClient = new CodexCliAiClient();
-        var tokenPlanner = bytePlanner.WithTokenBudget(codexClient, "gpt-6.1-terra", evidenceReview: false);
+        var tokenPlanner = bytePlanner.WithTokenBudget(codexClient, "gpt-6.1-terra");
         var tokenPlan = tokenPlanner.Build(active.Generation, "总结一下", dynamicContextMemory: dynamicMemory);
         Assert.Single(tokenPlan.Batches);
         Assert.Equal(1703, tokenPlan.Batches[0].MessageCount);
@@ -70,13 +70,11 @@ public sealed class FullReadOptimizationTests
 
         var codexClient = new CodexCliAiClient();
         Assert.Equal(RequestTokenEstimator.PlanningInputTokenBudget1M,
-            codexClient.GetPlanningInputTokenBudget("gpt-6.1-terra", evidenceReview: false));
-        Assert.Equal(RequestTokenEstimator.PlanningInputTokenBudget1MWithReview,
-            codexClient.GetPlanningInputTokenBudget("gpt-6.1-terra", evidenceReview: true));
+            codexClient.GetPlanningInputTokenBudget("gpt-6.1-terra"));
         Assert.Equal(RequestTokenEstimator.HardInputTokenLimit1M,
             codexClient.GetInputTokenLimit(new AiRequest("gpt-6.1-terra", "总结", [])));
         Assert.Equal(RequestTokenEstimator.PlanningInputTokenBudgetSmall,
-            codexClient.GetPlanningInputTokenBudget("unknown-small-model", evidenceReview: false));
+            codexClient.GetPlanningInputTokenBudget("unknown-small-model"));
 
         // ~1.1 MiB UTF-8 of Chinese text (~360k Chinese chars -> ~470k estimated-upper tokens):
         // previously exceeded both 640 KiB and 900 KB byte caps, now fits cleanly in 1 batch inside 1M window.
@@ -84,7 +82,7 @@ public sealed class FullReadOptimizationTests
             .Select(i => Message("group-1m", $"m{i}", $"通知{i}：" + new string('课', 300), Start.AddSeconds(i * 30)))
             .ToArray();
         var planner = new FullReadPlanner(manager, new FullStore(mediumLarge), 640 * 1024, stableMaterialPacking: true)
-            .WithTokenBudget(codexClient, "gpt-6.1-terra", evidenceReview: false);
+            .WithTokenBudget(codexClient, "gpt-6.1-terra");
         var singlePlan = planner.Build(active.Generation, "总结全部");
         Assert.Single(singlePlan.Batches);
         var singleReq = new AiRequest("gpt-6.1-terra", "总结全部", singlePlan.Batches[0].Evidence)
@@ -94,13 +92,13 @@ public sealed class FullReadOptimizationTests
         Assert.True(codexClient.GetInputTokenUpperBound(singleReq) <= codexClient.GetInputTokenLimit(singleReq));
         Assert.True(codexClient.GetInputUtf8ByteUpperBound(singleReq) <= codexClient.GetMaxWireUtf8Bytes("gpt-6.1-terra"));
 
-        // ~2.2 MiB UTF-8 (~730k Chinese chars -> ~960k estimated-upper tokens): exceeds 780k token budget,
+        // ~2.2 MiB UTF-8 (~730k Chinese chars -> ~960k estimated-upper tokens): exceeds the 600k token budget,
         // so it cleanly splits into 2 batches, each safely inside the 1M window.
         var overMillion = Enumerable.Range(0, 2400)
             .Select(i => Message("group-1m", $"b{i}", $"长通知{i}：" + new string('学', 300), Start.AddSeconds(i * 20)))
             .ToArray();
         var multiPlanner = new FullReadPlanner(manager, new FullStore(overMillion), 640 * 1024, stableMaterialPacking: true)
-            .WithTokenBudget(codexClient, "gpt-6.1-terra", evidenceReview: false);
+            .WithTokenBudget(codexClient, "gpt-6.1-terra");
         var multiPlan = multiPlanner.Build(active.Generation, "总结全部");
         Assert.True(multiPlan.Batches.Count >= 2);
         Assert.Equal(overMillion.Length, multiPlan.Batches.Sum(b => b.MessageCount));

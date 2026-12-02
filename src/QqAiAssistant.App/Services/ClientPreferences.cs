@@ -69,7 +69,7 @@ public sealed class ClientPreferences
         return (root.GetProperty("autoReceive").GetBoolean(), name ?? DefaultDisplayName, showTimetable);
     }
 
-    /// <summary>Optional; an archive written before this setting existed keeps the defaults.</summary>
+    /// <summary>Preserves material preferences from older files while reading only the retained fields.</summary>
     internal static QuestionMaterialDefaults ParseQuestionDefaults(ReadOnlyMemory<byte> bytes)
     {
         _ = ParseState(bytes);
@@ -80,8 +80,7 @@ public sealed class ClientPreferences
             value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : throw new InvalidDataException();
         var defaults = new QuestionMaterialDefaults();
         return new(Read("officialImages", defaults.OfficialImages), Read("officialFiles", defaults.OfficialFiles),
-            Read("officialReview", defaults.OfficialReview), Read("otherImages", defaults.OtherImages),
-            Read("otherFiles", defaults.OtherFiles), Read("otherReview", defaults.OtherReview),
+            Read("otherImages", defaults.OtherImages), Read("otherFiles", defaults.OtherFiles),
             Read("officialSave", defaults.OfficialSave), Read("otherSave", defaults.OtherSave));
     }
 
@@ -331,10 +330,8 @@ public sealed class ClientPreferences
                 {
                     officialImages = material.OfficialImages,
                     officialFiles = material.OfficialFiles,
-                    officialReview = material.OfficialReview,
                     otherImages = material.OtherImages,
                     otherFiles = material.OtherFiles,
-                    otherReview = material.OtherReview,
                     officialSave = material.OfficialSave,
                     otherSave = material.OtherSave
                 }
@@ -392,20 +389,9 @@ public sealed class ClientPreferences
     }
 }
 
-/// <summary>
-/// What a new question reads by default. A selection that includes an official ("通知与学业") group uses
-/// the official values; any other selection uses the other values. The composer can still change each one.
-/// </summary>
-public sealed record QuestionMaterialDefaults(bool OfficialImages = true, bool OfficialFiles = true, bool OfficialReview = true,
-    bool OtherImages = false, bool OtherFiles = false, bool OtherReview = false,
-    bool OfficialSave = true, bool OtherSave = false)
-{
-    // Only the review values are still used. Since 11-15 images and files follow each conversation's sidebar
-    // icon and every visible conversation is saved in the background; the image, file and save fields stay so
-    // the saved file keeps its format and older builds can still read it.
-    internal (bool Images, bool Files, bool Review) For(bool includesOfficial) => includesOfficial
-        ? (OfficialImages, OfficialFiles, OfficialReview) : (OtherImages, OtherFiles, OtherReview);
-}
+/// <summary>Legacy image and file preferences preserved on save for older clients.</summary>
+public sealed record QuestionMaterialDefaults(bool OfficialImages = true, bool OfficialFiles = true,
+    bool OtherImages = false, bool OtherFiles = false, bool OfficialSave = true, bool OtherSave = false);
 
 /// <summary>
 /// Per-role model and reasoning assignment (e.g., chat semantic routing or chat schedule card import),

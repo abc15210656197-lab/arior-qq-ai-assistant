@@ -155,7 +155,13 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         StructuredOutputTier? tierOverride = null;
         while (true)
         {
-            var prepared = PrepareRequest(request, streaming: false, structuredTierOverride: tierOverride);
+            PreparedApiRequest prepared;
+            try { prepared = PrepareRequest(request, streaming: false, structuredTierOverride: tierOverride); }
+            catch (LocalAiException error) when (tierOverride is null && error.Code == "input_too_large")
+            {
+                error.RejectedBeforeDispatch = true;
+                throw;
+            }
             cancellationToken.ThrowIfCancellationRequested();
             var audit = TokenAuditEvents.ShouldMeasure(request)
                 ? TokenAuditEvents.Measure(request, prepared.Payload.Length, prepared.SystemInstructionBytes, prepared.SystemInstructionChars, streaming: false)
@@ -199,7 +205,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
                 effectiveToken.ThrowIfCancellationRequested();
                 if (prepared.Spec is not null && _capabilityCache.NeedsProbe(prepared.EndpointBaseUri, request.ModelId))
                     _capabilityCache.Set(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
-                if (request.AppendSession is { } session && completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
+                if (prepared.AppendSession is { } session && completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
                     session.RecordCompletedTurn(prepared.SystemPrompt, prepared.LastUserPrompt, completion.Answer, prepared.Citations);
                 var restored = prepared.Citations?.Restore(completion) ?? completion;
                 activity?.CompleteSucceeded(restored);
@@ -268,7 +274,13 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         StructuredOutputTier? tierOverride = null;
         while (true)
         {
-            var prepared = PrepareRequest(request, streaming: true, structuredTierOverride: tierOverride);
+            PreparedApiRequest prepared;
+            try { prepared = PrepareRequest(request, streaming: true, structuredTierOverride: tierOverride); }
+            catch (LocalAiException error) when (tierOverride is null && error.Code == "input_too_large")
+            {
+                error.RejectedBeforeDispatch = true;
+                throw;
+            }
             cancellationToken.ThrowIfCancellationRequested();
             var audit = TokenAuditEvents.Current is { Enabled: true }
                 ? TokenAuditEvents.Measure(request, prepared.Payload.Length, prepared.SystemInstructionBytes, prepared.SystemInstructionChars, streaming: true)
@@ -306,7 +318,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
                 effectiveToken.ThrowIfCancellationRequested();
                 if (prepared.Spec is not null && _capabilityCache.NeedsProbe(prepared.EndpointBaseUri, request.ModelId))
                     _capabilityCache.Set(prepared.EndpointBaseUri, request.ModelId, prepared.EffectiveTier);
-                if (request.AppendSession is { } session && completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
+                if (prepared.AppendSession is { } session && completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" })
                     session.RecordCompletedTurn(prepared.SystemPrompt, prepared.LastUserPrompt, completion.Answer, prepared.Citations);
                 var restored = prepared.Citations?.Restore(completion) ?? completion;
                 activity?.CompleteSucceeded(restored);
@@ -383,7 +395,8 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         string LastUserPrompt,
         Uri EndpointBaseUri,
         StructuredOutputSpec? Spec,
-        StructuredOutputTier EffectiveTier);
+        StructuredOutputTier EffectiveTier,
+        AiAppendSession? AppendSession);
 
     private PreparedApiRequest PrepareRequest(AiRequest request, bool streaming, bool enforceInputBudget = true,
         StructuredOutputTier? structuredTierOverride = null)
@@ -399,9 +412,12 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         if (!captured.IsMemoryEditing && !captured.IsAcademicMemoryLearning && !captured.IsAcademicExtraction &&
             !captured.IsChatRouting && !captured.IsKnowledgeReading && !captured.IsNoFindingsAnswer)
         {
-            citations = captured.AppendSession is { HasPriorTurns: true, ActiveCitations: { } priorCitations }
-                ? priorCitations.TryReuseForContinuation(captured) ?? _wireCache.CreateCitations(captured)
-                : _wireCache.CreateCitations(captured);
+            if (captured.AppendSession is { HasPriorTurns: true } session)
+            {
+                citations = session.ActiveCitations?.TryReuseForContinuation(captured);
+                if (citations is null) captured = captured with { AppendSession = null };
+            }
+            citations ??= _wireCache.CreateCitations(captured);
         }
         var wire = LocalAiRequestSizer.FitConversationTurns(AiRequestPolicy.ValidateAndCapture(citations?.WireRequest ?? captured,
             QwenAiDefaults.IsWorkspaceModel, Error),
@@ -464,7 +480,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         var lastUserText = messages[^1].content;
         return new(citations, payload, inputBytes, wire.ReasoningEffort ?? "",
             Encoding.UTF8.GetByteCount(systemText), systemText.Length,
-            systemText, lastUserText, endpointBaseUri, spec, resolvedTier);
+            systemText, lastUserText, endpointBaseUri, spec, resolvedTier, wire.AppendSession);
     }
 
     private HttpRequestMessage CreateMessage(byte[] payload, bool streaming)

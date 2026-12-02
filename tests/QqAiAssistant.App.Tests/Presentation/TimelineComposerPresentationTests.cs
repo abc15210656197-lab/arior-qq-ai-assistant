@@ -156,10 +156,8 @@ public sealed class TimelineComposerPresentationTests
 
         // Send and stop share a fixed slot. Replacing the action cannot push
         // the model menu or change the mounted timeline's layout.
-        var stop = Descendants(editor).OfType<Button>().Single(button =>
-            System.Windows.Automation.AutomationProperties.GetName(button) == "停止生成");
-        var send = Descendants(editor).OfType<Button>().Single(button =>
-            System.Windows.Automation.AutomationProperties.GetName(button) == "发送");
+        var stop = Named<Button>(editor, "ComposerStopButton");
+        var send = Named<Button>(editor, "ComposerSendButton");
         stop.Visibility = Visibility.Visible;
         send.Visibility = Visibility.Collapsed;
         Layout(root, width);
@@ -362,19 +360,23 @@ public sealed class TimelineComposerPresentationTests
     });
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void GenerationStateShowsExactlyOneRoundActionAndPreservesTheTimeline(bool busy) => InSta(() =>
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void RequestStateShowsExactlyOneRoundActionAndPreservesTheTimeline(bool busy, bool reviewing) => InSta(() =>
     {
         using var fixture = CreateComposer(900);
         var (root, vm, timeline, host, editor, input, _) = fixture;
         vm.AiQuestion = Draft;
-        editor.DataContext = new ComposerActionState(vm.TimeRange, busy, Draft);
+        editor.DataContext = new ComposerActionState(vm.TimeRange, busy, Draft, reviewing);
         Layout(root, 900);
         var send = Named<Button>(root, "ComposerSendButton");
         var stop = Named<Button>(root, "ComposerStopButton");
         Assert.Equal(busy ? Visibility.Collapsed : Visibility.Visible, send.Visibility);
         Assert.Equal(busy ? Visibility.Visible : Visibility.Collapsed, stop.Visibility);
+        var stopLabel = reviewing ? "停止复核" : "停止生成";
+        Assert.Equal(stopLabel, stop.ToolTip);
+        Assert.Equal(stopLabel, System.Windows.Automation.AutomationProperties.GetName(stop));
         Assert.Equal(32, (busy ? stop : send).ActualWidth);
         Assert.Equal(32, (busy ? stop : send).ActualHeight);
         Assert.Same(timeline, host.Content);
@@ -384,7 +386,7 @@ public sealed class TimelineComposerPresentationTests
     });
 
     [Fact]
-    public void PlusMenuUsesSevenAlignedRowsWithSevenDistinctGlyphs() => InSta(() =>
+    public void PlusMenuUsesSixAlignedRowsWithSixDistinctGlyphs() => InSta(() =>
     {
         using var fixture = CreateComposer(900);
         var popup = Named<Popup>(fixture.Root, "ComposerPlusPopup");
@@ -394,14 +396,21 @@ public sealed class TimelineComposerPresentationTests
         content.UpdateLayout();
         var rows = Assert.IsType<StackPanel>(content.Child).Children.OfType<ButtonBase>().ToArray();
 
-        Assert.Equal(7, rows.Length);
-        Assert.Equal(3, rows.OfType<CheckBox>().Count());
-        Assert.Equal(7, rows.Select(row => Assert.IsAssignableFrom<Geometry>(row.Tag)).Distinct().Count());
-        Assert.All(rows, row =>
+        Assert.Equal(new[] { "添加图片或文件", "提及已有学业事项", "将输入内容整理为学业事项", "打开文件库", "联网搜索", "发送前先补查" },
+            rows.Select(row => Assert.IsType<string>(row.Content)));
+        Assert.Equal(2, rows.OfType<CheckBox>().Count());
+        Assert.Equal(6, rows.Select(row => Assert.IsAssignableFrom<Geometry>(row.Tag)).Distinct().Count());
+        Assert.False(content.Resources.Contains("ComposerReviewGlyph"));
+        double? glyphLeft = null;
+        foreach (var row in rows)
         {
             Assert.Equal(33, row.ActualHeight);
-            Assert.Contains(Descendants(row).OfType<System.Windows.Shapes.Path>(), glyph => ReferenceEquals(glyph.Data, row.Tag));
-        });
+            var glyph = Assert.Single(Descendants(row).OfType<System.Windows.Shapes.Path>(), item => ReferenceEquals(item.Data, row.Tag));
+            var glyphCenter = glyph.TranslatePoint(new Point(0, glyph.ActualHeight / 2), row);
+            glyphLeft ??= glyphCenter.X;
+            Assert.Equal(glyphLeft.Value, glyphCenter.X, 6);
+            Assert.InRange(Math.Abs(glyphCenter.Y - row.ActualHeight / 2), 0, 1);
+        }
         RenderWhenRequested(content, "plus-menu.png");
     });
 
@@ -435,7 +444,8 @@ public sealed class TimelineComposerPresentationTests
         Assert.Equal(originalInputHeight, input.ActualHeight);
     });
 
-    private sealed record ComposerActionState(TimeRangeViewModel TimeRange, bool IsAiBusy, string AiQuestion)
+    private sealed record ComposerActionState(TimeRangeViewModel TimeRange, bool IsAiBusy, string AiQuestion,
+        bool IsAnswerReviewInProgress = false)
     {
         public bool HasCoverageTimelineDetails => false;
         public bool HasAttachmentStrip => false;
@@ -504,10 +514,8 @@ public sealed class TimelineComposerPresentationTests
         var plus = Descendants(editor).OfType<ToggleButton>().Single(toggle => toggle.Name == "ComposerPlusToggle");
         var model = Descendants(editor).OfType<ToggleButton>().Single(toggle => toggle.Name == "ComposerModelToggle");
         var context = Named<ContentControl>(editor, "ComposerContextRing");
-        var send = Descendants(editor).OfType<Button>().Single(button =>
-            System.Windows.Automation.AutomationProperties.GetName(button) == "发送");
-        var stop = Descendants(editor).OfType<Button>().Single(button =>
-            System.Windows.Automation.AutomationProperties.GetName(button) == "停止生成");
+        var send = Named<Button>(editor, "ComposerSendButton");
+        var stop = Named<Button>(editor, "ComposerStopButton");
         var controls = new List<FrameworkElement> { input, plus, model };
         if (send.Visibility == Visibility.Visible) controls.Add(send);
         if (stop.Visibility == Visibility.Visible) controls.Add(stop);

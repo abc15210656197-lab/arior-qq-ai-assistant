@@ -192,13 +192,14 @@ public sealed class RangeTimelineTests
     });
 
     [Fact]
-    public void Stop_button_only_appears_during_generation_and_duplicate_color_track_is_removed()
+    public void Stop_button_only_appears_during_an_active_request_and_duplicate_color_track_is_removed()
     {
         XNamespace ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+        XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
         var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
         var stop = layout.Descendants(ns + "Button").Single(element =>
-            (string?)element.Attribute("Command") == "{Binding CancelAiCommand}" &&
-            (string?)element.Attribute("ToolTip") == "停止生成");
+            (string?)element.Attribute(xaml + "Name") == "ComposerStopButton");
+        Assert.Equal("{Binding CancelAiCommand}", (string?)stop.Attribute("Command"));
         var style = stop.Element(ns + "Button.Style")!.Element(ns + "Style")!;
         Assert.Contains(style.Elements(ns + "Setter"), setter =>
             (string?)setter.Attribute("Property") == "Visibility" && (string?)setter.Attribute("Value") == "Collapsed");

@@ -34,11 +34,17 @@ public sealed class AttachmentFullReadTests
 
         Assert.Equal(2, result.TotalMessages);
         Assert.Equal(2, result.ProcessedMessages);
-        var original = Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
-        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        var original = Assert.Single(client.Requests);
+        Assert.True(FullReadReviewTestReply.IsExtraction(original));
         Assert.Equal(new[] { message.MessageId, attachment.MessageId }, original.Evidence.Select(item => item.MessageId));
         Assert.Contains("1个附加材料单元", result.Notice, StringComparison.Ordinal);
         Assert.Contains(attachment.SourceLabel!, result.Citations, StringComparison.Ordinal);
+
+        var reviewed = await Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot).ReviewAsync();
+        var review = Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        FullReadReviewTestReply.AssertSameOriginals(original.Evidence, review.Evidence);
+        Assert.Equal(result.SourceEvidence, reviewed.SourceEvidence);
+        Assert.Equal(result.Completion.Answer, reviewed.Completion.Answer);
     }
 
     [Fact]
@@ -66,9 +72,8 @@ public sealed class AttachmentFullReadTests
             fixture.Active.Generation, Model, "这份文件说了什么？", new ProgressSink(updates.Add),
             attachmentEvidence: [attachment]);
 
-        Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
-        Assert.Single(client.Requests, request => request.IsEvidenceReview);
-        Assert.Equal(2, result.RequestCount);
+        Assert.True(FullReadReviewTestReply.IsExtraction(Assert.Single(client.Requests)));
+        Assert.Equal(1, result.RequestCount);
         Assert.Equal(1, result.TotalMessages);
         Assert.Equal(1, result.ProcessedMessages);
         Assert.Equal("stop", result.Completion.FinishReason);
@@ -89,10 +94,10 @@ public sealed class AttachmentFullReadTests
 
         Assert.Equal(2, result.TotalMessages);
         Assert.Equal(2, result.ProcessedMessages);
-        Assert.Equal(2, result.RequestCount);
-        Assert.Contains(Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction).Evidence,
-            item => item.Text == "文件中的合成正文");
-        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(1, result.RequestCount);
+        var request = Assert.Single(client.Requests);
+        Assert.True(FullReadReviewTestReply.IsExtraction(request));
+        Assert.Contains(request.Evidence, item => item.Text == "文件中的合成正文");
     }
 
     [Fact]
@@ -122,7 +127,8 @@ public sealed class AttachmentFullReadTests
             Assert.False(char.IsHighSurrogate(fragment.Text[^1]));
         });
         Assert.All(client.Requests, item => Assert.Equal("high", item.ReasoningEffort));
-        Assert.Equal(originals.Length, result.ReviewRequestCount);
+        Assert.Equal(0, result.ReviewRequestCount);
+        Assert.NotNull(result.ReviewSnapshot);
         Assert.All(updates.Where(item => item.Stage == "reading" && item.BatchIndex < originals.Length),
             item => Assert.Equal(0, item.ProcessedMessages));
         Assert.Equal(1, result.ProcessedMessages);
@@ -147,8 +153,8 @@ public sealed class AttachmentFullReadTests
         Assert.Equal(attachments.Select(item => item.MessageId), originals.SelectMany(item => item.Evidence).Select(item => item.MessageId));
         Assert.Equal(attachments.Select(item => item.Text), originals.SelectMany(item => item.Evidence).Select(item => item.Text));
         Assert.All(client.Requests, request => Assert.InRange(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1,
-            request.IsEvidenceReview ? LocalAiRequestSizer.MaximumInputUtf8Bytes : 26_000));
-        Assert.Equal(originals.Length, result.ReviewRequestCount);
+            26_000));
+        Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
         Assert.Equal(client.Requests.Count, result.UsageReportedRequests);
         Assert.Equal(client.Requests.Count * 15L, result.TokenUsage!.TotalTokens);
         Assert.Equal(attachments.Length, result.ProcessedMessages);
@@ -185,14 +191,15 @@ public sealed class AttachmentFullReadTests
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
             fixture.Active.Generation, Model, "第二页说了什么？", attachmentEvidence: attachments);
 
-        Assert.Equal(2, Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction).Evidence.Count);
-        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        var request = Assert.Single(client.Requests);
+        Assert.True(FullReadReviewTestReply.IsExtraction(request));
+        Assert.Equal(2, request.Evidence.Count);
         Assert.Equal(attachments[1], Assert.Single(result.SourceEvidence));
         Assert.DoesNotContain(attachments[0].SourceLabel!, result.Citations, StringComparison.Ordinal);
     }
 
     [Fact]
-    public async Task AttachmentCallsUseTheExistingQuestionLedgerAndOutputCap()
+    public async Task AttachmentAnswerAndManualReviewKeepTheOutputCapAndAccountForUsageSeparately()
     {
         var fixture = Create([]);
         var client = new Client();
@@ -200,19 +207,26 @@ public sealed class AttachmentFullReadTests
         var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结",
             budgetSettings: new(25_000, 128), attachmentEvidence: [Attachment("p1", "合成正文")]);
         Assert.Equal(1, prepared.Preview.OriginalBatchCount);
-        Assert.Equal(1, prepared.Preview.KnownReviewRequests);
+        Assert.Equal(1, prepared.Preview.KnownOriginalRequests);
         Assert.Equal(128, prepared.Preview.OutputReservationTokens);
         Assert.Empty(client.Requests);
 
         var result = await service.ExecutePreparedAsync(prepared);
 
+        Assert.True(FullReadReviewTestReply.IsExtraction(Assert.Single(client.Requests)));
+        Assert.Equal(1, result.BudgetStatus!.StartedRequests);
+        Assert.Equal(1, result.BudgetStatus.UsageReportedRequests);
+        Assert.Equal(15, result.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(0, result.BudgetStatus.PendingReservationTokens);
+
+        var reviewed = await Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot).ReviewAsync();
         Assert.Equal(2, client.Requests.Count);
         Assert.All(client.Requests, request => Assert.Equal(128, request.MaximumOutputTokens));
         Assert.Single(client.Requests, request => request.IsEvidenceReview);
-        Assert.Equal(2, result.BudgetStatus!.StartedRequests);
-        Assert.Equal(2, result.BudgetStatus.UsageReportedRequests);
-        Assert.Equal(30, result.BudgetStatus.ActualTotalTokens);
-        Assert.Equal(0, result.BudgetStatus.PendingReservationTokens);
+        Assert.Equal(1, reviewed.BudgetStatus!.StartedRequests);
+        Assert.Equal(1, reviewed.BudgetStatus.UsageReportedRequests);
+        Assert.Equal(15, reviewed.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(0, reviewed.BudgetStatus.PendingReservationTokens);
     }
 
     [Fact]

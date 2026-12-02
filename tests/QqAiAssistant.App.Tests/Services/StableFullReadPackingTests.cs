@@ -28,7 +28,7 @@ public sealed class StableFullReadPackingTests
             Assert.Equal(first.Batches[index].Evidence.Select(item => (item.MessageId, item.Text)),
                 second.Batches[index].Evidence.Select(item => (item.MessageId, item.Text)));
         Assert.Equal(originals.Select(item => item.VisibleText),
-            second.Batches.SelectMany(item => item.Evidence).Select(item => item.Text));
+            second.Batches.SelectMany(item => item.Evidence).Where(item => !item.IsReadOnlyOverlapContext).Select(item => item.Text));
     }
 
     [Fact]
@@ -48,7 +48,7 @@ public sealed class StableFullReadPackingTests
                 second.Batches[index].Evidence.Select(item => (item.MessageId, item.Text)));
         Assert.Equal(41, second.MessageCount);
         Assert.Equal(originals.Select(item => item.VisibleText),
-            second.Batches.SelectMany(item => item.Evidence).Select(item => item.Text));
+            second.Batches.SelectMany(item => item.Evidence).Where(item => !item.IsReadOnlyOverlapContext).Select(item => item.Text));
     }
 
     private static CanonicalMessage Message(int index)

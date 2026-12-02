@@ -37,11 +37,21 @@ public sealed class AttachmentWorkflowTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (model.IsAiBusy) await Task.Delay(5, deadline.Token);
         Assert.Empty(model.AiQuestion);
-        Assert.Contains("附件已读", Assert.Single(model.ChatTurns).Answer);
-        Assert.Equal(2, client.Requests.Count);
-        Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        var original = Assert.Single(model.ChatTurns);
+        Assert.Contains("附件已读", original.Answer);
+        Assert.True(FullReadReviewTestReply.IsExtraction(Assert.Single(client.Requests)));
+        var evidenceReads = workspace.EvidenceReads;
+
+        await model.ReviewAnswerAsync(original);
+
         var review = Assert.Single(client.Requests, item => item.IsEvidenceReview);
-        Assert.Equal(request.Evidence, review.Evidence);
+        FullReadReviewTestReply.AssertSameOriginals(request.Evidence, review.Evidence);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Equal(evidenceReads, workspace.EvidenceReads);
+        var reviewed = Assert.Single(model.ChatTurns);
+        Assert.Equal(original.TurnId, reviewed.TurnId);
+        Assert.Equal(original.Answer, reviewed.Answer);
+        Assert.True(reviewed.IsReviewed);
     }
 
     [Fact]

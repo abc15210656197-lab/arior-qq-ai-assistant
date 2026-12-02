@@ -35,7 +35,6 @@ public sealed record FullReadPreparationPreview(int MessageCount, int OriginalBa
     int KnownOriginalRequests, long InputReservationTokens, long OutputReservationTokens,
     bool RequiresReduction, long? TokenLimit, int? MaximumOutputTokens)
 {
-    public int KnownReviewRequests { get; init; }
     internal bool MayComposeNoFindingsAnswer { get; init; }
     public long KnownReservationTokens => checked(InputReservationTokens + OutputReservationTokens);
     public bool MayExceedBudget => TokenLimit is > 0 and var limit && KnownReservationTokens > limit;
@@ -43,7 +42,6 @@ public sealed record FullReadPreparationPreview(int MessageCount, int OriginalBa
         ? $"所选归档 {MessageCount:N0} 条；本次仅在本机检查，不调用模型。"
         : $"所选归档 {MessageCount:N0} 条，原文分 {OriginalBatchCount:N0} 段；" +
           $"首轮已知输入保护量 {InputReservationTokens:N0}、输出预留 {OutputReservationTokens:N0}。" +
-          (KnownReviewRequests == 0 ? "" : $"每段初稿后再做一次文字复核（当前预计 {KnownReviewRequests:N0} 次）；复核还需同批原文与初稿，额外输入和输出会在发送前计入同一题预算，不含在上述首轮保护量中。") +
           (RequiresReduction ? "后续汇总的输入和请求数尚未知，会在每次发送前计入同一题预算。" : "预计无需额外汇总请求；若某段输出超出空间，会自动拆小重读再汇总，这些请求同样计入本题预算。") +
           (MayComposeNoFindingsAnswer ? "如果分段结束后没有发现，可能再调用一次模型组织答复，仍计入本题预算。" : "") +
           "某段仅有逐字引文不匹配时，最多再核对一次原文，同样计入本题预算。" +
@@ -62,7 +60,7 @@ public sealed record AiQuestionBudgetStatus(long TokenLimit, AiTokenUsage? Actua
     public long RemainingTokens => Math.Max(0, (TokenLimit == 0 ? long.MaxValue : TokenLimit) - ActualTotalTokens -
         UncertainReservedTokens - PendingReservationTokens);
     public string Summary => $"已报告累计 {ActualTotalTokens:N0} token（{UsageReportedRequests}/{StartedRequests} 次请求）；" +
-        (HasUncertainUsage ? $"另有消耗未确定，保留 {UncertainReservedTokens:N0} 保护量；已停止后续请求。" : "") +
+        (HasUncertainUsage ? $"另有消耗未确定，保留 {UncertainReservedTokens:N0} 保护量。" : "") +
         (TokenLimit == 0 ? "未设置累计用量上限。" : $"剩余保护额度 {RemainingTokens:N0}。");
 }
 
@@ -91,24 +89,22 @@ public sealed class PreparedFullReadAnswer
     private int _executionStarted;
     private readonly FullReadAiService _owner;
     internal PreparedFullReadAnswer(FullReadAiService owner, FullReadPlan plan, string modelId,
-        FullReadPreparationPreview preview, AiQuestionBudgetLedger? budget, string? reasoningEffort = null)
+        FullReadPreparationPreview preview, AiQuestionBudgetLedger? budget, string? reasoningEffort = null,
+        AiQuestionBudgetSettings? reviewBudgetSettings = null)
     {
-        _owner = owner; Plan = plan; ModelId = modelId; _preview = preview; Budget = budget;
+        _owner = owner; Plan = plan; ModelId = modelId; Preview = preview; Budget = budget; ReviewBudgetSettings = reviewBudgetSettings;
         ReasoningEffort = reasoningEffort;
     }
 
     internal FullReadPlan Plan { get; }
     internal AiQuestionBudgetLedger? Budget { get; }
+    internal AiQuestionBudgetSettings? ReviewBudgetSettings { get; }
     public string ModelId { get; }
     public string? ReasoningEffort { get; }
-    /// <summary>Whether each segment's findings get a second, text-only check against the source. On by default.</summary>
-    public bool EvidenceReview { get; set; } = true;
     /// <summary>Optional scope-level append-only session reused across same-scope follow-up questions on single-batch scopes.</summary>
     internal AiAppendSession? ScopeAppendSession { get; set; }
     public Guid ScopeGeneration => Plan.ScopeGeneration;
-    private readonly FullReadPreparationPreview _preview;
-    // Without the review pass the preview must not announce review requests that will never be sent.
-    public FullReadPreparationPreview Preview => EvidenceReview ? _preview : _preview with { KnownReviewRequests = 0 };
+    public FullReadPreparationPreview Preview { get; }
     public AiQuestionBudgetStatus? BudgetStatus => Budget?.Snapshot;
     public void EnsureScopeStillActive() => Plan.EnsureScopeStillActive();
     internal void BeginExecution(FullReadAiService owner)
@@ -119,8 +115,10 @@ public sealed class PreparedFullReadAnswer
     }
 }
 
-internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, Func<AiRequest, long> inputSizer)
+internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, Func<AiRequest, long> inputSizer,
+    bool allowUnreportedUsageWithoutLimit = false)
 {
+    private bool RequiresReportedUsage => !allowUnreportedUsageWithoutLimit || Settings.TokenLimit != 0;
     private readonly Lock _sync = new();
     // Harness usage includes lower-level tool rounds. Snapshot it directly; reserving the
     // same completion in the application ledger would count it twice.
@@ -188,7 +186,7 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
 
     private long ReserveLocked(long reservation)
     {
-        if (_uncertainReservation != 0) throw UnknownUsage();
+        if (_uncertainReservation != 0 && RequiresReportedUsage) throw UnknownUsage();
         _lastRequestedReservation = reservation;
         if (reservation > SnapshotCore().RemainingTokens) throw Exceeded();
         var handle = ++_nextReservationId;
@@ -222,10 +220,22 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
             usage.InputTokens > usage.TotalTokens || usage.OutputTokens != usage.TotalTokens - usage.InputTokens)
         {
             _uncertainReservation = checked(_uncertainReservation + amount);
-            throw UnknownUsage();
+            if (RequiresReportedUsage) throw UnknownUsage();
+            return;
         }
         _usage.Add(usage);
         if (Settings.TokenLimit != 0 && SnapshotCore().ActualTotalTokens > Settings.TokenLimit) throw Exceeded();
+    }
+
+    internal void ReleaseUndispatched(long handle)
+    {
+        lock (_sync)
+        {
+            if (!_activeReservations.Remove(handle, out var amount))
+                throw new InvalidOperationException("No model reservation is active.");
+            _activeReservation -= amount;
+            _startedRequests--;
+        }
     }
 
     internal void MarkInterrupted() { lock (_sync) MarkInterruptedCore(); }

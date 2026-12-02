@@ -16,7 +16,7 @@ public sealed class FullReadQuoteRepairServiceTests
     private static readonly AiTokenUsage ReviewUsage = new(50, 10, 60);
 
     [Fact]
-    public async Task OneCorrectionPreservesAllFindingsTheirOrderAndValidSourcesAndChargesCorrectionAndReview()
+    public async Task OneCorrectionPreservesFindingsAndSuppliesTheRepairedDraftToManualReview()
     {
         var one = Message("one", "第一条原话。第一条补充条件。");
         var two = Message("two", "第二条原话。第二条补充条件。", 2);
@@ -44,15 +44,16 @@ public sealed class FullReadQuoteRepairServiceTests
             conversationTurns: [previous], budgetSettings: new AiQuestionBudgetSettings(),
             workspaceMemory: memory, dynamicContextMemory: learned);
 
-        Assert.Equal(3, client.Requests.Count);
-        Assert.Equal(3, result.RequestCount);
-        Assert.Equal(3, result.UsageReportedRequests);
-        Assert.Equal(new AiTokenUsage(220, 60, 280), result.TokenUsage);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Equal(2, result.RequestCount);
+        Assert.Equal(2, result.UsageReportedRequests);
+        Assert.Equal(new AiTokenUsage(170, 50, 220), result.TokenUsage);
+        Assert.Equal(0, result.ReviewRequestCount);
         Assert.Equal(result.TokenUsage, result.Completion.Usage);
         var budget = Assert.IsType<AiQuestionBudgetStatus>(result.BudgetStatus);
-        Assert.Equal(3, budget.StartedRequests);
-        Assert.Equal(3, budget.UsageReportedRequests);
-        Assert.Equal(280, budget.ActualTotalTokens);
+        Assert.Equal(2, budget.StartedRequests);
+        Assert.Equal(2, budget.UsageReportedRequests);
+        Assert.Equal(220, budget.ActualTotalTokens);
         Assert.Equal(0, budget.PendingReservationTokens);
         Assert.False(budget.HasUncertainUsage);
         Assert.Equal(4, result.FindingCount);
@@ -100,19 +101,25 @@ public sealed class FullReadQuoteRepairServiceTests
         Assert.Null(repair.DynamicContextMemory);
         Assert.All(new[] { previous.Question, previous.Answer, memory, learned },
             old => Assert.DoesNotContain(old, repair.Question, StringComparison.Ordinal));
-        var review = client.Requests[2];
-        Assert.True(review.IsEvidenceReview);
+        var reviewed = await Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot).ReviewAsync();
+        var review = Assert.Single(client.Requests, request => request.IsEvidenceReview);
         Assert.Empty(review.QuoteRepairTargets);
-        Assert.Equal(initial.Evidence.ToArray(), review.Evidence.ToArray());
+        FullReadReviewTestReply.AssertSameOriginals(initial.Evidence, review.Evidence);
         Assert.Equal(new[] { first, second, third, fourth }, review.ReviewFindings.Select(item => item.Text));
         Assert.All(review.ReviewFindings, item => Assert.True(item.Editable));
         Assert.DoesNotContain(review.ReviewFindings.SelectMany(item => item.Sources),
             source => source.Quote.StartsWith("改写的", StringComparison.Ordinal));
-        Assert.Equal(1, result.ReviewRequestCount);
+        Assert.Equal(3, client.Requests.Count);
+        Assert.Equal(1, reviewed.ReviewRequestCount);
+        Assert.Equal(1, reviewed.UsageReportedRequests);
+        Assert.Equal(ReviewUsage, reviewed.TokenUsage);
+        Assert.Equal(ReviewUsage, reviewed.BudgetStatus!.ActualUsage);
+        Assert.Equal(answer, reviewed.Completion.Answer);
+        Assert.Equal(1, fixture.Store.FullReads);
     }
 
     [Fact]
-    public async Task OmittedCorrectionTargetsKeepTheOriginalFindingsAndMarkOnlyUnverifiedSources()
+    public async Task OmittedCorrectionTargetsMarkPartiallyVerifiedFindingsAndOmitUnsupportedFindings()
     {
         var one = Message("one", "第一条原话。");
         var two = Message("two", "第二条原话。", 2);
@@ -122,6 +129,7 @@ public sealed class FullReadQuoteRepairServiceTests
         var original = Findings(
             Finding("修好了的发现。", (one.MessageId, "概括文字一")),
             Finding("缺少一部分证据的发现。", (two.MessageId, two.VisibleText), (three.MessageId, "概括文字三")),
+            Finding("没有核实来源的发现。", (three.MessageId, "另一处非连续原话")),
             Finding("原本就核实的发现。", (two.MessageId, two.VisibleText)));
         var client = new RecordingClient(request => request.IsQuoteRepair
             ? Completed(Findings(
@@ -129,8 +137,7 @@ public sealed class FullReadQuoteRepairServiceTests
                 Finding("模型额外返回的未知目标", (three.MessageId, three.VisibleText))), RepairUsage)
             : Completed(original, OriginalUsage));
         var service = new FullReadAiService(client, fixture.Planner);
-        var prepared = await service.PrepareWithBudgetAsync(fixture.Active.Generation, Model, "总结", evidenceReview: false);
-        prepared.EvidenceReview = false;
+        var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结");
 
         var result = await service.ExecutePreparedAsync(prepared);
 
@@ -142,6 +149,7 @@ public sealed class FullReadQuoteRepairServiceTests
         Assert.Contains("修好了的发现。 " + Cite(one.MessageId), result.Completion.Answer);
         Assert.Contains("**待核对 · 部分引文未核实**\n缺少一部分证据的发现。 " + Cite(two.MessageId), result.Completion.Answer);
         Assert.Contains("原本就核实的发现。 " + Cite(two.MessageId), result.Completion.Answer);
+        Assert.DoesNotContain("没有核实来源的发现。", result.Completion.Answer);
         Assert.DoesNotContain(Cite(three.MessageId), result.Completion.Answer);
         Assert.DoesNotContain("模型额外返回的未知目标", result.Completion.Answer);
         Assert.Contains("其中 1 处摘录", result.Notice);

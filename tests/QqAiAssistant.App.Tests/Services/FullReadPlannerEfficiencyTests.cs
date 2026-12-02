@@ -85,7 +85,8 @@ public sealed class FullReadPlannerEfficiencyTests
                 Assert.False(char.IsHighSurrogate(item.Text[^1]));
             });
         }
-        var reconstructed = plan.Batches.SelectMany(batch => batch.Evidence).GroupBy(item => item.MessageId, StringComparer.Ordinal)
+        var reconstructed = plan.Batches.SelectMany(batch => batch.Evidence).Where(item => !item.IsReadOnlyOverlapContext)
+            .GroupBy(item => item.MessageId, StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => string.Concat(group.Select(item => item.Text)), StringComparer.Ordinal);
         foreach (var source in plan.Sources) Assert.Equal(source.Value.Text, reconstructed[source.Key]);
         if (unavailable.Any(plan.Sources.ContainsKey)) Assert.Contains("较早历史留存", plan.Notice, StringComparison.Ordinal);

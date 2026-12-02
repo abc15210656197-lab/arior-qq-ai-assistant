@@ -12,7 +12,7 @@ namespace QqAiAssistant.App.Services;
 public sealed record FullReadFinding(string Id, string Text, IReadOnlyList<FullReadFindingSource> Sources)
 {
     public IReadOnlyList<FullReadFindingSource> Sources { get; init; } = Sources.ToImmutableArray();
-    internal bool HasUnverifiedQuotes { get; init; }
+    public bool HasUnverifiedQuotes { get; init; }
 }
 
 public sealed record FullReadFindingSource(string MessageId, string? Quote);
@@ -54,10 +54,11 @@ public static partial class FullReadFindings
     /// </summary>
     public static FullReadFindingBatch Parse(string json, IReadOnlyList<AiEvidence> evidence,
         IReadOnlySet<string> readMedia, ref int nextId) =>
-        Parse(json, evidence, readMedia, ref nextId, allowEmptySources: false);
+        ParseCore(json, evidence, readMedia, ref nextId);
 
-    internal static FullReadFindingBatch Parse(string json, IReadOnlyList<AiEvidence> evidence,
-        IReadOnlySet<string> readMedia, ref int nextId, bool allowEmptySources)
+    private static FullReadFindingBatch ParseCore(string json, IReadOnlyList<AiEvidence> evidence,
+        IReadOnlySet<string> readMedia, ref int nextId, bool allowOnlyOverlapQuotes = false,
+        IReadOnlySet<int>? incompleteRepairs = null)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         ArgumentNullException.ThrowIfNull(readMedia);
@@ -66,19 +67,30 @@ public static partial class FullReadFindings
         var root = ReadObject(document.RootElement, ["findings", "sections"], ["findings"],
             () => InvalidFindings(FindingsFailure.Schema));
         var rows = ReadArray(root["findings"], () => InvalidFindings(FindingsFailure.Schema));
-        var fragments = evidence.GroupBy(item => item.MessageId, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.Select(item => item.Text).ToArray(), StringComparer.Ordinal);
+        var fragments = QuoteFragments(evidence);
+        var responsibilities = allowOnlyOverlapQuotes ? null : ResponsibilitySources(evidence);
+        var batchMedia = responsibilities is null ? readMedia : ResponsibilityMedia(readMedia, responsibilities);
         var findings = new List<FullReadFinding>(rows.GetArrayLength());
+        var idsByRow = new string?[rows.GetArrayLength()];
         var allocatedId = nextId;
         var findingIndex = 0;
         foreach (var row in rows.EnumerateArray())
         {
             findingIndex++;
-            var (text, sourceRows) = ReadFindingRow(row, findingIndex, allowEmptySources);
-            var sources = ReadFindingSources(sourceRows, text, findingIndex, fragments, readMedia);
+            var incompleteRepair = incompleteRepairs?.Contains(findingIndex) == true;
+            var (text, sourceRows) = ReadFindingRow(row, findingIndex, allowEmptySources: incompleteRepair);
+            var sources = ReadFindingSources(sourceRows, text, findingIndex, fragments, batchMedia);
+            if (responsibilities is not null && !HasResponsibilitySource(sources, responsibilities))
+            {
+                // An unsuccessful repair can remove this finding’s only responsibility citation.
+                // Keep the other grounded findings and their original section ordering.
+                if (incompleteRepair) continue;
+                throw InvalidFindings(FindingsFailure.OverlapOnly, findingIndex);
+            }
             if (allocatedId == int.MaxValue) throw InvalidFindings(FindingsFailure.IdAllocation, findingIndex);
             var id = "f" + (++allocatedId).ToString("D6", CultureInfo.InvariantCulture);
-            findings.Add(new(id, text, sources));
+            findings.Add(new(id, text, sources) { HasUnverifiedQuotes = incompleteRepair });
+            idsByRow[findingIndex - 1] = id;
         }
         IReadOnlyList<FullReadFindingSection> proposed = [];
         if (root.TryGetValue("sections", out var sectionRows))
@@ -87,8 +99,8 @@ public static partial class FullReadFindings
             {
                 proposed = ReadSections(sectionRows, value =>
                     int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var index) &&
-                    index > 0 && index <= findings.Count && value == index.ToString(CultureInfo.InvariantCulture)
-                        ? findings[index - 1].Id : null, InvalidArrangement);
+                        index > 0 && index <= idsByRow.Length && value == index.ToString(CultureInfo.InvariantCulture)
+                        ? idsByRow[index - 1] : null, InvalidArrangement);
             }
             catch (LocalAiException exception) when (exception.Code == "full_read_invalid_arrangement")
             {
@@ -102,6 +114,24 @@ public static partial class FullReadFindings
         nextId = allocatedId;
         return result;
     }
+
+    private static Dictionary<string, string[]> QuoteFragments(IReadOnlyList<AiEvidence> evidence) =>
+        evidence.GroupBy(item => item.MessageId, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.SelectMany(item => item.ReadOnlyOverlapPrefix is { } prefix
+                ? new[] { item.Text, prefix } : [item.Text]).ToArray(), StringComparer.Ordinal);
+
+    private static ILookup<string, AiEvidence> ResponsibilitySources(IReadOnlyList<AiEvidence> evidence) =>
+        evidence.Where(item => !item.IsReadOnlyOverlapContext).ToLookup(item => item.MessageId, StringComparer.Ordinal);
+
+    private static IReadOnlySet<string> ResponsibilityMedia(IReadOnlySet<string> readMedia,
+        ILookup<string, AiEvidence> responsibilities) =>
+        readMedia.Count == 0 ? readMedia : readMedia.Where(responsibilities.Contains).ToHashSet(StringComparer.Ordinal);
+
+    private static bool HasResponsibilitySource(IReadOnlyList<FullReadFindingSource> sources,
+        ILookup<string, AiEvidence> responsibilities) =>
+        sources.Any(source => source.Quote is { } quote
+            ? responsibilities[source.MessageId].Any(item => item.Text.Contains(quote, StringComparison.Ordinal))
+            : responsibilities.Contains(source.MessageId));
 
     private static (string Text, JsonElement Sources) ReadFindingRow(JsonElement row, int findingIndex, bool allowEmptySources = false)
     {
@@ -179,21 +209,9 @@ public static partial class FullReadFindings
         return original;
     }
 
-    /// <summary>Malformed arrangements fail separately; callers may fall back to local grouping.</summary>
-    public static IReadOnlyList<FullReadFindingSection> ParseArrangement(string json,
-        IReadOnlyList<FullReadFinding> findings)
-    {
-        ArgumentNullException.ThrowIfNull(findings);
-        using var document = ReadDocument(json, InvalidArrangement);
-        var root = ReadObject(document.RootElement, ["sections"], ["sections"], InvalidArrangement);
-        var known = findings.Select(finding => finding.Id).ToHashSet(StringComparer.Ordinal);
-        var sections = ReadSections(root["sections"], value => known.Contains(value) ? value : null, InvalidArrangement);
-        return NormalizeSections(findings, sections);
-    }
-
     /// <summary>
-    /// Keeps the first placement of each known ID and appends every omitted finding in input order.
-    /// Titles are presentation only: equal titles never cause findings to be merged or discarded.
+    /// Merges equal titles in first-seen order, keeps the first placement of each known ID,
+    /// and appends omitted findings in input order to the local fallback section.
     /// </summary>
     public static IReadOnlyList<FullReadFindingSection> NormalizeSections(IReadOnlyList<FullReadFinding> findings,
         IReadOnlyList<FullReadFindingSection> sections)
@@ -205,19 +223,28 @@ public static partial class FullReadFindings
             if (finding is null || string.IsNullOrWhiteSpace(finding.Id) || !known.Add(finding.Id))
                 throw InvalidFindings();
         var placed = new HashSet<string>(StringComparer.Ordinal);
-        var result = new List<FullReadFindingSection>();
+        var titles = new List<string>();
+        var byTitle = new Dictionary<string, List<string>>(StringComparer.Ordinal);
         foreach (var section in sections)
         {
             if (section is null || section.FindingIds is null) throw InvalidArrangement();
-            var ids = section.FindingIds.Where(id => id is not null && known.Contains(id) && placed.Add(id)).ToImmutableArray();
-            if (ids.Length == 0) continue;
             var title = string.IsNullOrWhiteSpace(section.Title) ? OtherInformation : section.Title.Trim();
             if (title.Any(char.IsControl)) throw InvalidArrangement();
-            result.Add(new(title, ids));
+            GetSection(title).AddRange(section.FindingIds.Where(id => id is not null && known.Contains(id) && placed.Add(id)));
         }
-        var missing = findings.Where(finding => !placed.Contains(finding.Id)).Select(finding => finding.Id).ToImmutableArray();
-        if (missing.Length > 0) result.Add(new(OtherInformation, missing));
-        return result.ToImmutableArray();
+        foreach (var finding in findings)
+            if (!placed.Contains(finding.Id)) GetSection(OtherInformation).Add(finding.Id);
+        return titles.Where(title => byTitle[title].Count > 0)
+            .Select(title => new FullReadFindingSection(title, byTitle[title])).ToImmutableArray();
+
+        List<string> GetSection(string title)
+        {
+            if (byTitle.TryGetValue(title, out var ids)) return ids;
+            ids = [];
+            byTitle.Add(title, ids);
+            titles.Add(title);
+            return ids;
+        }
     }
 
     /// <summary>Preserves complete text and gives each nonblank line its original citations.</summary>
@@ -413,6 +440,7 @@ public static partial class FullReadFindings
             FindingsFailure.UnreadMedia => "未读媒体使用 quote:null",
             FindingsFailure.EmptyQuote => "quote 为空",
             FindingsFailure.QuoteMismatch => "quote 非该来源的连续原文",
+            FindingsFailure.OverlapOnly => "缺少本批责任区来源",
             FindingsFailure.ControlCharacter => "文本含不支持的控制字符",
             _ => "发现编号分配状态无效"
         };
@@ -425,7 +453,7 @@ public static partial class FullReadFindings
     private enum FindingsFailure
     {
         Json, Schema, EmptyText, EmbeddedCitation, EmptySources, EmptySourceId, SourceIdFormat,
-        UnknownSource, UnreadMedia, EmptyQuote, QuoteMismatch, ControlCharacter, IdAllocation
+        UnknownSource, UnreadMedia, EmptyQuote, QuoteMismatch, OverlapOnly, ControlCharacter, IdAllocation
     }
 
     private static LocalAiException InvalidArrangement() => new("full_read_invalid_arrangement",

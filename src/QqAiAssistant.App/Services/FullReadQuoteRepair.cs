@@ -66,16 +66,19 @@ public static partial class FullReadFindings
         var root = ReadObject(document.RootElement, ["findings", "sections"], ["findings"],
             () => InvalidFindings(FindingsFailure.Schema));
         var rows = ReadArray(root["findings"], () => InvalidFindings(FindingsFailure.Schema));
-        var fragments = evidence.GroupBy(item => item.MessageId, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.Select(item => item.Text).ToArray(), StringComparer.Ordinal);
+        var fragments = QuoteFragments(evidence);
+        var responsibilities = ResponsibilitySources(evidence);
+        var batchMedia = ResponsibilityMedia(readMedia, responsibilities);
         var targets = new List<FullReadQuoteRepairTarget>();
         var findingIndex = 0;
         foreach (var row in rows.EnumerateArray())
         {
-            // A finding with no proposed sources has no quotation that needs repairing.
-            var (text, sourceRows) = ReadFindingRow(row, ++findingIndex, allowEmptySources: true);
-            if (sourceRows.GetArrayLength() == 0) continue;
-            _ = ReadFindingSources(sourceRows, text, findingIndex, fragments, readMedia, targets);
+            var (text, sourceRows) = ReadFindingRow(row, ++findingIndex);
+            var firstTarget = targets.Count;
+            var sources = ReadFindingSources(sourceRows, text, findingIndex, fragments, batchMedia, targets);
+            if (!HasResponsibilitySource(sources, responsibilities) &&
+                !targets.Skip(firstTarget).Any(target => responsibilities.Contains(target.MessageId)))
+                throw InvalidFindings(FindingsFailure.OverlapOnly, findingIndex);
         }
         return targets.Count == 0 ? null : new(document.RootElement.GetRawText(), targets);
     }
@@ -85,25 +88,20 @@ public static partial class FullReadFindings
     /// text, source IDs, valid quotations, order, counts and optional sections remain unchanged.
     /// </summary>
     internal static string ApplyQuoteRepair(FullReadQuoteRepairPlan plan, string repairResponse,
-        IReadOnlyList<AiEvidence> evidence, IReadOnlySet<string> readMedia, bool allowEmptySources = false) =>
-        PatchQuoteRepair(plan, repairResponse, evidence, readMedia, allowEmptySources,
+        IReadOnlyList<AiEvidence> evidence, IReadOnlySet<string> readMedia) =>
+        PatchQuoteRepair(plan, repairResponse, evidence, readMedia,
             allowPartialRepair: false, out _, out _);
 
     internal static FullReadFindingBatch ApplyAvailableQuoteRepairs(FullReadQuoteRepairPlan plan, string repairResponse,
         IReadOnlyList<AiEvidence> evidence, IReadOnlySet<string> readMedia, ref int nextId, out int correctedQuotes)
     {
-        var json = PatchQuoteRepair(plan, repairResponse, evidence, readMedia, allowEmptySources: true,
+        var json = PatchQuoteRepair(plan, repairResponse, evidence, readMedia,
             allowPartialRepair: true, out correctedQuotes, out var missingFindings);
-        var batch = Parse(json, evidence, readMedia, ref nextId, allowEmptySources: true);
-        return missingFindings.Count == 0 ? batch : batch with
-        {
-            Findings = batch.Findings.Select((finding, index) => missingFindings.Contains(index + 1)
-                ? finding with { HasUnverifiedQuotes = true } : finding).ToImmutableArray()
-        };
+        return ParseCore(json, evidence, readMedia, ref nextId, incompleteRepairs: missingFindings);
     }
 
     private static string PatchQuoteRepair(FullReadQuoteRepairPlan plan, string repairResponse,
-        IReadOnlyList<AiEvidence> evidence, IReadOnlySet<string> readMedia, bool allowEmptySources,
+        IReadOnlyList<AiEvidence> evidence, IReadOnlySet<string> readMedia,
         bool allowPartialRepair, out int correctedQuotes, out HashSet<int> missingFindings)
     {
         ArgumentNullException.ThrowIfNull(plan);
@@ -111,7 +109,9 @@ public static partial class FullReadFindings
         ArgumentNullException.ThrowIfNull(readMedia);
         if (!plan.TryConsume()) throw InvalidQuoteRepair("修正计划已使用");
         var nextId = 0;
-        var repaired = Parse(repairResponse, evidence, readMedia, ref nextId);
+        // Individual repair rows are not findings. A supplemental overlap quotation may be
+        // repaired on its own, then the complete original finding is checked for responsibility.
+        var repaired = ParseCore(repairResponse, evidence, readMedia, ref nextId, allowOnlyOverlapQuotes: true);
         if (!allowPartialRepair && repaired.Findings.Count != plan.Targets.Count)
             throw InvalidQuoteRepair("修正目标数量不符");
         using var replyDocument = ReadDocument(repairResponse, () => InvalidFindings(FindingsFailure.Json));
@@ -161,8 +161,11 @@ public static partial class FullReadFindings
         var patchedJson = original.ToJsonString();
         // Recheck all untouched sources as well if the caller's evidence changed since planning.
         // The normal service still parses the whole reply again at its own allocation boundary.
-        nextId = 0;
-        _ = Parse(patchedJson, evidence, readMedia, ref nextId, allowEmptySources);
+        if (!allowPartialRepair)
+        {
+            nextId = 0;
+            _ = Parse(patchedJson, evidence, readMedia, ref nextId);
+        }
         return patchedJson;
     }
 
