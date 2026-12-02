@@ -93,6 +93,97 @@ public sealed class ClientTimetablePreferencesTests
     }
 
     [Fact]
+    public void LoadingAndSavingKeepSupportedFieldsAndIgnoreUnknownFields()
+    {
+        WithPreferenceFile("""
+            {"schema":"qq-ai-client-preferences/v1","autoReceive":true,"displayName":" 林同学 ",
+             "showTimetable":false,"questionDefaults":{"officialFiles":false,"otherFiles":true,"future":{"a":1,"a":2}},
+             "questionAfterMaterials":true,"groupMemoryParallelism":0,"globalAiProvider":"qwen","qqRequestIntensity":"5",
+             "preferredCodexModel":" gpt-6.1-terra ","lastTimeRange":{"mode":"unknown"},"publicWebEnabled":false,
+             "futurePreference":{"details":27}}
+            """, (preferences, file) =>
+        {
+            Assert.True(preferences.AutoReceiveEnabled);
+            Assert.Equal("林同学", preferences.DisplayName);
+            Assert.False(preferences.ShowTimetable);
+            Assert.False(preferences.QuestionDefaults.OfficialFiles);
+            Assert.True(preferences.QuestionDefaults.OtherFiles);
+            Assert.True(preferences.QuestionAfterMaterials);
+            Assert.Equal(ClientPreferences.DefaultGroupMemoryParallelism, preferences.GroupMemoryParallelism);
+            Assert.Equal(MainWindowViewModel.QwenProvider, preferences.GlobalAiProvider);
+            Assert.Equal(new ClientPreferences().QqRequestIntensity, preferences.QqRequestIntensity);
+            Assert.Equal("gpt-6.1-terra", preferences.PreferredCodexModel);
+            Assert.Null(preferences.LastTimeRange);
+            Assert.False(preferences.PublicWebEnabled);
+
+            preferences.SaveShowTimetable(true);
+
+            using var saved = JsonDocument.Parse(File.ReadAllBytes(file));
+            Assert.True(saved.RootElement.GetProperty("showTimetable").GetBoolean());
+            Assert.False(saved.RootElement.TryGetProperty("futurePreference", out _));
+            Assert.False(saved.RootElement.GetProperty("questionDefaults").TryGetProperty("future", out _));
+            var reloaded = ClientPreferences.LoadFromDirectory(Path.GetDirectoryName(file)!);
+            Assert.Equal(preferences.QuestionDefaults, reloaded.QuestionDefaults);
+            Assert.Equal(preferences.PreferredCodexModel, reloaded.PreferredCodexModel);
+            Assert.Equal(preferences.PublicWebEnabled, reloaded.PublicWebEnabled);
+            Assert.Equal(preferences.GlobalAiProvider, reloaded.GlobalAiProvider);
+        });
+    }
+
+    [Fact]
+    public void InvalidMaterialPreferenceDisablesReceptionButKeepsEarlierCoreFields()
+    {
+        WithPreferenceFile("""
+            {"schema":"qq-ai-client-preferences/v1","autoReceive":true,"displayName":"已读取","showTimetable":false,
+             "questionDefaults":{"officialImages":"yes"},"questionAfterMaterials":true,"globalAiProvider":"qwen"}
+            """, (preferences, _) =>
+        {
+            Assert.False(preferences.AutoReceiveEnabled);
+            Assert.Equal("已读取", preferences.DisplayName);
+            Assert.False(preferences.ShowTimetable);
+            Assert.Equal(new QuestionMaterialDefaults(), preferences.QuestionDefaults);
+            Assert.False(preferences.QuestionAfterMaterials);
+            Assert.Equal(MainWindowViewModel.CodexProvider, preferences.GlobalAiProvider);
+        });
+    }
+
+    [Theory]
+    [InlineData("")]
+    [InlineData("{")]
+    [InlineData("[]")]
+    [InlineData("""{"schema":"unknown","autoReceive":true,"displayName":"ignored","showTimetable":false}""")]
+    [InlineData("""{"schema":"qq-ai-client-preferences/v1","autoReceive":"true","displayName":"ignored","showTimetable":false}""")]
+    [InlineData("""{"schema":"qq-ai-client-preferences/v1","autoReceive":true,"displayName":"ignored","showTimetable":0}""")]
+    [InlineData("""{"schema":"qq-ai-client-preferences/v1","autoReceive":true,"displayName":"ignored","showTimetable":false,"future":1,"future":2}""")]
+    public void InvalidCorePreferencesUseDefaultsAndDisableReception(string json)
+    {
+        WithPreferenceFile(json, (preferences, _) =>
+        {
+            Assert.False(preferences.AutoReceiveEnabled);
+            Assert.Equal(ClientPreferences.DefaultDisplayName, preferences.DisplayName);
+            Assert.True(preferences.ShowTimetable);
+            Assert.Equal(new QuestionMaterialDefaults(), preferences.QuestionDefaults);
+        });
+    }
+
+    private static void WithPreferenceFile(string json, Action<ClientPreferences, string> check)
+    {
+        var directory = Path.Combine(@"D:\QQ-AI-Assistant\Temp\dev", $"client-preferences-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        var file = Path.Combine(directory, "client-preferences.json");
+        try
+        {
+            File.WriteAllText(file, json);
+            check(ClientPreferences.LoadFromDirectory(directory), file);
+        }
+        finally
+        {
+            File.Delete(file);
+            Directory.Delete(directory);
+        }
+    }
+
+    [Fact]
     public void DuplicateVisibilityIsRejected()
     {
         var bytes = """{"schema":"qq-ai-client-preferences/v1","autoReceive":false,"showTimetable":false,"showTimetable":true}"""u8.ToArray();

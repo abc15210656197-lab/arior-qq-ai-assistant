@@ -51,13 +51,23 @@ public sealed class ClientPreferences
 
     internal static (bool AutoReceive, string DisplayName, bool ShowTimetable) ParseState(ReadOnlyMemory<byte> bytes)
     {
+        using var json = ParsePreferenceDocument(bytes);
+        return ParseState(json.RootElement);
+    }
+
+    private static JsonDocument ParsePreferenceDocument(ReadOnlyMemory<byte> bytes)
+    {
         if (bytes.Length is < 1 or > MaximumPreferenceBytes) throw new InvalidDataException();
-        using var json = JsonDocument.Parse(bytes);
-        var root = json.RootElement;
+        return JsonDocument.Parse(bytes);
+    }
+
+    private static (bool AutoReceive, string DisplayName, bool ShowTimetable) ParseState(JsonElement root)
+    {
         if (root.ValueKind != JsonValueKind.Object ||
             root.EnumerateObject().Select(item => item.Name).Distinct(StringComparer.Ordinal).Count() != root.EnumerateObject().Count() ||
-            root.GetProperty("schema").GetString() != "qq-ai-client-preferences/v1" ||
-            root.GetProperty("autoReceive").ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new InvalidDataException();
+            root.GetProperty("schema").GetString() != "qq-ai-client-preferences/v1") throw new InvalidDataException();
+        var autoReceive = root.GetProperty("autoReceive");
+        if (autoReceive.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new InvalidDataException();
         var name = root.TryGetProperty("displayName", out var saved) && saved.ValueKind == JsonValueKind.String
             ? NormalizeDisplayName(saved.GetString()) : null;
         var showTimetable = true;
@@ -66,15 +76,20 @@ public sealed class ClientPreferences
             if (timetable.ValueKind is not (JsonValueKind.True or JsonValueKind.False)) throw new InvalidDataException();
             showTimetable = timetable.GetBoolean();
         }
-        return (root.GetProperty("autoReceive").GetBoolean(), name ?? DefaultDisplayName, showTimetable);
+        return (autoReceive.GetBoolean(), name ?? DefaultDisplayName, showTimetable);
     }
 
     /// <summary>Preserves material preferences from older files while reading only the retained fields.</summary>
     internal static QuestionMaterialDefaults ParseQuestionDefaults(ReadOnlyMemory<byte> bytes)
     {
-        _ = ParseState(bytes);
-        using var json = JsonDocument.Parse(bytes);
-        if (!json.RootElement.TryGetProperty("questionDefaults", out var saved)) return new();
+        using var json = ParsePreferenceDocument(bytes);
+        _ = ParseState(json.RootElement);
+        return ParseQuestionDefaults(json.RootElement);
+    }
+
+    private static QuestionMaterialDefaults ParseQuestionDefaults(JsonElement root)
+    {
+        if (!root.TryGetProperty("questionDefaults", out var saved)) return new();
         if (saved.ValueKind != JsonValueKind.Object) throw new InvalidDataException();
         bool Read(string name, bool fallback) => !saved.TryGetProperty(name, out var value) ? fallback :
             value.ValueKind is JsonValueKind.True or JsonValueKind.False ? value.GetBoolean() : throw new InvalidDataException();
@@ -93,7 +108,12 @@ public sealed class ClientPreferences
     internal static int ParseGroupMemoryParallelism(ReadOnlyMemory<byte> bytes)
     {
         using var json = JsonDocument.Parse(bytes);
-        return json.RootElement.TryGetProperty("groupMemoryParallelism", out var saved) &&
+        return ParseGroupMemoryParallelism(json.RootElement);
+    }
+
+    private static int ParseGroupMemoryParallelism(JsonElement root)
+    {
+        return root.TryGetProperty("groupMemoryParallelism", out var saved) &&
             saved.ValueKind == JsonValueKind.Number && saved.TryGetInt32(out var count) &&
             count is >= 1 and <= MaximumGroupMemoryParallelism ? count : DefaultGroupMemoryParallelism;
     }
@@ -101,7 +121,12 @@ public sealed class ClientPreferences
     internal static string ParseGlobalAiProvider(ReadOnlyMemory<byte> bytes)
     {
         using var json = JsonDocument.Parse(bytes);
-        return json.RootElement.TryGetProperty("globalAiProvider", out var saved) &&
+        return ParseGlobalAiProvider(json.RootElement);
+    }
+
+    private static string ParseGlobalAiProvider(JsonElement root)
+    {
+        return root.TryGetProperty("globalAiProvider", out var saved) &&
             saved.ValueKind == JsonValueKind.String && saved.GetString() == "qwen"
             ? MainWindowViewModel.QwenProvider : MainWindowViewModel.CodexProvider;
     }
@@ -109,7 +134,12 @@ public sealed class ClientPreferences
     internal static int ParseQqRequestIntensity(ReadOnlyMemory<byte> bytes)
     {
         using var json = JsonDocument.Parse(bytes);
-        return json.RootElement.TryGetProperty("qqRequestIntensity", out var saved) &&
+        return ParseQqRequestIntensity(json.RootElement);
+    }
+
+    private static int ParseQqRequestIntensity(JsonElement root)
+    {
+        return root.TryGetProperty("qqRequestIntensity", out var saved) &&
             saved.ValueKind == JsonValueKind.Number && saved.TryGetInt32(out var level) &&
             level is >= QqRequestIntensityPolicy.MinimumLevel and <= QqRequestIntensityPolicy.MaximumLevel
             ? level : QqRequestIntensityPolicy.DefaultLevel;
@@ -118,7 +148,12 @@ public sealed class ClientPreferences
     internal static AiRoleModelSetting ParseChatRoleModel(ReadOnlyMemory<byte> bytes, string propertyName)
     {
         using var json = JsonDocument.Parse(bytes);
-        if (!json.RootElement.TryGetProperty(propertyName, out var saved) || saved.ValueKind != JsonValueKind.Object)
+        return ParseChatRoleModel(json.RootElement, propertyName);
+    }
+
+    private static AiRoleModelSetting ParseChatRoleModel(JsonElement root, string propertyName)
+    {
+        if (!root.TryGetProperty(propertyName, out var saved) || saved.ValueKind != JsonValueKind.Object)
             return AiRoleModelSetting.DefaultFastRole;
         var provider = saved.TryGetProperty("provider", out var p) && p.ValueKind == JsonValueKind.String
             ? p.GetString() : null;
@@ -132,7 +167,12 @@ public sealed class ClientPreferences
     internal static string? ParsePreferredCodexModel(ReadOnlyMemory<byte> bytes)
     {
         using var json = JsonDocument.Parse(bytes);
-        if (!json.RootElement.TryGetProperty("preferredCodexModel", out var saved) || saved.ValueKind != JsonValueKind.String)
+        return ParsePreferredCodexModel(json.RootElement);
+    }
+
+    private static string? ParsePreferredCodexModel(JsonElement root)
+    {
+        if (!root.TryGetProperty("preferredCodexModel", out var saved) || saved.ValueKind != JsonValueKind.String)
             return null;
         var model = saved.GetString()?.Trim();
         return Services.LocalAi.AiRequestPolicy.IsModelId(model) ? model : null;
@@ -141,7 +181,12 @@ public sealed class ClientPreferences
     internal static bool ParsePublicWebEnabled(ReadOnlyMemory<byte> bytes)
     {
         using var json = JsonDocument.Parse(bytes);
-        if (!json.RootElement.TryGetProperty("publicWebEnabled", out var saved) ||
+        return ParsePublicWebEnabled(json.RootElement);
+    }
+
+    private static bool ParsePublicWebEnabled(JsonElement root)
+    {
+        if (!root.TryGetProperty("publicWebEnabled", out var saved) ||
             saved.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             return true;
         return saved.GetBoolean();
@@ -150,7 +195,12 @@ public sealed class ClientPreferences
     internal static TimeRangePreference? ParseLastTimeRange(ReadOnlyMemory<byte> bytes)
     {
         using var json = JsonDocument.Parse(bytes);
-        if (!json.RootElement.TryGetProperty("lastTimeRange", out var saved) || saved.ValueKind != JsonValueKind.Object)
+        return ParseLastTimeRange(json.RootElement);
+    }
+
+    private static TimeRangePreference? ParseLastTimeRange(JsonElement root)
+    {
+        if (!root.TryGetProperty("lastTimeRange", out var saved) || saved.ValueKind != JsonValueKind.Object)
             return null;
         var mode = saved.TryGetProperty("mode", out var modeProp) && modeProp.ValueKind == JsonValueKind.String
             ? modeProp.GetString() : null;
@@ -187,17 +237,19 @@ public sealed class ClientPreferences
                 if (stream.Length is < 1 or > MaximumPreferenceBytes) throw new InvalidDataException();
                 var bytes = new byte[(int)stream.Length];
                 stream.ReadExactly(bytes);
-                (preferences.AutoReceiveEnabled, preferences.DisplayName, preferences.ShowTimetable) = ParseState(bytes);
-                preferences.QuestionDefaults = ParseQuestionDefaults(bytes);
-                preferences.QuestionAfterMaterials = ParseQuestionAfterMaterials(bytes);
-                preferences.GroupMemoryParallelism = ParseGroupMemoryParallelism(bytes);
-                preferences.GlobalAiProvider = ParseGlobalAiProvider(bytes);
-                preferences.QqRequestIntensity = ParseQqRequestIntensity(bytes);
-                preferences.ChatRoutingModel = ParseChatRoleModel(bytes, "chatRoutingModel");
-                preferences.ChatAcademicImportModel = ParseChatRoleModel(bytes, "chatAcademicImportModel");
-                preferences.PreferredCodexModel = ParsePreferredCodexModel(bytes);
-                preferences.LastTimeRange = ParseLastTimeRange(bytes);
-                preferences.PublicWebEnabled = ParsePublicWebEnabled(bytes);
+                using var document = ParsePreferenceDocument(bytes);
+                var root = document.RootElement;
+                (preferences.AutoReceiveEnabled, preferences.DisplayName, preferences.ShowTimetable) = ParseState(root);
+                preferences.QuestionDefaults = ParseQuestionDefaults(root);
+                preferences.QuestionAfterMaterials = ParseQuestionAfterMaterials(root);
+                preferences.GroupMemoryParallelism = ParseGroupMemoryParallelism(root);
+                preferences.GlobalAiProvider = ParseGlobalAiProvider(root);
+                preferences.QqRequestIntensity = ParseQqRequestIntensity(root);
+                preferences.ChatRoutingModel = ParseChatRoleModel(root, "chatRoutingModel");
+                preferences.ChatAcademicImportModel = ParseChatRoleModel(root, "chatAcademicImportModel");
+                preferences.PreferredCodexModel = ParsePreferredCodexModel(root);
+                preferences.LastTimeRange = ParseLastTimeRange(root);
+                preferences.PublicWebEnabled = ParsePublicWebEnabled(root);
             }
         }
         catch { preferences.AutoReceiveEnabled = false; }
@@ -214,11 +266,8 @@ public sealed class ClientPreferences
     public void SaveQuestionDefaults(QuestionMaterialDefaults defaults) =>
         Save(questionDefaults: defaults ?? throw new ArgumentNullException(nameof(defaults)));
 
-    private static bool ParseQuestionAfterMaterials(ReadOnlyMemory<byte> bytes)
-    {
-        using var document = JsonDocument.Parse(bytes);
-        return document.RootElement.TryGetProperty("questionAfterMaterials", out var value) && value.ValueKind == JsonValueKind.True;
-    }
+    private static bool ParseQuestionAfterMaterials(JsonElement root) =>
+        root.TryGetProperty("questionAfterMaterials", out var value) && value.ValueKind == JsonValueKind.True;
 
     internal void SaveQuestionAfterMaterials(bool after)
         => Save(questionAfterMaterials: after);
@@ -347,14 +396,16 @@ public sealed class ClientPreferences
                 if (readback.Length is < 1 or > MaximumPreferenceBytes) throw new InvalidDataException();
                 var saved = new byte[(int)readback.Length];
                 readback.ReadExactly(saved);
-                if (ParseState(saved) != (enabled, displayName, showTimetable) || ParseQuestionDefaults(saved) != material ||
-                    ParseGroupMemoryParallelism(saved) != parallelism || ParseGlobalAiProvider(saved) != provider ||
-                    ParseQqRequestIntensity(saved) != intensity ||
-                    ParseChatRoleModel(saved, "chatRoutingModel") != routing ||
-                    ParseChatRoleModel(saved, "chatAcademicImportModel") != academicImport ||
-                    ParsePreferredCodexModel(saved) != codexModel ||
-                    !Equals(ParseLastTimeRange(saved), timeRange) ||
-                    ParsePublicWebEnabled(saved) != publicWeb || ParseQuestionAfterMaterials(saved) != questionAfter)
+                using var document = ParsePreferenceDocument(saved);
+                var root = document.RootElement;
+                if (ParseState(root) != (enabled, displayName, showTimetable) || ParseQuestionDefaults(root) != material ||
+                    ParseGroupMemoryParallelism(root) != parallelism || ParseGlobalAiProvider(root) != provider ||
+                    ParseQqRequestIntensity(root) != intensity ||
+                    ParseChatRoleModel(root, "chatRoutingModel") != routing ||
+                    ParseChatRoleModel(root, "chatAcademicImportModel") != academicImport ||
+                    ParsePreferredCodexModel(root) != codexModel ||
+                    !Equals(ParseLastTimeRange(root), timeRange) ||
+                    ParsePublicWebEnabled(root) != publicWeb || ParseQuestionAfterMaterials(root) != questionAfter)
                     throw new IOException("Preference readback failed.");
             }
             AutoReceiveEnabled = enabled;
