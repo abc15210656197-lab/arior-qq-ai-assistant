@@ -343,6 +343,8 @@ internal partial class ModelMonitorView : UserControl
         if (_detached || Dispatcher.HasShutdownStarted) return;
         if (e.PropertyName is nameof(MainWindowViewModel.AutoReceiveEnabled)
             or nameof(MainWindowViewModel.WorkspaceStatus)
+            or nameof(MainWindowViewModel.IsAiBusy)
+            or nameof(MainWindowViewModel.RunningChatSessionIds)
             or nameof(MainWindowViewModel.SelectedAiModel)
             or nameof(MainWindowViewModel.ReceptionHealthExplanation))
         {
@@ -697,10 +699,12 @@ internal partial class ModelMonitorView : UserControl
 
         var academicActive = activeAcademicCalls.Length > 0 || liveAcad is { IsActive: true };
         var memoryActive = activeMemoryCalls.Length > 0 || acad?.IsBuildingGroupBackgrounds == true;
-        var chatActive = activeChatCalls.Length > 0;
+        var pendingQuestion = !IsDemoMode && _workspaceViewModel?.HasAnyActiveChatQuestion == true;
+        var chatActive = activeChatCalls.Length > 0 || pendingQuestion;
         var totalVisualActive = activeAcademicCalls.Length + activeMemoryCalls.Length + activeChatCalls.Length
             + (activeAcademicCalls.Length == 0 && liveAcad is { IsActive: true } ? 1 : 0)
-            + (activeMemoryCalls.Length == 0 && acad?.IsBuildingGroupBackgrounds == true ? 1 : 0);
+            + (activeMemoryCalls.Length == 0 && acad?.IsBuildingGroupBackgrounds == true ? 1 : 0)
+            + (activeChatCalls.Length == 0 && pendingQuestion ? 1 : 0);
 
         var activeModel = !string.IsNullOrWhiteSpace(act.ActiveModelId)
             ? act.ActiveModelId
@@ -727,9 +731,9 @@ internal partial class ModelMonitorView : UserControl
             ? (effectiveRetryUtc is { } rt
                 ? $"额度受限 · 预计 {rt.ToOffset(BeijingOffset):HH:mm} 恢复"
                 : "额度受限 · 退避重试中")
-            : totalVisualActive > 0
-                ? $"调用中 {totalVisualActive}"
-                : "待机";
+            : act.ActiveCallCount > 0 ? $"调用中 {act.ActiveCallCount}"
+            : pendingQuestion && _workspaceViewModel!.HasActiveQuestion ? _workspaceViewModel.AiStageLabel
+            : totalVisualActive > 0 ? "处理中" : "待机";
 
         // Active planets and their inspectors already read each call's immutable material list.
         // Only pre-call activity needs a fallback while its request is being prepared.
@@ -757,6 +761,7 @@ internal partial class ModelMonitorView : UserControl
 
         var chatSub = activeChatCalls.Length > 0
             ? $"{ShortStage(activeChatCalls[0].Stage)} · {activeChatCalls.Length}路"
+            : pendingQuestion ? (_workspaceViewModel!.HasActiveQuestion ? _workspaceViewModel.AiStageLabel : "其他对话处理中")
             : "空闲";
 
         UpdateStatusLane(AcademicLane, AcademicIndicator, AcademicStatusSummary, ModelPlanetKind.Academic, academicActive, academicSub, activeAcademicCalls);

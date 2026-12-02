@@ -118,6 +118,7 @@ internal partial class ModelMonitorDetails : UserControl
                     : $"上游频率或额度受限，自动退避重试中（排队 {pendingCount} 条）。")
                 : act.ActiveCallCount > 0
                     ? $"当前并发调用 {act.ActiveCallCount} 路 · 队列待处理 {pendingCount} 条。"
+                    : chatActive ? $"主对话 · {chatSub}"
                     : $"模型空闲待机 · 队列待处理 {pendingCount} 条，静默缓冲 {quietWaitingCount} 条。";
             FocusMetaText.Foreground = isRateLimited ? RailDangerBrush : RailGoldBrush;
 
@@ -157,7 +158,7 @@ internal partial class ModelMonitorDetails : UserControl
         var planet = ResolveFocusedPlanet(act);
         var activeForPlanet = act.ActiveCalls.Where(c => c.Planet == planet).ToArray();
         var isPreparing = activeForPlanet.Length == 0 && (planet == ModelPlanetKind.Academic && academicActive
-            || planet == ModelPlanetKind.Memory && memoryActive);
+            || planet == ModelPlanetKind.Memory && memoryActive || planet == ModelPlanetKind.Chat && chatActive);
         var recentForPlanet = act.RecentCalls.FirstOrDefault(c => c.Planet == planet);
         var selectedCall = _selectedCallId is { } callId
             ? activeForPlanet.FirstOrDefault(c => c.CallId == callId) ??
@@ -258,6 +259,14 @@ internal partial class ModelMonitorDetails : UserControl
                 FocusMetaText.Text = acad?.GroupBackgroundStatus ?? "正在准备本轮材料";
                 FocusMetaText.Foreground = RailGoldBrush;
                 activeStageIndex = 1;
+            }
+            else if (planet == ModelPlanetKind.Chat && isPreparing && call is null)
+            {
+                FocusSubtitleText.Text = chatSub;
+                FocusMetaText.Text = _owner.InspectorWorkspace is { HasActiveQuestion: true } workspace
+                    ? workspace.AiElapsedText : string.Empty;
+                FocusMetaText.Foreground = RailGoldBrush;
+                StageTrailPanel.Visibility = Visibility.Collapsed;
             }
             else if (call is not null)
             {
