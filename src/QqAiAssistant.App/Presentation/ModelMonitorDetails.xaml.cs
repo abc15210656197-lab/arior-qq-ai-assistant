@@ -49,6 +49,15 @@ internal partial class ModelMonitorDetails : UserControl
     private IReadOnlyList<ModelMonitorGroupBackgroundTarget>[] _backgroundTargetSets = [];
     private IReadOnlyList<ModelMonitorGroupBackgroundTarget> _mergedBackgroundTargets = [];
     private IReadOnlyList<ModelMonitorGroupBackgroundTarget> _renderedBackgroundTargets = [];
+    private const int DefaultVisibleDedupItems = 30;
+    private const int InlineVisibleDedupItems = 8;
+    private IReadOnlyList<ModelMonitorDedupItemTarget>[] _dedupItemSets = [];
+    private IReadOnlyList<ModelMonitorDedupItemTarget> _mergedDedupItems = [];
+    private IReadOnlyList<ModelMonitorDedupItemTarget> _renderedDedupItems = [];
+    private bool _showAllDedupItems;
+    private bool _renderedDedupExpandedAll;
+    private Action? _materialJumpAction;
+    private string? _renderedJumpActionKey;
     private string[] _renderedMaterialChoiceIds = [];
     private string? _renderedMaterialChoiceSelection;
     private string[] _renderedStages = [];
@@ -58,7 +67,7 @@ internal partial class ModelMonitorDetails : UserControl
     internal MonitorSelection Selection => _selection;
     internal event Action? CloseRequested;
     private sealed record MaterialDisclosure(TextBlock Label, TextBlock Usage, Border Details, Button? RawToggle, Border? RawContent,
-        StackPanel? QqGroups, TextBlock? QqEmpty, StackPanel? BackgroundGroups);
+        StackPanel? QqGroups, TextBlock? QqEmpty, StackPanel? BackgroundGroups, StackPanel? DedupItems);
     private sealed record SplitCallCard(Border Frame, TextBlock Title, TextBlock Status, Button Abort,
         IReadOnlyList<TextBlock> Stages, IReadOnlyDictionary<ModelMaterialKind, (Border Frame, TextBlock Label)> Materials);
 
@@ -69,9 +78,17 @@ internal partial class ModelMonitorDetails : UserControl
         _selectedCallId = selection.CallId;
         _lastPlanetBeforeMaterial = selection.Planet ?? lastPlanet;
         InitializeComponent();
+        MaterialJumpActionButton.Click += MaterialJumpAction_OnClick;
+        CancelGroupClickOnDrag(MaterialJumpActionButton);
     }
 
     private void Close_OnClick(object sender, RoutedEventArgs e) => CloseRequested?.Invoke();
+
+    private void MaterialJumpAction_OnClick(object sender, RoutedEventArgs e)
+    {
+        e.Handled = true;
+        _materialJumpAction?.Invoke();
+    }
 
     private void MaterialBackToPlanet_OnClick(object sender, RoutedEventArgs e) =>
         _owner.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet,
@@ -92,6 +109,7 @@ internal partial class ModelMonitorDetails : UserControl
         DateTimeOffset now,
         string activeModel,
         bool isRateLimited,
+        bool isAccountQuota,
         DateTimeOffset? retryUtc,
         int pendingCount,
         int quietWaitingCount,
@@ -112,10 +130,12 @@ internal partial class ModelMonitorDetails : UserControl
             FocusPrimaryActionButton.Visibility = Visibility.Collapsed;
             FocusPrimaryActionButton.Tag = null;
             FocusSubtitleText.Text = _owner.IsDemoMode ? "调试演示模型状态" : "当前活动模型通道";
+            var limitPrefix = isAccountQuota ? "上游回报额度受限" : "上游回报频率受限";
+            var queueSuffix = pendingCount > 0 ? $"（学业排队 {pendingCount} 条）" : "";
             FocusMetaText.Text = isRateLimited
                 ? (retryUtc is { } rt
-                    ? $"上游频率或额度受限，预计 {rt.ToOffset(BeijingOffset):MM-dd HH:mm} 后自动重试（排队 {pendingCount} 条）。"
-                    : $"上游频率或额度受限，自动退避重试中（排队 {pendingCount} 条）。")
+                    ? $"{limitPrefix}，上游提示 {FormatBeijingStamp(rt, now)} 后可再试{queueSuffix}。"
+                    : $"{limitPrefix}，上游未返回重试时间{queueSuffix}。")
                 : act.ActiveCallCount > 0
                     ? $"当前并发调用 {act.ActiveCallCount} 路 · 队列待处理 {pendingCount} 条。"
                     : chatActive ? $"主对话 · {chatSub}"
@@ -136,7 +156,7 @@ internal partial class ModelMonitorDetails : UserControl
 
             var reception = _owner.InspectorWorkspace is not null
                 ? (_owner.InspectorWorkspace.AutoReceiveEnabled
-                    ? $"QQ 自动收件已开启 · {_owner.InspectorWorkspace.WorkspaceStatus}"
+                    ? $"QQ 自动收件已开启 · {_owner.InspectorWorkspace.ReceptionHealthText}"
                     : "QQ 自动收件已暂停（仅查看本地已保存归档）")
                 : "仅本地监控模式";
             StarReceptionStatusText.Text = reception;
@@ -146,7 +166,7 @@ internal partial class ModelMonitorDetails : UserControl
         if (_selection.Kind == MonitorSelectionKind.Material && _selection.Material is { } focusedMatKind)
         {
             StreamExpander.Visibility = Visibility.Collapsed;
-            RenderMaterialFocusPanel(act, focusedMatKind, academicActive, memoryActive, academicMaterials, memoryMaterials);
+            RenderMaterialFocusPanel(act, now, focusedMatKind, academicActive, memoryActive, academicMaterials, memoryMaterials);
             return;
         }
 
@@ -165,12 +185,15 @@ internal partial class ModelMonitorDetails : UserControl
               act.RecentCalls.FirstOrDefault(c => c.Planet == planet && c.CallId == callId)
             : null;
         var call = selectedCall ?? (activeForPlanet.Length > 0 ? activeForPlanet[0] : isPreparing ? null : recentForPlanet);
-        var isSplit = activeForPlanet.Length >= 2 && selectedCall?.IsActive != false;
-        var selectedSplitIndex = isSplit && call is not null ? Math.Max(0, Array.IndexOf(activeForPlanet, call)) : 0;
+        // Show the N-way overview only for the aggregate planet selection; clicking a specific split planet focuses that single call.
+        var isSplit = _selection.CallId is null && activeForPlanet.Length >= 2 && selectedCall?.IsActive != false;
+        var selectedSplitIndex = call is not null ? Math.Max(0, Array.IndexOf(activeForPlanet, call)) : 0;
 
         FocusTitleText.Text = isSplit
             ? $"{PlanetDisplayName(planet)} · {activeForPlanet.Length} 路并行"
-            : PlanetDisplayName(planet);
+            : activeForPlanet.Length >= 2 && call is { IsActive: true }
+                ? $"{PlanetDisplayName(planet)} {selectedSplitIndex + 1}"
+                : PlanetDisplayName(planet);
 
         if (isSplit)
         {
@@ -272,7 +295,7 @@ internal partial class ModelMonitorDetails : UserControl
             {
                 var durSec = call.FinishedAtUtc is { } fin ? Math.Max(0.1, (fin - call.StartedAtUtc).TotalSeconds) : 0;
                 FocusSubtitleText.Text = $"最近一次：{call.Title} · {call.Subtitle}";
-                FocusMetaText.Text = $"{OutcomeLabel(call.Outcome)} · {call.StartedAtUtc.ToOffset(BeijingOffset):HH:mm:ss} · 耗时 {durSec:0.0}s · {call.ModelId}";
+                FocusMetaText.Text = $"{OutcomeLabel(call.Outcome)} · {FormatBeijingStamp(call.StartedAtUtc, now, includeSeconds: true)} · 耗时 {durSec:0.0}s · {call.ModelId}";
                 FocusMetaText.Foreground = call.Outcome is ModelCallOutcome.Failed or ModelCallOutcome.RateLimited ? RailDangerBrush : RailMutedBrush;
                 activeStageIndex = call.Outcome == ModelCallOutcome.Succeeded ? stages.Length : -1;
             }
@@ -348,18 +371,25 @@ internal partial class ModelMonitorDetails : UserControl
             var verifySb = new StringBuilder();
             if (call.Usage is { } u)
             {
-                verifySb.AppendLine($"Token 用量：输入 {u.InputTokens:N0}（缓存命中 {u.CachedInputTokens ?? 0:N0}）· 输出 {u.OutputTokens:N0} · 合计 {u.TotalTokens:N0}");
+                var cachedText = u.CachedInputTokens is { } cached ? $"缓存命中 {cached:N0}" : "缓存命中 未上报";
+                verifySb.AppendLine($"Token 用量：输入 {u.InputTokens:N0}（{cachedText}）· 输出 {u.OutputTokens:N0} · 合计 {u.TotalTokens:N0}");
             }
             if (!string.IsNullOrWhiteSpace(call.ErrorMessage))
                 verifySb.AppendLine($"异常信息：{call.ErrorMessage}");
-            if (planet == ModelPlanetKind.Academic && acad?.ProcessingLiveState?.ActiveMessages is { Count: > 0 } liveMsgs)
+            if (call.MessagePreviews.Count > 0)
+            {
+                verifySb.AppendLine($"本轮消息预览（前 {call.MessagePreviews.Count} 条）：");
+                foreach (var line in call.MessagePreviews)
+                    verifySb.AppendLine(line);
+            }
+            else if (call.IsActive && planet == ModelPlanetKind.Academic && acad?.ProcessingLiveState?.ActiveMessages is { Count: > 0 } liveMsgs)
             {
                 verifySb.AppendLine($"当前批次消息（共 {liveMsgs.Count} 条预览）：");
                 foreach (var msg in liveMsgs.Take(6))
                     verifySb.AppendLine($"· {msg.SenderName ?? "群成员"}：{Truncate(msg.TextPreview, 72)}");
             }
             if (verifySb.Length == 0)
-                verifySb.Append("完整上下文与原文仅保留在当前会话内存中（最多 80 次调用），退出软件后自动释放。");
+                verifySb.Append("调用摘要与截断预览仅保留在当前会话内存中（最多 80 次调用），退出软件后自动释放。");
             VerifyBodyText.Text = verifySb.ToString().TrimEnd();
         }
         else
@@ -372,6 +402,7 @@ internal partial class ModelMonitorDetails : UserControl
 
     private void RenderMaterialFocusPanel(
         ModelActivitySnapshot act,
+        DateTimeOffset now,
         ModelMaterialKind matKind,
         bool academicActive,
         bool memoryActive,
@@ -394,6 +425,15 @@ internal partial class ModelMonitorDetails : UserControl
         FocusTitleText.Text = MaterialFullName(matKind);
         FocusPrimaryActionButton.Visibility = Visibility.Collapsed;
         FocusPrimaryActionButton.Tag = null;
+        MaterialQqGroupsHost.Visibility = Visibility.Collapsed;
+        MaterialGroupBackgroundHost.Visibility = Visibility.Collapsed;
+        MaterialDedupItemsHost.Visibility = Visibility.Collapsed;
+        MaterialJumpActionButton.Visibility = Visibility.Collapsed;
+        MaterialQqEmptyText.Visibility = Visibility.Collapsed;
+        FocusSubtitleText.Visibility = Visibility.Visible;
+        FocusMetaText.Visibility = Visibility.Visible;
+        MaterialPlainCard.Visibility = Visibility.Visible;
+        MaterialBackToPlanetButton.Visibility = Visibility.Visible;
 
         if (matKind == ModelMaterialKind.QqMessages && _selectedCallId is null)
         {
@@ -404,6 +444,18 @@ internal partial class ModelMonitorDetails : UserControl
                 .Concat(memoryPreparing ? QqGroupLists(memoryMaterials) : [])
                 .Where(groups => groups.Count != 0)
                 .ToArray();
+            string? recentSubtitle = null;
+            if (sources.Length == 0 && !academicPreparing && !memoryPreparing)
+            {
+                var recentQq = act.RecentCalls
+                    .Select(c => (Call: c, Material: c.Materials.FirstOrDefault(m => m.Kind == ModelMaterialKind.QqMessages && m.QqMessageGroups.Count > 0)))
+                    .FirstOrDefault(x => x.Material is not null);
+                if (recentQq.Call is not null && recentQq.Material is not null)
+                {
+                    sources = [recentQq.Material.QqMessageGroups];
+                    recentSubtitle = $"最近一次 · {PlanetDisplayName(recentQq.Call.Planet)} · {FormatBeijingStamp(recentQq.Call.StartedAtUtc, now, includeSeconds: true)}";
+                }
+            }
             if (sources.Length != _renderedQqGroupSources.Length ||
                 !sources.Zip(_renderedQqGroupSources).All(pair => HaveSameQqGroups(pair.First, pair.Second)))
             {
@@ -412,7 +464,7 @@ internal partial class ModelMonitorDetails : UserControl
                     ? sources[0]
                     : ModelActivityHub.MergeQqMessageGroups(sources.SelectMany(groups => groups));
             }
-            RenderQqMessageFocus(_mergedQqMessageGroups, academicPreparing || memoryPreparing);
+            RenderQqMessageFocus(_mergedQqMessageGroups, academicPreparing || memoryPreparing, recentSubtitle);
             return;
         }
 
@@ -459,6 +511,7 @@ internal partial class ModelMonitorDetails : UserControl
 
         if (selectedMat is not null && selectedCall is not null)
             _selectedCallId = selectedCall.CallId;
+        if (selectedMat is not null) FocusTitleText.Text = selectedMat.FullName;
         if (matKind == ModelMaterialKind.QqMessages)
         {
             RenderQqMessageFocus(selectedMat?.QqMessageGroups ?? [], selectedMat is not null && selectedCall is null);
@@ -468,13 +521,13 @@ internal partial class ModelMonitorDetails : UserControl
         var choices = selectedCall is { IsActive: false } && selectedMat is not null
             ? activeMatches.Append((selectedCall, selectedMat)).ToArray()
             : activeMatches;
-        RenderMaterialAttributionPicker(choices, selectedCall?.CallId);
+        RenderMaterialAttributionPicker(choices, selectedCall?.CallId, now);
         SetMaterialBackTarget(backPlanet);
 
         if (selectedCall is { IsActive: true } && selectedMat is not null)
         {
             FocusSubtitleText.Text = $"{PlanetDisplayName(selectedCall.Planet)} · {selectedCall.Title}";
-            FocusMetaText.Text = $"占本轮输入 {selectedMat.SharePercent}% · {ModelActivityHub.FormatBytes(selectedMat.Bytes)}";
+            FocusMetaText.Text = $"占本轮输入 {FormatShareText(selectedMat)} · {ModelActivityHub.FormatBytes(selectedMat.Bytes)}";
             FocusMetaText.Foreground = RailGoldBrush;
         }
         else if (selectedMat is not null && selectedCall is null)
@@ -486,7 +539,7 @@ internal partial class ModelMonitorDetails : UserControl
         else if (selectedCall is not null && selectedMat is not null)
         {
             FocusSubtitleText.Text = $"已结束 · {PlanetDisplayName(selectedCall.Planet)} · {selectedCall.Title}";
-            FocusMetaText.Text = $"{selectedCall.StartedAtUtc.ToOffset(BeijingOffset):HH:mm:ss} · 占该轮输入 {selectedMat.SharePercent}%（{ModelActivityHub.FormatBytes(selectedMat.Bytes)}）";
+            FocusMetaText.Text = $"{FormatBeijingStamp(selectedCall.StartedAtUtc, now, includeSeconds: true)} · 占该轮输入 {FormatShareText(selectedMat)}（{ModelActivityHub.FormatBytes(selectedMat.Bytes)}）";
             FocusMetaText.Foreground = RailMutedBrush;
         }
         else
@@ -529,6 +582,240 @@ internal partial class ModelMonitorDetails : UserControl
                 MaterialPlainCard.Visibility = Visibility.Visible;
             }
         }
+        else if (matKind == ModelMaterialKind.Dedup)
+        {
+            var dedupTargets = _selection.CallId is null && activeMatches.Length > 0
+                ? MergeActiveDedupItems(activeMatches.Select(match => match.Material.DedupItems).ToArray())
+                : selectedMat?.DedupItems ?? [];
+            ConfigureMaterialJumpAction(
+                ScheduleOrCatalogActionLabel(selectedMat),
+                dedupTargets.Count > 0 ? $"共 {dedupTargets.Count} 项" : null,
+                _owner.CanOpenAcademicDrawer,
+                "跳转到学业日程与待办总览页面",
+                () => _owner.OpenAcademicDrawer(null));
+            if (!dedupTargets.SequenceEqual(_renderedDedupItems) || _showAllDedupItems != _renderedDedupExpandedAll)
+            {
+                UpdateDedupItemRows(MaterialDedupItemsHost, dedupTargets,
+                    _showAllDedupItems ? int.MaxValue : DefaultVisibleDedupItems, allowExpandAll: true);
+                _renderedDedupItems = dedupTargets;
+                _renderedDedupExpandedAll = _showAllDedupItems;
+            }
+            MaterialDedupItemsHost.Visibility = dedupTargets.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            MaterialPlainCard.Visibility = dedupTargets.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        else if (matKind == ModelMaterialKind.Profile)
+        {
+            ConfigureMaterialJumpAction(
+                "打开个人整体记忆",
+                null,
+                _owner.CanOpenPersonalMemory,
+                "跳转到记忆管理 · 整体记忆页面",
+                _owner.OpenPersonalMemory);
+        }
+        else if (matKind == ModelMaterialKind.Rules)
+        {
+            ConfigureRulesMaterialAction(selectedMat);
+        }
+        else if (matKind == ModelMaterialKind.ChatHistory)
+        {
+            ConfigureMaterialJumpAction(
+                "前往主对话窗口",
+                null,
+                _owner.CanOpenMainChat,
+                "跳转到主对话窗口查看当前会话",
+                _owner.OpenMainChatFromMaterial);
+        }
+        else if (matKind == ModelMaterialKind.Images)
+        {
+            var imageSources = _selection.CallId is null && activeMatches.Length > 0
+                ? ModelActivityHub.MergeQqMessageGroups(activeMatches.SelectMany(match => match.Material.ImageSourceGroups))
+                : selectedMat?.ImageSourceGroups ?? [];
+            if (imageSources.Count > 0)
+            {
+                if (!HaveSameQqGroups(_renderedQqMessageGroups, imageSources))
+                {
+                    _renderedQqMessageGroups = imageSources;
+                    UpdateQqMessageRows(MaterialQqGroupsHost, imageSources);
+                }
+                MaterialQqGroupsHost.Visibility = Visibility.Visible;
+            }
+        }
+    }
+
+    private IReadOnlyList<ModelMonitorDedupItemTarget> MergeActiveDedupItems(
+        IReadOnlyList<ModelMonitorDedupItemTarget>[] itemSets)
+    {
+        if (itemSets.Length != _dedupItemSets.Length ||
+            !itemSets.Zip(_dedupItemSets).All(pair => pair.First.SequenceEqual(pair.Second)))
+        {
+            _dedupItemSets = itemSets;
+            _mergedDedupItems = itemSets.Length == 1
+                ? itemSets[0]
+                : ModelActivityHub.MergeDedupItemTargets(itemSets.SelectMany(items => items));
+        }
+        return _mergedDedupItems;
+    }
+
+    private void ConfigureMaterialJumpAction(string label, string? rightBadge, bool isEnabled, string toolTip, Action onClick)
+    {
+        _materialJumpAction = onClick;
+        MaterialJumpActionButton.Visibility = Visibility.Visible;
+        MaterialJumpActionButton.IsEnabled = isEnabled;
+        MaterialJumpActionButton.ToolTip = toolTip;
+        AutomationProperties.SetName(MaterialJumpActionButton, string.IsNullOrEmpty(rightBadge) ? label : $"{label}，{rightBadge}");
+        var key = $"{label}|{rightBadge}";
+        if (_renderedJumpActionKey == key) return;
+        _renderedJumpActionKey = key;
+        MaterialJumpActionButton.Content = BuildMaterialJumpButtonContent(label, rightBadge);
+    }
+
+    private static DockPanel BuildMaterialJumpButtonContent(string label, string? rightBadge)
+    {
+        var content = new DockPanel { IsHitTestVisible = false };
+        var chevron = GroupNavigationChevron();
+        DockPanel.SetDock(chevron, Dock.Right);
+        content.Children.Add(chevron);
+        if (!string.IsNullOrWhiteSpace(rightBadge))
+        {
+            var badge = new TextBlock
+            {
+                Text = rightBadge,
+                Foreground = RailMutedBrush,
+                Margin = new Thickness(8, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            DockPanel.SetDock(badge, Dock.Right);
+            content.Children.Add(badge);
+        }
+        content.Children.Add(new TextBlock
+        {
+            Text = label,
+            Foreground = RailInkBrush,
+            FontWeight = FontWeights.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        return content;
+    }
+
+    private Button CreateInlineJumpButton(string label, string? rightBadge, bool isEnabled, string toolTip, Action onClick)
+    {
+        var button = new Button
+        {
+            Content = BuildMaterialJumpButtonContent(label, rightBadge),
+            Style = (Style)FindResource("MonitorRailGroupAction"),
+            IsEnabled = isEnabled,
+            ToolTip = toolTip
+        };
+        AutomationProperties.SetName(button, string.IsNullOrEmpty(rightBadge) ? label : $"{label}，{rightBadge}");
+        var createdInDemoMode = _owner.IsDemoMode;
+        button.Click += (_, args) =>
+        {
+            args.Handled = true;
+            if (_owner.IsDemoMode == createdInDemoMode) onClick();
+        };
+        CancelGroupClickOnDrag(button);
+        return button;
+    }
+
+    private void UpdateDedupItemRows(
+        StackPanel host,
+        IReadOnlyList<ModelMonitorDedupItemTarget> items,
+        int maxVisible,
+        bool allowExpandAll)
+    {
+        host.Children.Clear();
+        var visibleCount = Math.Min(items.Count, maxVisible);
+        var createdInDemoMode = _owner.IsDemoMode;
+        for (var i = 0; i < visibleCount; i++)
+        {
+            var item = items[i];
+            var content = new DockPanel { IsHitTestVisible = false };
+            var chevron = GroupNavigationChevron();
+            DockPanel.SetDock(chevron, Dock.Right);
+            content.Children.Add(chevron);
+
+            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            info.Children.Add(new TextBlock
+            {
+                Text = item.Title,
+                FontSize = 11.5,
+                Foreground = RailInkBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+
+            var metaRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 2, 0, 0) };
+            if (item.IsExpandedDetail)
+            {
+                metaRow.Children.Add(new TextBlock
+                {
+                    Text = "已展开详情 · ",
+                    FontSize = 10.5,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = RailGoldBrush
+                });
+            }
+            var metaText = $"{item.TimeLabel} · {item.KindLabel}";
+            if (!string.IsNullOrWhiteSpace(item.Location))
+                metaText += $" · {item.Location}";
+            metaRow.Children.Add(new TextBlock
+            {
+                Text = metaText,
+                FontSize = 10.5,
+                Foreground = RailMutedBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+            info.Children.Add(metaRow);
+            content.Children.Add(info);
+
+            var row = new Button
+            {
+                Content = content,
+                Style = (Style)FindResource("MonitorRailGroupAction"),
+                Tag = item,
+                IsEnabled = _owner.CanOpenAcademicDrawer,
+                ToolTip = string.IsNullOrWhiteSpace(item.ItemId)
+                    ? $"打开学业事项总览 · {item.Title}（{item.TimeLabel}）"
+                    : $"定位到学业事项卡片 · {item.Title}（{item.TimeLabel}）"
+            };
+            AutomationProperties.SetName(row, $"{item.Title}，{item.TimeLabel}，{item.KindLabel}");
+            var capturedId = string.IsNullOrWhiteSpace(item.ItemId) ? null : item.ItemId;
+            row.Click += (_, args) =>
+            {
+                args.Handled = true;
+                if (_owner.IsDemoMode == createdInDemoMode)
+                    _owner.OpenAcademicDrawer(capturedId);
+            };
+            CancelGroupClickOnDrag(row);
+            host.Children.Add(row);
+        }
+
+        if (items.Count > visibleCount)
+        {
+            var moreButton = new Button
+            {
+                Content = allowExpandAll ? $"显示全部 {items.Count} 项 ▾" : $"展开完整查重清单（共 {items.Count} 项）›",
+                Style = (Style)FindResource("MonitorRailQuietAction"),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Margin = new Thickness(0, 2, 0, 4)
+            };
+            moreButton.Click += (_, args) =>
+            {
+                args.Handled = true;
+                if (allowExpandAll)
+                {
+                    _showAllDedupItems = true;
+                    _renderedDedupExpandedAll = true;
+                    UpdateDedupItemRows(host, items, int.MaxValue, allowExpandAll: false);
+                }
+                else
+                {
+                    _owner.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material,
+                        Planet: _selection.Planet, Material: ModelMaterialKind.Dedup, CallId: _selectedCallId));
+                }
+            };
+            host.Children.Add(moreButton);
+        }
     }
 
     private IReadOnlyList<ModelMonitorGroupBackgroundTarget> MergeActiveBackgroundTargets(
@@ -554,9 +841,10 @@ internal partial class ModelMonitorDetails : UserControl
         MaterialBackToPlanetButton.Tag = planet;
     }
 
-    private void RenderQqMessageFocus(IReadOnlyList<ModelActivityQqMessageGroup> groups, bool awaitingBatch)
+    private void RenderQqMessageFocus(IReadOnlyList<ModelActivityQqMessageGroup> groups, bool awaitingBatch, string? recentSubtitle = null)
     {
-        FocusSubtitleText.Visibility = Visibility.Collapsed;
+        FocusSubtitleText.Text = recentSubtitle ?? "";
+        FocusSubtitleText.Visibility = string.IsNullOrEmpty(recentSubtitle) ? Visibility.Collapsed : Visibility.Visible;
         FocusMetaText.Visibility = Visibility.Collapsed;
         MaterialBackToPlanetButton.Visibility = Visibility.Collapsed;
         MaterialPlainCard.Visibility = Visibility.Collapsed;
@@ -572,7 +860,7 @@ internal partial class ModelMonitorDetails : UserControl
     }
 
     private void RenderMaterialAttributionPicker(
-        (ModelActivityCallSnapshot Call, ModelActivityMaterial Material)[] choices, string? selectedId)
+        (ModelActivityCallSnapshot Call, ModelActivityMaterial Material)[] choices, string? selectedId, DateTimeOffset now)
     {
         var ids = choices.Select(choice => choice.Call.CallId).ToArray();
         if (selectedId == _renderedMaterialChoiceSelection && ids.SequenceEqual(_renderedMaterialChoiceIds))
@@ -586,10 +874,10 @@ internal partial class ModelMonitorDetails : UserControl
         foreach (var (call, material) in choices)
         {
             var isSelected = selectedId == call.CallId;
-            var label = $"{PlanetDisplayName(call.Planet)} · {call.StartedAtUtc.ToOffset(BeijingOffset):HH:mm:ss}";
+            var label = $"{PlanetDisplayName(call.Planet)} · {FormatBeijingStamp(call.StartedAtUtc, now, includeSeconds: true)}";
             var pill = new Button
             {
-                Content = $"{label} · {material.SharePercent}%",
+                Content = $"{label} · {FormatShareText(material)}",
                 Style = (Style)FindResource("MonitorRailQuietAction"),
                 Foreground = isSelected ? RailGoldBrush : RailMutedBrush,
                 FontWeight = isSelected ? FontWeights.SemiBold : FontWeights.Normal,
@@ -1002,6 +1290,9 @@ internal partial class ModelMonitorDetails : UserControl
                     if (disclosure.BackgroundGroups is { } backgroundGroups &&
                         !_renderedMaterials[i].GroupBackgroundTargets.SequenceEqual(material.GroupBackgroundTargets))
                         UpdateGroupBackgroundRows(backgroundGroups, material.GroupBackgroundTargets);
+                    if (disclosure.DedupItems is { } dedupItems &&
+                        !_renderedMaterials[i].DedupItems.SequenceEqual(material.DedupItems))
+                        UpdateDedupItemRows(dedupItems, material.DedupItems, InlineVisibleDedupItems, allowExpandAll: false);
                 }
                 _renderedMaterials = materials;
             }
@@ -1104,6 +1395,7 @@ internal partial class ModelMonitorDetails : UserControl
             StackPanel? qqGroups = null;
             TextBlock? qqEmpty = null;
             StackPanel? backgroundGroups = null;
+            StackPanel? dedupItems = null;
             if (kindCaptured == ModelMaterialKind.QqMessages)
             {
                 qqGroups = new StackPanel();
@@ -1125,14 +1417,30 @@ internal partial class ModelMonitorDetails : UserControl
                     UpdateGroupBackgroundRows(backgroundGroups, mat.GroupBackgroundTargets);
                     detailBox.Children.Add(backgroundGroups);
                 }
-                detailBox.Children.Add(new TextBlock
+                else if (kindCaptured == ModelMaterialKind.Dedup)
                 {
-                    Text = mat.EffectivePlainSummary,
-                    FontSize = 11.5,
-                    Foreground = RailInkBrush,
-                    TextWrapping = TextWrapping.Wrap,
-                    LineHeight = 18
-                });
+                    detailBox.Children.Add(CreateInlineJumpButton(
+                        ScheduleOrCatalogActionLabel(mat),
+                        mat.DedupItems.Count > 0 ? $"共 {mat.DedupItems.Count} 项" : null,
+                        _owner.CanOpenAcademicDrawer,
+                        "跳转到学业日程与待办总览页面",
+                        () => _owner.OpenAcademicDrawer(null)));
+                    dedupItems = new StackPanel();
+                    UpdateDedupItemRows(dedupItems, mat.DedupItems, InlineVisibleDedupItems, allowExpandAll: false);
+                    detailBox.Children.Add(dedupItems);
+                }
+
+                if (kindCaptured != ModelMaterialKind.Dedup || mat.DedupItems.Count == 0)
+                {
+                    detailBox.Children.Add(new TextBlock
+                    {
+                        Text = mat.EffectivePlainSummary,
+                        FontSize = 11.5,
+                        Foreground = RailInkBrush,
+                        TextWrapping = TextWrapping.Wrap,
+                        LineHeight = 18
+                    });
+                }
                 rawToggle = new Button
                 {
                     Style = (Style)FindResource("MonitorRailQuietAction"),
@@ -1162,6 +1470,36 @@ internal partial class ModelMonitorDetails : UserControl
                     }
                 };
                 detailBox.Children.Add(rawContent);
+                if (kindCaptured == ModelMaterialKind.Profile)
+                {
+                    var jump = CreateInlineJumpButton(
+                        "打开个人整体记忆", null, _owner.CanOpenPersonalMemory,
+                        "跳转到记忆管理 · 整体记忆页面", _owner.OpenPersonalMemory);
+                    jump.Margin = new Thickness(0, 6, 0, 0);
+                    detailBox.Children.Add(jump);
+                }
+                else if (kindCaptured == ModelMaterialKind.Rules && OffersAcademicRuleSettings(mat))
+                {
+                    var jump = CreateInlineJumpButton(
+                        "打开学业整理规则与设置", null, _owner.CanOpenAcademicSettings,
+                        "跳转到设置 · 学业整理页面", _owner.OpenAcademicSettingsFromMaterial);
+                    jump.Margin = new Thickness(0, 6, 0, 0);
+                    detailBox.Children.Add(jump);
+                }
+                else if (kindCaptured == ModelMaterialKind.ChatHistory)
+                {
+                    var jump = CreateInlineJumpButton(
+                        "前往主对话窗口", null, _owner.CanOpenMainChat,
+                        "跳转到主对话窗口查看当前会话", _owner.OpenMainChatFromMaterial);
+                    jump.Margin = new Thickness(0, 6, 0, 0);
+                    detailBox.Children.Add(jump);
+                }
+                else if (kindCaptured == ModelMaterialKind.Images && mat.ImageSourceGroups.Count > 0)
+                {
+                    var imgSources = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
+                    AddQqMessageRows(imgSources, mat.ImageSourceGroups);
+                    detailBox.Children.Add(imgSources);
+                }
             }
             var details = new Border
             {
@@ -1173,7 +1511,7 @@ internal partial class ModelMonitorDetails : UserControl
                 Padding = new Thickness(9, 7, 9, 7),
                 Child = detailBox
             };
-            _materialDisclosures.Add(kindCaptured, new(label, rightText, details, rawToggle, rawContent, qqGroups, qqEmpty, backgroundGroups));
+            _materialDisclosures.Add(kindCaptured, new(label, rightText, details, rawToggle, rawContent, qqGroups, qqEmpty, backgroundGroups, dedupItems));
             container.Children.Add(details);
             MaterialsListHost.Children.Add(rowBorder);
         }
@@ -1185,14 +1523,18 @@ internal partial class ModelMonitorDetails : UserControl
         ReferenceEquals(previous, current) || previous.Count == current.Count &&
         previous.Zip(current).All(pair =>
             pair.First.Kind == pair.Second.Kind && pair.First.ShortName == pair.Second.ShortName &&
+            pair.First.Purpose == pair.Second.Purpose &&
             (pair.First.Kind == ModelMaterialKind.QqMessages ||
              pair.First.PreviewText == pair.Second.PreviewText && pair.First.PlainSummary == pair.Second.PlainSummary));
+
+    private static string FormatShareText(ModelActivityMaterial material) =>
+        material.SharePercent > 0 ? $"{material.SharePercent}%" : material.Bytes > 0 ? "<1%" : "0%";
 
     private static string MaterialUsageLabel(ModelActivityMaterial material, bool isPreparing)
     {
         if (material.Kind == ModelMaterialKind.QqMessages)
             return material.Count > 0 ? $"{material.Count:N0} 条" : "";
-        return isPreparing ? "" : $"{material.SharePercent}% · {ModelActivityHub.FormatBytes(material.Bytes)}";
+        return isPreparing ? "" : $"{FormatShareText(material)} · {ModelActivityHub.FormatBytes(material.Bytes)}";
     }
 
     private void ApplyMaterialDisclosureState()
@@ -1284,9 +1626,9 @@ internal partial class ModelMonitorDetails : UserControl
 
     private static string[] StagesForPlanet(ModelPlanetKind kind) => kind switch
     {
-        ModelPlanetKind.Academic => ["接消息", "组材料", "模型核对", "写回"],
-        ModelPlanetKind.Memory => ["采样消息", "载旧记忆", "模型提炼", "待确认"],
-        _ => ["检索范围", "拼装材料", "流式作答", "完成"]
+        ModelPlanetKind.Academic => ["准备请求", "组装材料", "模型核对", "已返回"],
+        ModelPlanetKind.Memory => ["准备请求", "载入记忆", "模型提炼", "已返回"],
+        _ => ["准备请求", "拼装材料", "流式作答", "已返回"]
     };
 
 }

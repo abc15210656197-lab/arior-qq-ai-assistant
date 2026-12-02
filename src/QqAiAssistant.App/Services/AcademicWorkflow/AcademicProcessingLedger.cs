@@ -508,10 +508,10 @@ internal static class AcademicProcessingLedgerBuilder
         {
             return local.Code switch
             {
-                "rate_limited" or "provider_rate_limited" => "模型请求频率或额度受限，稍后自动重试。",
+                "rate_limited" or "provider_rate_limited" => "模型请求频率或额度受限，本批未入账。",
                 "timeout" or "provider_timeout" => "模型响应超时，本批已保留待重试。",
                 "authentication_failed" or "credential_unavailable" => "模型登录凭据无效或已过期。",
-                "output_limit" => "模型输出超长被截断，将自动拆分重试。",
+                "output_limit" => "模型输出超长被截断，本批未入账（多条批次将尝试拆分，单条批次无法继续拆分）。",
                 _ => Truncate(local.Message, MaximumErrorLength)
             };
         }

@@ -115,7 +115,11 @@ internal partial class AcademicWeatherCard : UserControl
         TemperatureText.Text = Degrees(reading.Temperature);
         FeelsLikeText.Text = "体感 " + Degrees(reading.FeelsLikeTemperature);
         WeatherIcon.Data = WeatherGeometry(reading.Kind, reading.IsDay);
-        var time = BeijingTime.Of(reading.MeasuredAtUtc).ToString("HH:mm", CultureInfo.InvariantCulture);
+        var measuredBeijing = BeijingTime.Of(reading.MeasuredAtUtc);
+        var todayBeijing = BeijingTime.Of(DateTimeOffset.UtcNow).Date;
+        var time = measuredBeijing.Date == todayBeijing
+            ? measuredBeijing.ToString("HH:mm", CultureInfo.InvariantCulture)
+            : measuredBeijing.ToString("MM-dd HH:mm", CultureInfo.InvariantCulture);
         if (DateTimeOffset.UtcNow - reading.MeasuredAtUtc >= RefreshInterval * 3)
             WeatherStatusText.Text = "上次数据 " + time;
         else

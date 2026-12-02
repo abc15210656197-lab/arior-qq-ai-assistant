@@ -451,7 +451,7 @@ public sealed partial class MainWindowViewModel
     {
         if (_disposed) return;
         if (ApplicationNotices.FirstOrDefault()?.Text == text) return;
-        ApplicationNotices.Insert(0, new(TimeRange.CaptureUtcNow().ToOffset(TimeSpan.FromHours(8)).ToString("HH:mm"), text));
+        ApplicationNotices.Insert(0, new(TimeRange.CaptureUtcNow().ToOffset(TimeSpan.FromHours(8)).ToString("MM-dd HH:mm"), text));
         while (ApplicationNotices.Count > 6) ApplicationNotices.RemoveAt(ApplicationNotices.Count - 1);
     }
 

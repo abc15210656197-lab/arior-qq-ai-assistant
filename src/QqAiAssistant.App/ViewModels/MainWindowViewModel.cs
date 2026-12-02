@@ -174,6 +174,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     }
     // The statuses lead with ● (on) or ○ (off); settings show that as a coloured dot beside the plain text.
     public bool IsQqConnected => _connectionStatus.StartsWith('●');
+    internal bool IsLiveConnected => _isConnected;
     public string ConnectionStatusText => _connectionStatus.TrimStart('●', '○', ' ');
     public string ConnectButtonLabel => ConnectCommand.IsRunning || _startupReceptionConnecting
         ? "正在连接 QQ…" : IsQqConnected ? "重新连接" : "连接 QQ";

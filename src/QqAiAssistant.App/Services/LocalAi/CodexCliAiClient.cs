@@ -235,7 +235,14 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                 try
                 {
                     rawOutput = await CodexCliAppServerPool.Shared.CompleteTurnAsync(
-                        executable.Path, work, turn, visualInputs?.Paths, effectiveProgress, effectiveToken).ConfigureAwait(false);
+                        executable.Path, work, turn, visualInputs?.Paths, effectiveProgress, effectiveToken,
+                        onDispatchMode: (usedContinuation, actualPromptBytes, actualPromptChars) =>
+                        {
+                            if (!usedContinuation) return;
+                            if (audit is not null)
+                                audit = TokenAuditEvents.ForContinuation(audit, actualPromptBytes, actualPromptChars);
+                            activity?.SwitchToContinuation(actualPromptBytes);
+                        }).ConfigureAwait(false);
                 }
                 catch (CodexCliAppServerPool.AppServerTransportException) when (!effectiveToken.IsCancellationRequested)
                 {

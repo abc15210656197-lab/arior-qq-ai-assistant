@@ -93,6 +93,18 @@ internal sealed partial class AcademicWorkflowController
         {
             if (input.Background is { Citations.Length: > 0 } background)
             {
+                if (store.ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow) is { } holdUntil)
+                {
+                    var holdStamp = holdUntil.ToOffset(TimeSpan.FromHours(8))
+                        .ToString("MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+                    lock (_gate)
+                    {
+                        _knowledgeMigrationRetryAfter = holdUntil;
+                        _knowledgeStatus = $"供应商回报额度或频次受限，“{groupName}”的旧记忆卡片整理已暂停至 {holdStamp} 后再试（以上游提示为准），旧记忆照常使用。";
+                    }
+                    Changed?.Invoke();
+                    return false;
+                }
                 var model = SummaryModel(store.ReadLearningSnapshot().Settings, provider);
                 if (!await PrepareModelAsync(model, stop).ConfigureAwait(false))
                     throw new InvalidOperationException($"{model.ProviderLabel} 暂时不可用或没有提供 {model.ModelId}");

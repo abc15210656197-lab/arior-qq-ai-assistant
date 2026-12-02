@@ -35,7 +35,7 @@ public partial class MainWindow
     private FrameworkElement? _monitorDemoDestination;
     private IInputElement? _monitorDemoReturnFocus;
 
-    private enum MonitorDestination { Inbox, Chat, Settings, GroupMemory }
+    private enum MonitorDestination { Inbox, Chat, Settings, GroupMemory, PersonalMemory, AcademicDrawer }
     private sealed record MonitorReturnRoute(MainWindowViewModel Workspace, MonitorDestination Destination,
         string? GroupId, int SettingsPage);
 
@@ -100,7 +100,9 @@ public partial class MainWindow
             openInboxBatch: (groupId, messageIds) => _ = OpenMonitorInboxBatchAsync(groupId, messageIds),
             openDemoInboxBatch: OpenDemoMonitorInbox,
             openGroupBackground: OpenMonitorGroupBackground,
-            openDemoGroupBackground: OpenDemoMonitorGroupBackground);
+            openDemoGroupBackground: OpenDemoMonitorGroupBackground,
+            openAcademicDrawer: OpenMonitorAcademicDrawer,
+            openPersonalMemory: OpenMonitorPersonalMemory);
     }
 
     private void OpenMonitorDestination(MonitorDestination destination, Action<MainWindowViewModel> open)
@@ -144,6 +146,44 @@ public partial class MainWindow
 
         CloseModelMonitor(animate: false);
         TrackMonitorReturnRoute(viewModel, MonitorDestination.GroupMemory, target.GroupId);
+    }
+
+    internal void OpenMonitorAcademicDrawer(string? itemId)
+    {
+        if (_closed || !IsModelMonitorOpen || ModelMonitorPanel?.IsDemoMode != false ||
+            _academicDrawer is null || DataContext is not MainWindowViewModel viewModel) return;
+        RememberModelMonitorDestinationFocus();
+        CloseModelMonitor(animate: false);
+        PrepareInboxNavigation(viewModel);
+        if (!viewModel.IsAiMode) viewModel.ShowAiCommand.Execute(null);
+        if (!string.IsNullOrWhiteSpace(itemId)) _academicDrawer.FocusItem(itemId);
+        OpenAcademicDrawerDirect(() =>
+        {
+            if (string.IsNullOrWhiteSpace(itemId)) return;
+            _ = Dispatcher.InvokeAsync(() =>
+            {
+                if (!_closed && _academicDrawerOpen) _academicDrawer?.FocusItem(itemId);
+            }, DispatcherPriority.Loaded);
+        });
+        TrackMonitorReturnRoute(viewModel, MonitorDestination.AcademicDrawer);
+    }
+
+    internal void OpenMonitorPersonalMemory()
+    {
+        if (_closed || !IsModelMonitorOpen || ModelMonitorPanel?.IsDemoMode != false ||
+            DataContext is not MainWindowViewModel viewModel) return;
+        RememberModelMonitorDestinationFocus();
+        CloseModelMonitor(animate: false);
+        if (viewModel.IsSettingsVisible) viewModel.IsSettingsVisible = false;
+        if (viewModel.IsHistoryVisible) viewModel.IsHistoryVisible = false;
+        OpenMemoryManagement(groups: false);
+        TrackMonitorReturnRoute(viewModel, MonitorDestination.PersonalMemory);
+    }
+
+    private void ClearMonitorReturnRouteIfAcademicDrawer()
+    {
+        if (_monitorReturnRoute?.Destination == MonitorDestination.AcademicDrawer)
+            ClearMonitorReturnRoute();
     }
 
     private void OpenDemoMonitorGroupBackground(ModelMonitorGroupBackgroundTarget target)
@@ -206,6 +246,8 @@ public partial class MainWindow
             MonitorDestination.Settings => route.Workspace.IsSettingsVisible && route.Workspace.SettingsPageIndex == route.SettingsPage,
             MonitorDestination.GroupMemory => route.Workspace.IsWorkspaceVisible && route.Workspace.IsMemoryManagementVisible &&
                 (route.Workspace.SelectedMemoryGroupId is null || route.Workspace.SelectedMemoryGroupId == route.GroupId),
+            MonitorDestination.PersonalMemory => route.Workspace.IsWorkspaceVisible && route.Workspace.IsMemoryManagementVisible,
+            MonitorDestination.AcademicDrawer => route.Workspace.IsWorkspaceVisible && _academicDrawerOpen,
             _ => false
         });
 
@@ -246,7 +288,10 @@ public partial class MainWindow
     {
         if (ReturnFromMonitorDemoDestination()) return true;
         if (_monitorReturnRoute is not { } route || !IsMonitorDestinationCurrent(route)) return false;
-        if (route.Destination == MonitorDestination.GroupMemory) route.Workspace.IsMemoryManagementVisible = false;
+        if (route.Destination is MonitorDestination.GroupMemory or MonitorDestination.PersonalMemory)
+            route.Workspace.IsMemoryManagementVisible = false;
+        if (route.Destination == MonitorDestination.AcademicDrawer)
+            CloseAcademicDrawer(animate: false, restoreFocus: false);
         ClearMonitorReturnRoute();
         if (route.Destination == MonitorDestination.Settings) route.Workspace.IsSettingsVisible = false;
         OpenModelMonitor(fromDestination: true);
@@ -304,6 +349,11 @@ public partial class MainWindow
             e.Handled = true;
         else if (key == Key.Escape && IsModelMonitorOpen && ModelMonitorPanel?.LedgerHasKeyboardFocus != true)
         {
+            if (ModelMonitorPanel?.TryCloseTopDetailPane() == true)
+            {
+                e.Handled = true;
+                return;
+            }
             CloseModelMonitor();
             e.Handled = true;
         }

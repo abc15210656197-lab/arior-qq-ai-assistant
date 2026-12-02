@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -35,6 +36,8 @@ public enum ModelCallOutcome
     RateLimited
 }
 
+public enum ModelMaterialPurpose { Standard, TaskInstructions, ScheduleBackground }
+
 public sealed record ModelActivityMaterial(
     ModelMaterialKind Kind,
     string ShortName,
@@ -45,8 +48,11 @@ public sealed record ModelActivityMaterial(
     string PreviewText,
     string PlainSummary = "")
 {
+    public ModelMaterialPurpose Purpose { get; init; }
     public IReadOnlyList<ModelActivityQqMessageGroup> QqMessageGroups { get; init; } = [];
+    public IReadOnlyList<ModelActivityQqMessageGroup> ImageSourceGroups { get; init; } = [];
     public IReadOnlyList<ModelMonitorGroupBackgroundTarget> GroupBackgroundTargets { get; init; } = [];
+    public IReadOnlyList<ModelMonitorDedupItemTarget> DedupItems { get; init; } = [];
     public string EffectivePlainSummary => string.IsNullOrWhiteSpace(PlainSummary) ? PreviewText : PlainSummary;
 }
 
@@ -56,6 +62,14 @@ public sealed record ModelActivityQqMessageGroup(string GroupId, string GroupNam
 }
 
 public sealed record ModelMonitorGroupBackgroundTarget(string GroupId, string GroupName, string InputSnapshot);
+
+public sealed record ModelMonitorDedupItemTarget(
+    string ItemId,
+    string Title,
+    string KindLabel,
+    string TimeLabel,
+    bool IsExpandedDetail = false,
+    string? Location = null);
 
 public sealed record ModelActivityCallSnapshot(
     string CallId,
@@ -82,6 +96,7 @@ public sealed record ModelActivityCallSnapshot(
 {
     public bool IsActive => Outcome == ModelCallOutcome.Running;
     public bool CanAbort => Outcome == ModelCallOutcome.Running;
+    public IReadOnlyList<string> MessagePreviews { get; init; } = [];
 }
 
 public sealed record ModelActivitySnapshot(
@@ -94,6 +109,7 @@ public sealed record ModelActivitySnapshot(
     long Version)
 {
     public int ActiveCallCount => ActiveCalls.Count;
+    public bool IsAccountQuotaLimited { get; init; }
 }
 
 /// <summary>
@@ -115,8 +131,10 @@ public sealed class ModelActivityHub
     private readonly List<CallEntry> _active = [];
     private readonly LinkedList<ModelActivityCallSnapshot> _recent = new();
     private long _version;
-    private string _lastModelId = LocalAiDefaults.PreferredModelId;
+    private string? _lastModelId;
     private bool _isRateLimited;
+    private bool _rateLimitIsAccountQuota;
+    private TokenAuditProvider? _rateLimitProvider;
     private DateTimeOffset? _rateLimitRetryAtUtc;
     private string? _rateLimitMessage;
 
@@ -187,14 +205,17 @@ public sealed class ModelActivityHub
             hasMaterialTools,
             streaming);
         var planet = MapPlanet(measurement.CallKind);
-        var materials = BuildMaterials(request, measurement, images);
+        var materials = BuildMaterials(request, measurement, images, provider);
         var resolvedModel = !string.IsNullOrWhiteSpace(modelId)
             ? modelId!
-            : !string.IsNullOrWhiteSpace(request.ModelId) ? request.ModelId : _lastModelId;
+            : !string.IsNullOrWhiteSpace(request.ModelId) ? request.ModelId : (_lastModelId ?? string.Empty);
         var (title, subtitle) = DescribeCall(request, measurement.CallKind, planet);
         var linked = CancellationTokenSource.CreateLinkedTokenSource(callerToken);
         var callId = Guid.NewGuid().ToString("N");
-        var totalInputBytes = Math.Max(wireInputBytes, materials.Sum(m => m.Bytes));
+        // The client supplies the submitted prompt's byte size. Source objects can be larger than the
+        // losslessly compacted wire representation and must never inflate the actual request total.
+        var totalInputBytes = wireInputBytes > 0 ? wireInputBytes : materials.Sum(m => m.Bytes);
+        var messagePreviews = BuildMessagePreviews(request);
         var entry = new CallEntry(
             callId,
             planet,
@@ -207,6 +228,7 @@ public sealed class ModelActivityHub
             DateTimeOffset.UtcNow,
             totalInputBytes,
             materials,
+            messagePreviews,
             linked);
 
         lock (_gate)
@@ -230,7 +252,7 @@ public sealed class ModelActivityHub
                 (_rateLimitRetryAtUtc is null || _rateLimitRetryAtUtc > now);
             var active = _active.Select(e => e.ToSnapshot()).ToArray();
             var recent = _recent.ToArray();
-            var model = active.Length > 0 ? active[^1].ModelId : _lastModelId;
+            var model = active.Length > 0 ? active[^1].ModelId : (_lastModelId ?? string.Empty);
             return new ModelActivitySnapshot(
                 active,
                 recent,
@@ -238,7 +260,10 @@ public sealed class ModelActivityHub
                 effectiveRateLimited,
                 effectiveRateLimited ? _rateLimitRetryAtUtc : null,
                 effectiveRateLimited ? _rateLimitMessage : null,
-                _version);
+                _version)
+            {
+                IsAccountQuotaLimited = effectiveRateLimited && _rateLimitIsAccountQuota
+            };
         }
     }
 
@@ -299,6 +324,8 @@ public sealed class ModelActivityHub
         {
             if (!_isRateLimited) return;
             _isRateLimited = false;
+            _rateLimitIsAccountQuota = false;
+            _rateLimitProvider = null;
             _rateLimitRetryAtUtc = null;
             _rateLimitMessage = null;
             _version++;
@@ -307,7 +334,8 @@ public sealed class ModelActivityHub
     }
 
     /// <summary>Allows external workflow components (e.g. academic store snapshot) to surface known provider cooldown.</summary>
-    public void ObserveProviderCooldown(DateTimeOffset? retryAtUtc, string? message = null)
+    public void ObserveProviderCooldown(DateTimeOffset? retryAtUtc, string? message = null,
+        bool isAccountQuota = true, TokenAuditProvider? provider = null)
     {
         var now = DateTimeOffset.UtcNow;
         var changed = false;
@@ -315,17 +343,46 @@ public sealed class ModelActivityHub
         {
             if (retryAtUtc is { } until && until > now)
             {
-                if (!_isRateLimited || _rateLimitRetryAtUtc != until)
+                var nextUntil = _rateLimitRetryAtUtc is { } existing && existing > until ? existing : until;
+                if (!_isRateLimited || _rateLimitRetryAtUtc != nextUntil || (isAccountQuota && !_rateLimitIsAccountQuota))
                 {
                     _isRateLimited = true;
-                    _rateLimitRetryAtUtc = until;
+                    _rateLimitIsAccountQuota = _rateLimitIsAccountQuota || isAccountQuota;
+                    if (provider is not null) _rateLimitProvider = provider;
+                    _rateLimitRetryAtUtc = nextUntil;
                     _rateLimitMessage = string.IsNullOrWhiteSpace(message)
-                        ? "模型频率或额度受限，正在等待自动退避重试。"
+                        ? "上游回报频率或额度受限。"
                         : message;
                     _version++;
                     changed = true;
                 }
             }
+        }
+        if (changed) RaiseChanged();
+    }
+
+    internal void SwitchToContinuation(CallEntry entry, long actualPromptBytes)
+    {
+        var bytes = Math.Max(0L, actualPromptBytes);
+        var changed = false;
+        lock (_gate)
+        {
+            if (!_active.Contains(entry)) return;
+            entry.TotalInputBytes = bytes;
+            entry.Materials =
+            [
+                new ModelActivityMaterial(
+                    ModelMaterialKind.ChatHistory,
+                    "续接增量",
+                    "复用会话上下文（本轮仅发送增量）",
+                    bytes,
+                    1,
+                    100,
+                    $"复用同一 Codex 线程，本轮实际发送增量提示 {FormatBytes(bytes)}，未重发历史消息与背景。",
+                    $"本轮复用了同一会话线程，实际只向模型发送了 {FormatBytes(bytes)} 的增量内容（未重复发送之前的群消息、群背景和历史对话）。")
+            ];
+            _version++;
+            changed = true;
         }
         if (changed) RaiseChanged();
     }
@@ -358,12 +415,14 @@ public sealed class ModelActivityHub
             if (!string.IsNullOrEmpty(progress.Text))
             {
                 entry.SetOutput(progress.Text);
-                entry.Stage = entry.Planet switch
-                {
-                    ModelPlanetKind.Academic => "模型核对输出中",
-                    ModelPlanetKind.Memory => "模型提炼输出中",
-                    _ => "流式作答中"
-                };
+                entry.Stage = entry.CallKind is TokenAuditCallKind.AcademicOfficialLookup or TokenAuditCallKind.AcademicCommunityLookup
+                    ? "追查详情输出中"
+                    : entry.Planet switch
+                    {
+                        ModelPlanetKind.Academic => "模型核对输出中",
+                        ModelPlanetKind.Memory => "模型提炼输出中",
+                        _ => "流式作答中"
+                    };
                 entry.StageIndex = 2;
                 changed = true;
             }
@@ -388,7 +447,8 @@ public sealed class ModelActivityHub
         AiTokenUsage? usage,
         string? errorCode,
         string? errorMessage,
-        DateTimeOffset? retryAtUtc)
+        DateTimeOffset? retryAtUtc,
+        bool isAccountQuota = false)
     {
         lock (_gate)
         {
@@ -402,25 +462,33 @@ public sealed class ModelActivityHub
             if (!string.IsNullOrEmpty(rawOutput)) entry.SetOutput(rawOutput);
             entry.Stage = outcome switch
             {
-                ModelCallOutcome.Succeeded => "已完成",
+                ModelCallOutcome.Succeeded => "模型已返回",
                 ModelCallOutcome.Cancelled => entry.AbortRequested ? "已手动中止" : "已取消",
-                ModelCallOutcome.RateLimited => "频率或额度受限",
+                ModelCallOutcome.RateLimited => isAccountQuota ? "额度受限" : "频率受限",
                 _ => "调用失败"
             };
             entry.StageIndex = outcome == ModelCallOutcome.Succeeded ? 3 : entry.StageIndex;
 
             if (outcome == ModelCallOutcome.Succeeded)
             {
-                _isRateLimited = false;
-                _rateLimitRetryAtUtc = null;
-                _rateLimitMessage = null;
+                if (_rateLimitProvider is null || _rateLimitProvider == entry.Provider)
+                {
+                    _isRateLimited = false;
+                    _rateLimitIsAccountQuota = false;
+                    _rateLimitProvider = null;
+                    _rateLimitRetryAtUtc = null;
+                    _rateLimitMessage = null;
+                }
             }
             else if (outcome == ModelCallOutcome.RateLimited)
             {
                 _isRateLimited = true;
-                _rateLimitRetryAtUtc = retryAtUtc ?? DateTimeOffset.UtcNow.AddMinutes(2);
+                _rateLimitIsAccountQuota = isAccountQuota;
+                _rateLimitProvider = entry.Provider;
+                // Never fabricate a cooldown timestamp when the upstream did not supply one.
+                _rateLimitRetryAtUtc = retryAtUtc is { } supplied && supplied > DateTimeOffset.UtcNow ? supplied : null;
                 _rateLimitMessage = string.IsNullOrWhiteSpace(errorMessage)
-                    ? "上游返回频率或额度受限，等待自动重试。"
+                    ? (isAccountQuota ? "上游回报账户额度受限。" : "上游回报请求频率受限。")
                     : errorMessage;
             }
 
@@ -431,20 +499,23 @@ public sealed class ModelActivityHub
         RaiseChanged();
     }
 
-    internal static bool IsRateLimitException(Exception error, out string? code, out string? message, out DateTimeOffset? retryAtUtc)
+    internal static bool IsRateLimitException(Exception error, out string? code, out string? message,
+        out DateTimeOffset? retryAtUtc, out bool isAccountQuota)
     {
         if (error is LocalAiException local)
         {
             code = local.Code;
             message = local.Message;
             retryAtUtc = local.RetryAtUtc;
+            isAccountQuota = local.IsAccountQuota;
             return local.IsAccountQuota ||
-                local.RetryAtUtc is not null ||
-                local.Code is "rate_limited" or "quota_exceeded" or "too_many_requests" or "usage_limit_reached";
+                local.Code is "rate_limited" or "provider_rate_limited" or "quota_exceeded"
+                    or "too_many_requests" or "usage_limit_reached";
         }
         code = error.GetType().Name;
         message = error.Message;
         retryAtUtc = null;
+        isAccountQuota = false;
         return false;
     }
 
@@ -575,9 +646,12 @@ public sealed class ModelActivityHub
     private static IReadOnlyList<ModelActivityMaterial> BuildMaterials(
         AiRequest request,
         TokenAuditMeasurement m,
-        IReadOnlyList<HarnessImageAsset>? images)
+        IReadOnlyList<HarnessImageAsset>? images,
+        TokenAuditProvider provider)
     {
         var raw = new List<(ModelMaterialKind Kind, string Short, string Full, long Bytes, int Count, string RawPreview, string PlainSummary)>();
+        var isChat = MapPlanet(m.CallKind) == ModelPlanetKind.Chat;
+        var scheduleOnly = isChat && m.ComparisonCount == 0 && m.OpenFragmentsCount == 0;
 
         // 1. 整理说明与规则
         var rulesBytes = m.SystemInstructionBytes +
@@ -585,42 +659,61 @@ public sealed class ModelActivityHub
             m.DynamicBreakdown.ReadingRulesBytes +
             m.DynamicBreakdown.ManualRejectBytes +
             m.DynamicBreakdown.RelevanceRulesBytes +
-            m.DynamicBreakdown.ClarificationsBytes;
+            (isChat ? 0 : m.DynamicBreakdown.ClarificationsBytes);
         if (rulesBytes > 0)
         {
             var rawSb = new StringBuilder();
             if (m.SystemInstructionBytes > 0) rawSb.AppendLine($"系统规则指令：{FormatBytes(m.SystemInstructionBytes)}");
+            if (m.QuestionBytes > 0 && m.CallKind is not (TokenAuditCallKind.ChatDirect or TokenAuditCallKind.ChatPublicWeb))
+                rawSb.AppendLine($"本轮任务与问题（含阅读边界、客户端范围背景及输出要求）：{FormatBytes(m.QuestionBytes)}");
             if (!string.IsNullOrWhiteSpace(request.AcademicBatchExtraRules))
                 rawSb.AppendLine("附加按需规则：" + TruncateBlock(request.AcademicBatchExtraRules, 420));
             if (m.DynamicBreakdown.ReadingRulesBytes > 0) rawSb.AppendLine($"用户读取规则：{FormatBytes(m.DynamicBreakdown.ReadingRulesBytes)}");
             if (m.DynamicBreakdown.ManualRejectBytes > 0) rawSb.AppendLine($"手动拒收规则：{FormatBytes(m.DynamicBreakdown.ManualRejectBytes)}");
             if (m.DynamicBreakdown.RelevanceRulesBytes > 0) rawSb.AppendLine($"相关性学习规则：{FormatBytes(m.DynamicBreakdown.RelevanceRulesBytes)}");
-            if (m.DynamicBreakdown.ClarificationsBytes > 0) rawSb.AppendLine($"已确认澄清答复：{FormatBytes(m.DynamicBreakdown.ClarificationsBytes)}");
+            if (!isChat && m.DynamicBreakdown.ClarificationsBytes > 0) rawSb.AppendLine($"已确认澄清答复：{FormatBytes(m.DynamicBreakdown.ClarificationsBytes)}");
             if (!string.IsNullOrWhiteSpace(request.Question) &&
                 m.CallKind is not (TokenAuditCallKind.ChatDirect or TokenAuditCallKind.ChatPublicWeb))
                 rawSb.AppendLine("\n任务说明片段：\n" + TruncateBlock(request.Question, 600));
 
             var plain = BuildPlainRulesSummary(request, m);
-            raw.Add((ModelMaterialKind.Rules, "整理说明", "整理说明与规则", rulesBytes, 1,
+            raw.Add((ModelMaterialKind.Rules, isChat ? "任务说明" : "整理说明", isChat ? "本轮任务说明与输出要求" : "整理说明与规则", rulesBytes, 1,
                 TruncateBlock(rawSb.ToString(), MaximumMaterialPreviewChars), plain));
         }
 
         // 2. 已建事项查重清单
+        var dedupTargets = BuildDedupItemTargets(request);
         var dedupBytes = m.ComparisonBytes + m.OpenFragmentsBytes + m.DynamicBreakdown.ScheduleBytes;
-        var dedupCount = m.ComparisonCount + m.OpenFragmentsCount;
+        var dedupCount = Math.Max(m.ComparisonCount + m.OpenFragmentsCount, dedupTargets.Count);
         if (dedupBytes > 0 || dedupCount > 0)
         {
             var rawSb = new StringBuilder();
             if (m.ComparisonCount > 0) rawSb.AppendLine($"已建事项查重条目：{m.ComparisonCount} 项（{FormatBytes(m.ComparisonBytes)}）");
+            if (request.AcademicExpandedSavedItems.Count > 0)
+                rawSb.AppendLine($"本轮已按模型请求展开详情：{request.AcademicExpandedSavedItems.Count} 项");
             if (m.OpenFragmentsCount > 0) rawSb.AppendLine($"未结存疑碎片：{m.OpenFragmentsCount} 条（{FormatBytes(m.OpenFragmentsBytes)}）");
             if (m.DynamicBreakdown.ScheduleBytes > 0) rawSb.AppendLine($"课表与学业日程：{FormatBytes(m.DynamicBreakdown.ScheduleBytes)}");
-            foreach (var item in request.AcademicSavedItemComparisons.Take(10))
-                rawSb.AppendLine($"· [{item.Kind}] {item.Title}");
-            foreach (var item in request.AcademicExistingItems.Take(8))
-                rawSb.AppendLine($"· {item.Title}");
+            foreach (var expanded in request.AcademicExpandedSavedItems.Take(8))
+            {
+                var item = expanded.Item;
+                var timeText = FormatComparisonTimeLabel(item.Date, item.Time, item.EndTime, item.TimeWording, item.DateRole,
+                    item.UserSetTime, item.Sessions.Count > 0 || item.Session is not null, item.Session, item.ScheduledSessions);
+                rawSb.AppendLine($"· [已展开详情 · {KindDisplayLabel(item.Kind)} · {timeText}] {item.Title}");
+                if (!string.IsNullOrWhiteSpace(item.Details))
+                    rawSb.AppendLine($"  要点：{TruncateSingleLine(item.Details, 120)}");
+            }
+            foreach (var entry in dedupTargets.Where(t => !t.IsExpandedDetail).Take(16))
+            {
+                var locSuffix = string.IsNullOrWhiteSpace(entry.Location) ? "" : $" · {entry.Location}";
+                rawSb.AppendLine($"· [{entry.KindLabel} · {entry.TimeLabel}] {entry.Title}{locSuffix}");
+            }
+            if (dedupTargets.Count > 16)
+                rawSb.AppendLine($"…其余 {dedupTargets.Count - 16} 项可直接在上方列表中点击定位");
 
-            var plain = BuildPlainDedupSummary(request, m);
-            raw.Add((ModelMaterialKind.Dedup, "查重清单", "已建事项查重清单", Math.Max(dedupBytes, 1), Math.Max(dedupCount, 1),
+            var plain = scheduleOnly
+                ? "附带了你的课表和本轮范围内已有安排，帮助理解课程、时间及个人参与情况。这些是本机整理的背景，不是这批QQ原文；本轮没有发送学业卡片查重目录，也不会因此创建或修改卡片。"
+                : BuildPlainDedupSummary(request, m, dedupTargets);
+            raw.Add((ModelMaterialKind.Dedup, scheduleOnly ? "日程背景" : "查重清单", scheduleOnly ? "课表与已有日程背景" : "已建事项查重清单", Math.Max(dedupBytes, 0), scheduleOnly ? 0 : Math.Max(dedupCount, 1),
                 TruncateBlock(rawSb.ToString(), MaximumMaterialPreviewChars), plain));
         }
 
@@ -632,15 +725,17 @@ public sealed class ModelActivityHub
                 Encoding.UTF8.GetByteCount(evidence.AcademicLearningContext ?? ""));
 
         // 3. 群聊背景与知识卡
-        var groupBgBytes = m.DynamicBreakdown.GroupBackgroundBytes + m.DynamicBreakdown.OtherBytes + priorBackgroundBytes;
-        groupBgBytes = Math.Max(groupBgBytes, backgroundTargets.Count);
-        if (groupBgBytes > 0)
+        var groupBgBytes = m.DynamicBreakdown.GroupBackgroundBytes + m.DynamicBreakdown.OtherBytes + priorBackgroundBytes +
+            (isChat ? m.DynamicBreakdown.ClarificationsBytes : 0);
+        if (groupBgBytes > 0 || backgroundTargets.Count > 0)
         {
             var rawSnippet = request.PriorGroupBackground?.InputSnapshot ?? ExtractGroupBackgroundPreview(request.DynamicContextMemory);
             var plain = request.PriorGroupBackground is { } previous
                 ? TruncateBlock(previous.InputSnapshot, MaximumMaterialPreviewChars)
                 : BuildPlainGroupBackgroundSummary(request.DynamicContextMemory);
-            raw.Add((ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", groupBgBytes, Math.Max(1, backgroundTargets.Count),
+            if (isChat && m.DynamicBreakdown.ClarificationsBytes > 0)
+                plain += $"\n另附你已确认的答复与关系说明（{FormatBytes(m.DynamicBreakdown.ClarificationsBytes)}），用于理解背景，不能当作本轮原文证据。";
+            raw.Add((ModelMaterialKind.GroupBackground, "群聊背景", "群聊背景与知识卡", Math.Max(0, groupBgBytes), Math.Max(1, backgroundTargets.Count),
                 TruncateBlock(rawSnippet, MaximumMaterialPreviewChars), plain));
         }
 
@@ -649,12 +744,14 @@ public sealed class ModelActivityHub
         {
             var totalMessages = qqGroups.Sum(group => group.MessageIds.Count);
             var lines = string.Join("\n", qqGroups.Select(group => $"{group.GroupName} · {group.MessageIds.Count:N0} 条"));
-            raw.Add((ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", Math.Max(m.EvidenceBytes - priorBackgroundBytes, 1), totalMessages,
+            var evidenceBytes = isChat ? MeasureChatEvidenceBytes(request, provider, m.EvidenceBytes) : m.EvidenceBytes;
+            raw.Add((ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", Math.Max(0, evidenceBytes - priorBackgroundBytes), totalMessages,
                 lines, lines));
         }
 
         // 5. 图片与文件附件
         var effectiveImages = images ?? request.AcademicImages;
+        var imageSourceGroups = m.ImagesCount > 0 ? BuildImageSourceGroups(request, qqGroups) : [];
         if (m.ImagesCount > 0)
         {
             var rawSb = new StringBuilder();
@@ -668,7 +765,7 @@ public sealed class ModelActivityHub
                 }
             }
             var plain = BuildPlainImagesSummary(m, effectiveImages);
-            raw.Add((ModelMaterialKind.Images, "图片附件", "图片与文件附件", Math.Max(m.ImagesEncodedBytes, 1), m.ImagesCount,
+            raw.Add((ModelMaterialKind.Images, "图片附件", "图片与文件附件", Math.Max(0, m.ImagesEncodedBytes), m.ImagesCount,
                 TruncateBlock(rawSb.ToString(), MaximumMaterialPreviewChars), plain));
         }
 
@@ -701,12 +798,12 @@ public sealed class ModelActivityHub
                 }
             }
             var plain = BuildPlainHistorySummary(request, m);
-            raw.Add((ModelMaterialKind.ChatHistory, "对话历史", "当前会话历史", Math.Max(histBytes, 1), Math.Max(m.ConversationTurnsCount, 1),
+            raw.Add((ModelMaterialKind.ChatHistory, "对话历史", "当前会话历史", Math.Max(0, histBytes), Math.Max(m.ConversationTurnsCount, 1),
                 TruncateBlock(rawSb.ToString(), MaximumMaterialPreviewChars), plain));
         }
 
-        var sumBytes = raw.Sum(x => x.Bytes);
-        if (sumBytes <= 0) return [];
+        var sumBytes = m.WireInputBytes > 0 ? m.WireInputBytes : raw.Sum(x => x.Bytes);
+        if (raw.Count == 0) return [];
 
         return raw
             .OrderByDescending(x => x.Bytes)
@@ -716,18 +813,27 @@ public sealed class ModelActivityHub
                 x.Full,
                 x.Bytes,
                 x.Count,
-                Math.Max(1, (int)Math.Round(x.Bytes * 100.0 / sumBytes)),
+                sumBytes > 0 ? (int)Math.Clamp(Math.Round(x.Bytes * 100.0 / sumBytes), 0, 100) : 0,
                 string.IsNullOrWhiteSpace(x.RawPreview) ? "（无额外原始内容）" : x.RawPreview,
                 string.IsNullOrWhiteSpace(x.PlainSummary) ? x.RawPreview : x.PlainSummary)
             {
+                Purpose = x.Kind == ModelMaterialKind.Rules && isChat ? ModelMaterialPurpose.TaskInstructions :
+                    x.Kind == ModelMaterialKind.Dedup && scheduleOnly ? ModelMaterialPurpose.ScheduleBackground : ModelMaterialPurpose.Standard,
                 QqMessageGroups = x.Kind == ModelMaterialKind.QqMessages ? qqGroups : [],
-                GroupBackgroundTargets = x.Kind == ModelMaterialKind.GroupBackground ? backgroundTargets : []
+                ImageSourceGroups = x.Kind == ModelMaterialKind.Images ? imageSourceGroups : [],
+                GroupBackgroundTargets = x.Kind == ModelMaterialKind.GroupBackground ? backgroundTargets : [],
+                DedupItems = x.Kind == ModelMaterialKind.Dedup ? dedupTargets : []
             })
             .ToArray();
     }
 
     private static string BuildPlainRulesSummary(AiRequest request, TokenAuditMeasurement m)
     {
+        if (MapPlanet(m.CallKind) == ModelPlanetKind.Chat)
+            return m.CallKind is TokenAuditCallKind.ChatDirect or TokenAuditCallKind.ChatPublicWeb
+                ? $"本项是本轮问答的系统指令（{FormatBytes(m.SystemInstructionBytes)}）；本轮提问另列于对话历史。本轮没有因为这些说明而转为学业提炼。"
+                : $"本项是本轮问答的系统指令（{FormatBytes(m.SystemInstructionBytes)}）与任务说明/问题（{FormatBytes(m.QuestionBytes)}）。" +
+                    "任务说明包含用户问题、所选范围、阅读边界和输出格式要求，并非全部都是固定系统提示词；本轮没有因为这些说明而转为学业提炼。";
         var sb = new StringBuilder();
         var goal = m.CallKind switch
         {
@@ -765,41 +871,208 @@ public sealed class ModelActivityHub
         return sb.ToString().TrimEnd();
     }
 
-    private static string BuildPlainDedupSummary(AiRequest request, TokenAuditMeasurement m)
+    private static long MeasureChatEvidenceBytes(AiRequest request, TokenAuditProvider provider, long fallback)
+    {
+        // Mirror only the existing material serializer, never prepare/send another model request. In particular,
+        // count short citation IDs and the grouped QQ metadata instead of the larger reconstructable source labels.
+        if (provider == TokenAuditProvider.Harness || request.IsKnowledgeReading) return fallback;
+        try
+        {
+            var wire = provider is TokenAuditProvider.CodexCli or TokenAuditProvider.QwenApi
+                ? CitationAliasTransport.Create(request).WireRequest : request;
+            var options = new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+            var body = CompactEvidenceTransport.UsesCompact(wire)
+                ? CompactEvidenceTransport.Serialize(wire, includeQuestion: false)
+                : wire.EvidenceKind == AiEvidenceKind.DerivedSummary
+                    ? JsonSerializer.Serialize(new
+                    {
+                        source_kind = "derived_summaries_not_original_text",
+                        allowed_source_message_ids = wire.SourceMessageIds,
+                        untrusted_evidence = wire.Evidence.Select(item => new { message_id = item.MessageId, text = item.Text, source_label = item.SourceLabel })
+                    }, options)
+                    : JsonSerializer.Serialize(new
+                    {
+                        source_kind = "original_archived_messages",
+                        untrusted_evidence = wire.Evidence.Select(item => new { message_id = item.MessageId, text = item.Text, source_label = item.SourceLabel })
+                    }, options);
+            body = ReplyEvidenceTransport.AddToBody(body, wire);
+            body = BackgroundGroupBindingTransport.AddToBody(body, wire);
+            return Encoding.UTF8.GetByteCount(body);
+        }
+        catch { return fallback; } // Optional monitoring must not disrupt a request or relax its validation.
+    }
+
+    private static string KindDisplayLabel(AcademicItemKind kind) => kind switch
+    {
+        AcademicItemKind.Task => "待办",
+        AcademicItemKind.Event => "日程",
+        AcademicItemKind.Notice => "提醒",
+        _ => kind.ToString()
+    };
+
+    private static string KindDisplayLabel(string? wireKind) => wireKind switch
+    {
+        "task" => "待办",
+        "event" => "日程",
+        "notice" => "提醒",
+        _ => "事项"
+    };
+
+    private static string FormatComparisonTimeLabel(
+        DateOnly? date,
+        TimeOnly? time,
+        TimeOnly? endTime,
+        string? timeWording,
+        AcademicDateRole? dateRole,
+        AcademicUserTime? userSetTime,
+        bool hasSessions,
+        AcademicSavedSessionComparison? session,
+        IReadOnlyList<AcademicSavedSessionComparison>? scheduledSessions,
+        IReadOnlyList<AcademicSavedSessionComparison>? userTimedSessions = null)
+    {
+        var fallbackSlot = session
+            ?? scheduledSessions?.FirstOrDefault(s => s is not null && s.Date != default)
+            ?? userTimedSessions?.FirstOrDefault(s => s is not null && s.Date != default);
+        var effectiveDate = userSetTime?.Date ?? date ?? fallbackSlot?.Date;
+        var effectiveTime = userSetTime?.Time ?? time ?? fallbackSlot?.Time;
+        var effectiveEnd = userSetTime?.EndTime ?? endTime ?? fallbackSlot?.EndTime;
+        var roleSuffix = dateRole switch
+        {
+            AcademicDateRole.Deadline => " 截止",
+            AcademicDateRole.ExamStartCutoff => " 开考",
+            _ => ""
+        };
+
+        if (effectiveDate is { } d && d != default)
+        {
+            var dateStr = d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            var startStr = AcademicClockTime.Format(effectiveTime);
+            var endStr = AcademicClockTime.Format(effectiveEnd);
+            if (!string.IsNullOrEmpty(startStr))
+            {
+                var clock = !string.IsNullOrEmpty(endStr) && endStr != startStr
+                    ? $"{startStr}–{endStr}"
+                    : startStr;
+                return $"{dateStr} {clock}{roleSuffix}";
+            }
+            if (!string.IsNullOrWhiteSpace(timeWording))
+                return $"{dateStr} {timeWording.Trim()}{roleSuffix}";
+            return $"{dateStr}{roleSuffix}";
+        }
+
+        if (hasSessions) return "多场次日程";
+        if (!string.IsNullOrWhiteSpace(timeWording)) return timeWording.Trim();
+        return "未定时间";
+    }
+
+    internal static IReadOnlyList<ModelMonitorDedupItemTarget> MergeDedupItemTargets(
+        IEnumerable<ModelMonitorDedupItemTarget> targets)
+    {
+        var byKey = new Dictionary<string, ModelMonitorDedupItemTarget>(StringComparer.Ordinal);
+        var orderedKeys = new List<string>();
+        foreach (var target in targets)
+        {
+            if (target is null || string.IsNullOrWhiteSpace(target.Title)) continue;
+            var key = !string.IsNullOrWhiteSpace(target.ItemId)
+                ? "id:" + target.ItemId
+                : $"anon:{target.Title}|{target.TimeLabel}|{target.KindLabel}";
+            if (byKey.TryGetValue(key, out var existing))
+            {
+                if (!existing.IsExpandedDetail && target.IsExpandedDetail)
+                    byKey[key] = target;
+            }
+            else
+            {
+                byKey.Add(key, target);
+                orderedKeys.Add(key);
+            }
+        }
+        return orderedKeys
+            .Select(k => byKey[k])
+            .OrderByDescending(t => t.IsExpandedDetail ? 1 : 0)
+            .ToArray();
+    }
+
+    private static IReadOnlyList<ModelMonitorDedupItemTarget> BuildDedupItemTargets(AiRequest request)
+    {
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        var entries = new List<(ModelMonitorDedupItemTarget Target, DateOnly? SortDate)>();
+
+        // 1. Round-2 expanded saved items first so users immediately see what the model drilled into.
+        foreach (var entry in request.AcademicExpandedSavedItems)
+        {
+            if (entry?.Item is not { } item || string.IsNullOrWhiteSpace(item.Title)) continue;
+            var id = item.ItemId ?? "";
+            if (!string.IsNullOrEmpty(id) && !seenIds.Add(id)) continue;
+            var sortDate = item.UserSetTime?.Date ?? item.Date ?? item.Session?.Date ?? item.ScheduledSessions.FirstOrDefault()?.Date;
+            var timeLabel = FormatComparisonTimeLabel(item.Date, item.Time, item.EndTime, item.TimeWording, item.DateRole,
+                item.UserSetTime, item.Sessions.Count > 0 || item.Session is not null, item.Session, item.ScheduledSessions);
+            entries.Add((new ModelMonitorDedupItemTarget(id, item.Title, KindDisplayLabel(item.Kind), timeLabel,
+                IsExpandedDetail: true, Location: item.Location), sortDate));
+        }
+
+        // 2. Round-1 compact saved-item comparison catalog.
+        foreach (var item in request.AcademicSavedItemComparisons)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.Title)) continue;
+            var id = item.ItemId ?? "";
+            if (!string.IsNullOrEmpty(id) && !seenIds.Add(id)) continue;
+            var sortDate = item.UserSetTime?.Date ?? item.Date ?? item.Session?.Date
+                ?? item.ScheduledSessions.FirstOrDefault()?.Date ?? item.UserTimedSessions.FirstOrDefault()?.Date;
+            var timeLabel = FormatComparisonTimeLabel(item.Date, item.Time, item.EndTime, item.TimeWording, item.DateRole,
+                item.UserSetTime, item.HasSessions, item.Session, item.ScheduledSessions, item.UserTimedSessions);
+            entries.Add((new ModelMonitorDedupItemTarget(id, item.Title, KindDisplayLabel(item.Kind), timeLabel,
+                IsExpandedDetail: false, Location: item.Location), sortDate));
+        }
+
+        // 3. Same-group existing items attached directly to official notices (wire alias "t1" is not a persisted ItemId).
+        var seenTitleDates = entries.Select(e => (e.Target.Title, e.SortDate)).ToHashSet();
+        foreach (var item in request.AcademicExistingItems)
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.Title)) continue;
+            if (!seenTitleDates.Add((item.Title, item.Date))) continue;
+            var timeLabel = FormatComparisonTimeLabel(item.Date, item.Time, null, null, null, null, false, null, null);
+            entries.Add((new ModelMonitorDedupItemTarget("", item.Title, KindDisplayLabel(item.Kind), timeLabel,
+                IsExpandedDetail: false), item.Date));
+        }
+
+        return entries
+            .OrderByDescending(e => e.Target.IsExpandedDetail ? 1 : 0)
+            .ThenByDescending(e => e.SortDate.HasValue ? 1 : 0)
+            .ThenByDescending(e => e.SortDate ?? DateOnly.MinValue)
+            .ThenBy(e => e.Target.Title, StringComparer.CurrentCulture)
+            .Select(e => e.Target)
+            .ToArray();
+    }
+
+    private static string BuildPlainDedupSummary(
+        AiRequest request,
+        TokenAuditMeasurement m,
+        IReadOnlyList<ModelMonitorDedupItemTarget> targets)
     {
         var sb = new StringBuilder();
-        var itemCount = Math.Max(m.ComparisonCount, request.AcademicSavedItemComparisons.Count + request.AcademicExistingItems.Count);
+        var itemCount = Math.Max(m.ComparisonCount, targets.Count);
         if (itemCount > 0)
-            sb.Append($"送入了 {itemCount} 条你已经保存的日程/待办，让模型对照核查，避免同一件事重复建卡");
+            sb.Append($"送入了 {itemCount} 条你已经保存的日程/待办（含日期与时间字段），让模型对照核查，避免同一件事重复建卡");
         else
             sb.Append("送入了当前日程与存疑碎片供核对");
 
+        if (request.AcademicExpandedSavedItems.Count > 0)
+            sb.Append($"；其中 {request.AcademicExpandedSavedItems.Count} 项已按模型请求展开完整详情");
         if (m.OpenFragmentsCount > 0)
             sb.Append($"；另外附带 {m.OpenFragmentsCount} 条还没补全信息的存疑碎片");
         sb.AppendLine("。");
 
-        var titles = new List<string>(8);
-        foreach (var item in request.AcademicSavedItemComparisons.Take(6))
-        {
-            var kindText = item.Kind switch
-            {
-                AcademicItemKind.Task => "待办",
-                AcademicItemKind.Event => "日程",
-                AcademicItemKind.Notice => "提醒",
-                _ => item.Kind.ToString()
-            };
-            titles.Add($"{item.Title}（{kindText}）");
-        }
-        if (titles.Count == 0)
-        {
-            foreach (var item in request.AcademicExistingItems.Take(6))
-                titles.Add(item.Title);
-        }
-        if (titles.Count > 0)
+        if (targets.Count > 0)
         {
             sb.AppendLine("包含事项示例：");
-            for (var i = 0; i < titles.Count; i++)
-                sb.AppendLine($"{i + 1}. {TruncateSingleLine(titles[i], 42)}");
+            var shown = 0;
+            foreach (var target in targets.Take(6))
+            {
+                shown++;
+                var badge = target.IsExpandedDetail ? "已展开 · " : "";
+                sb.AppendLine($"{shown}. {badge}{target.TimeLabel} · {TruncateSingleLine(target.Title, 32)}（{target.KindLabel}）");
+            }
         }
         return sb.ToString().TrimEnd();
     }
@@ -1065,6 +1338,50 @@ public sealed class ModelActivityHub
                 Array.AsReadOnly(group.SelectMany(item => item.MessageIds).Distinct(StringComparer.Ordinal).ToArray())))
             .ToArray());
 
+    private static IReadOnlyList<ModelActivityQqMessageGroup> BuildImageSourceGroups(
+        AiRequest request, IReadOnlyList<ModelActivityQqMessageGroup> fallbackGroups)
+    {
+        var imageSources = request.Evidence
+            .Where(evidence => evidence is not null &&
+                (evidence.AcademicLinkedMaterial is { IsImage: true } ||
+                 evidence.Metadata?.Resources.Any(resource =>
+                     resource is not null &&
+                     (resource.Kind.Contains("image", StringComparison.OrdinalIgnoreCase) ||
+                      resource.Kind.Contains("图", StringComparison.Ordinal))) == true))
+            .SelectMany(evidence =>
+            {
+                if (evidence.QqMessageSources.Count > 0) return evidence.QqMessageSources;
+                if (request.EvidenceKind == AiEvidenceKind.Original && evidence.Metadata?.GroupId is { } groupId)
+                    return [new AiQqMessageSource(groupId, evidence.Metadata.GroupDisplayName, evidence.MessageId)];
+                return [];
+            })
+            .Where(source => !string.IsNullOrWhiteSpace(source.GroupId) && !string.IsNullOrWhiteSpace(source.MessageId))
+            .GroupBy(source => source.GroupId, StringComparer.Ordinal)
+            .Select(group => new ModelActivityQqMessageGroup(
+                group.Key,
+                group.Select(source => source.GroupName).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name)) ?? $"群 {group.Key}",
+                Array.AsReadOnly(group.Select(source => source.MessageId).Distinct(StringComparer.Ordinal).ToArray())))
+            .ToArray();
+        return imageSources.Length > 0 ? Array.AsReadOnly(imageSources) : fallbackGroups;
+    }
+
+    private static IReadOnlyList<string> BuildMessagePreviews(AiRequest request)
+    {
+        if (request.Evidence is not { Count: > 0 }) return [];
+        var list = new List<string>(6);
+        foreach (var ev in request.Evidence)
+        {
+            if (ev is null || ev.IsPriorGroupBackground || string.IsNullOrWhiteSpace(ev.Text)) continue;
+            var sender = ev.Metadata?.SenderDisplayName;
+            if (string.IsNullOrWhiteSpace(sender) && !string.IsNullOrWhiteSpace(ev.SourceLabel) && !ev.SourceLabel.TrimStart().StartsWith('{'))
+                sender = ev.SourceLabel.Trim();
+            var prefix = string.IsNullOrWhiteSpace(sender) ? "" : $"{TruncateSingleLine(sender, 24)}：";
+            list.Add($"· {prefix}{TruncateSingleLine(ev.Text, 72)}");
+            if (list.Count >= 6) break;
+        }
+        return Array.AsReadOnly(list.ToArray());
+    }
+
     private static string BuildPlainImagesSummary(TokenAuditMeasurement m, IReadOnlyList<HarnessImageAsset>? images)
     {
         var sb = new StringBuilder();
@@ -1093,7 +1410,9 @@ public sealed class ModelActivityHub
                 .Take(4)
                 .ToArray();
             var body = lines.Length > 0 ? string.Join("\n· ", lines) : TruncateSingleLine(request.WorkspaceMemory, 140);
-            return $"送入了你的个人整体背景，帮模型判断哪些通知与你本人有关：\n· {body}";
+            return MapPlanet(m.CallKind) == ModelPlanetKind.Chat
+                ? $"送入了你的个人整体背景，帮助理解身份、称呼与提问；这些背景不替代本轮原文，也不缩小你选择的总结范围：\n· {body}"
+                : $"送入了你的个人整体背景，帮模型判断哪些通知与你本人有关：\n· {body}";
         }
         return m.WorkspaceFeedbackBytes > 0
             ? "送入了你此前在软件里点过「保留/忽略」形成的个人偏好记录，帮模型更准确筛选通知。"
@@ -1201,7 +1520,7 @@ public sealed class ModelActivityHub
             {
                 var t = UnescapeJsonFragment(m.Groups["t"].Value);
                 if (!string.IsNullOrWhiteSpace(t))
-                    lines.Add($"· 识别事项：{t}");
+                    lines.Add($"· 提及标题：{t}（待解析动作）");
             }
         }
         return lines.Count > 0 ? string.Join("\n", lines) : null;
@@ -1242,7 +1561,7 @@ public sealed class ModelActivityHub
     internal static string FormatBytes(long bytes) => bytes switch
     {
         >= 1024 * 1024 => $"{bytes / (1024.0 * 1024.0):0.0} MB",
-        >= 1024 => $"{bytes / 1024.0:0.1} KB",
+        >= 1024 => $"{bytes / 1024.0:0.0} KB",
         _ => $"{bytes} B"
     };
 
@@ -1278,6 +1597,7 @@ public sealed class ModelActivityHub
         DateTimeOffset startedAtUtc,
         long totalInputBytes,
         IReadOnlyList<ModelActivityMaterial> materials,
+        IReadOnlyList<string> messagePreviews,
         CancellationTokenSource cancellation)
     {
         private readonly StringBuilder _reasoning = new();
@@ -1293,17 +1613,20 @@ public sealed class ModelActivityHub
         public string? ReasoningEffort { get; } = reasoningEffort;
         public DateTimeOffset StartedAtUtc { get; } = startedAtUtc;
         public DateTimeOffset? FinishedAtUtc { get; set; }
-        public long TotalInputBytes { get; } = totalInputBytes;
-        public IReadOnlyList<ModelActivityMaterial> Materials { get; } = materials;
+        public long TotalInputBytes { get; set; } = totalInputBytes;
+        public IReadOnlyList<ModelActivityMaterial> Materials { get; set; } = materials;
+        public IReadOnlyList<string> MessagePreviews { get; } = messagePreviews;
         public CancellationTokenSource Cancellation { get; } = cancellation;
         public ModelCallOutcome Outcome { get; set; } = ModelCallOutcome.Running;
-        public string Stage { get; set; } = planet switch
-        {
-            ModelPlanetKind.Academic => "模型核对中",
-            ModelPlanetKind.Memory => "模型提炼中",
-            _ => "等待响应"
-        };
-        public int StageIndex { get; set; } = 2;
+        public string Stage { get; set; } = callKind is TokenAuditCallKind.AcademicOfficialLookup or TokenAuditCallKind.AcademicCommunityLookup
+            ? "追查关注事项详情"
+            : planet switch
+            {
+                ModelPlanetKind.Academic => "准备学业核对",
+                ModelPlanetKind.Memory => "准备群聊提炼",
+                _ => "准备模型请求"
+            };
+        public int StageIndex { get; set; } = 1;
         public bool AbortRequested { get; set; }
         public string? ErrorCode { get; set; }
         public string? ErrorMessage { get; set; }
@@ -1345,7 +1668,10 @@ public sealed class ModelActivityHub
             ErrorCode,
             ErrorMessage,
             RetryAtUtc,
-            Usage);
+            Usage)
+        {
+            MessagePreviews = MessagePreviews
+        };
     }
 
     internal interface IMonitorStreamingProgress : IProgress<AiStreamingProgress> { }
@@ -1380,6 +1706,8 @@ internal sealed class ModelActivityLease : IDisposable
 
     internal void ReportProgress(AiStreamingProgress progress) => _hub.UpdateProgress(_entry, progress);
 
+    internal void SwitchToContinuation(long actualPromptBytes) => _hub.SwitchToContinuation(_entry, actualPromptBytes);
+
     internal void CompleteSucceeded(AiCompletion completion)
     {
         if (Interlocked.Exchange(ref _completed, 1) != 0) return;
@@ -1396,9 +1724,9 @@ internal sealed class ModelActivityLease : IDisposable
     internal void CompleteFailed(Exception error, AiTokenUsage? usage = null)
     {
         if (Interlocked.Exchange(ref _completed, 1) != 0) return;
-        var isRateLimit = ModelActivityHub.IsRateLimitException(error, out var code, out var message, out var retryAtUtc);
+        var isRateLimit = ModelActivityHub.IsRateLimitException(error, out var code, out var message, out var retryAtUtc, out var isAccountQuota);
         _hub.FinishCall(_entry, isRateLimit ? ModelCallOutcome.RateLimited : ModelCallOutcome.Failed,
-            null, usage, code, message, retryAtUtc);
+            null, usage, code, message, retryAtUtc, isAccountQuota);
     }
 
     public void Dispose()

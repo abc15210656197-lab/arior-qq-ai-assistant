@@ -1093,6 +1093,11 @@
                           Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"
                           StrokeThickness="1.15" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
                   </Button>
+                  <Button x:Name="AcademicMonitorReturnButton" DockPanel.Dock="Right" Content="返回监控"
+                          Click="ReturnToModelMonitor_OnClick" Style="{StaticResource ChecklistAction}"
+                          MinHeight="22" Padding="8,0" Margin="8,0,0,0" VerticalAlignment="Center" FontSize="11.5"
+                          ToolTip="返回刚才的监控位置（Alt+←）" AutomationProperties.Name="返回监控"
+                          Visibility="{Binding CanReturnToModelMonitor, RelativeSource={RelativeSource AncestorType=Window}, Converter={StaticResource BooleanVisibility}}"/>
                   <Button x:Name="AcademicSettingsButton" DockPanel.Dock="Right" Click="AcademicSettings_OnClick" Style="{StaticResource ChecklistAction}"
                           Width="27" MinHeight="22" Margin="7,0,0,0" Padding="0" ToolTip="学业日程设置"
                           AutomationProperties.Name="学业日程设置">

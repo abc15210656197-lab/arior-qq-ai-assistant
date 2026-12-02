@@ -450,8 +450,11 @@ public sealed partial class MainWindowViewModel
             var cacheLine = cacheRate is { } r
                 ? $"缓存命中：{b.CachedInputTokens:N0}（{r.ToString("0.0", CultureInfo.InvariantCulture)}%）"
                 : "缓存命中：服务商未上报";
+            var inputLine = cacheRate is not null
+                ? $"未命中输入：{b.UncachedInputTokens:N0}"
+                : $"模型输入：{b.InputTokens:N0}（未区分缓存）";
             var tip = $"{b.Label} · {b.Calls:N0} 次调用{failSuffix}\n" +
-                      $"未命中输入：{b.UncachedInputTokens:N0}\n" +
+                      $"{inputLine}\n" +
                       $"{cacheLine}\n" +
                       $"模型输出：{b.OutputTokens:N0}\n" +
                       $"总计：{total:N0} token";

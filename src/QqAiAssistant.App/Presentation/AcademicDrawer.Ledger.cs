@@ -147,6 +147,49 @@ internal partial class AcademicDrawer
             return;
         }
 
+        if (_snapshot.IsPaused)
+        {
+            UpdateLedgerTick(active: false);
+            SetLedgerHeroMessages(null, null, showGroupName: false);
+            LedgerHeroDot.Fill = LedgerHeroIdleBrush;
+            if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.Neutral;
+            SetHeroDotBreathing(false);
+            LedgerHeroTitle.Text = "后台整理已暂停";
+            LedgerHeroMeta.Text = pendingCount > 0 ? $"队列待处理 {pendingCount:N0} 条" : "";
+            LedgerHeroSubtitle.Text = "已暂停自动整理，新消息仍保留在本地队列中。";
+            LedgerHeroSubtitle.Foreground = (Brush)FindResource("MutedInkBrush");
+            LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+            LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
+            LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
+            LedgerHeroClearPendingButton.Visibility = Visible(pendingCount > 0);
+            LedgerHeroClearPendingButton.IsEnabled = !_busy;
+            return;
+        }
+
+        if (_snapshot.Workflow?.ServiceRetryAtUtc is { } holdUntil && holdUntil > now)
+        {
+            UpdateLedgerTick(active: false);
+            SetLedgerHeroMessages(null, null, showGroupName: false);
+            var holdBeijing = holdUntil.ToOffset(TimeSpan.FromHours(8));
+            var nowBeijing = now.ToOffset(TimeSpan.FromHours(8));
+            var holdStamp = holdBeijing.Year != nowBeijing.Year
+                ? holdBeijing.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+                : holdBeijing.ToString("MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+            LedgerHeroDot.Fill = LedgerHeroErrorDotBrush;
+            if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerFailed;
+            SetHeroDotBreathing(false);
+            LedgerHeroTitle.Text = "供应商限流退避中";
+            LedgerHeroMeta.Text = pendingCount > 0 ? $"排队 {pendingCount:N0} 条" : "";
+            LedgerHeroSubtitle.Text = $"供应商回报额度或频次受限，后台整理暂停至 {holdStamp} 后再试（以上游提示为准）。新消息继续收取。";
+            LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
+            LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
+            LedgerHeroRefreshButton.Visibility = Visibility.Collapsed;
+            LedgerHeroRetryButton.Visibility = Visibility.Collapsed;
+            LedgerHeroClearPendingButton.Visibility = Visible(pendingCount > 0);
+            LedgerHeroClearPendingButton.IsEnabled = !_busy;
+            return;
+        }
+
         if (live is { QuietWaitingGroups.Count: > 0 })
         {
             var totalWaiting = live.QuietWaitingGroups.Sum(group => group.MessageCount);

@@ -8,7 +8,7 @@ internal partial class AcademicDrawer
 {
     internal sealed record SupplementLine(string Text, AcademicScheduleEvidence Evidence)
     {
-        public string PublishedAt => BeijingTime.Of(Evidence.Source.SentAtUtc).ToString("HH:mm");
+        public string PublishedAt => BeijingTime.Of(Evidence.Source.SentAtUtc).ToString("MM-dd HH:mm");
         public AcademicEvidenceBadgeEntry Original => new("原文", Text,
             [new(Evidence.Source, Evidence.Quote, Value: Text, Material: Evidence.LinkedMaterial)]);
     }

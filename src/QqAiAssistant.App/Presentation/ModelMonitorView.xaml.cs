@@ -39,6 +39,8 @@ internal partial class ModelMonitorView : UserControl
     private Action<ModelActivityQqMessageGroup>? _openDemoInboxBatch;
     private Action<ModelMonitorGroupBackgroundTarget>? _openGroupBackground;
     private Action<ModelMonitorGroupBackgroundTarget>? _openDemoGroupBackground;
+    private Action<string?>? _openAcademicDrawer;
+    private Action? _openPersonalMemory;
 
     private readonly DispatcherTimer _tickTimer;
     private readonly DispatcherTimer _demoCycleTimer;
@@ -63,6 +65,7 @@ internal partial class ModelMonitorView : UserControl
     private int _academicRefreshVersion;
     private int _hubRefreshQueued;
     private bool _busy;
+    private bool _groupMemoryStarting;
     private bool _detached;
 
     internal bool IsDemoMode => _demoMode != "live";
@@ -71,6 +74,10 @@ internal partial class ModelMonitorView : UserControl
     internal bool CanOpenInboxBatch => !_detached && (IsDemoMode ? _openDemoInboxBatch is not null : _openInboxBatch is not null);
     internal bool CanOpenGroupBackground => !_detached &&
         (IsDemoMode ? _openDemoGroupBackground is not null : _openGroupBackground is not null);
+    internal bool CanOpenAcademicDrawer => !_detached && (IsDemoMode || _openAcademicDrawer is not null);
+    internal bool CanOpenPersonalMemory => !_detached && (IsDemoMode || _openPersonalMemory is not null);
+    internal bool CanOpenAcademicSettings => !_detached && (IsDemoMode || _openAcademicSettings is not null);
+    internal bool CanOpenMainChat => !_detached && (IsDemoMode || _focusMainChat is not null);
     internal bool LedgerHasKeyboardFocus => MonitorLedgerHost.IsKeyboardFocusWithin;
 
     public ModelMonitorView()
@@ -101,6 +108,12 @@ internal partial class ModelMonitorView : UserControl
         };
 
         OrbitCanvas.SelectionChanged += OnCanvasSelectionChanged;
+        OrbitCanvas.EmptySpaceClicked += CloseAllDetailPanes;
+        OrbitCanvas.PlanetDragStateChanged += dragging =>
+        {
+            OrbitDetailHost.Opacity = dragging ? 0.22 : 1.0;
+            OrbitDetailHost.IsHitTestVisible = !dragging;
+        };
         OrbitCanvas.PlanetAbortRequested += OnCanvasPlanetAbortRequested;
         OrbitCanvas.PlanetTriggerRequested += OnCanvasPlanetTriggerRequested;
         IsVisibleChanged += (_, _) =>
@@ -146,7 +159,9 @@ internal partial class ModelMonitorView : UserControl
         Action<string, IReadOnlyList<string>>? openInboxBatch = null,
         Action<ModelActivityQqMessageGroup>? openDemoInboxBatch = null,
         Action<ModelMonitorGroupBackgroundTarget>? openGroupBackground = null,
-        Action<ModelMonitorGroupBackgroundTarget>? openDemoGroupBackground = null)
+        Action<ModelMonitorGroupBackgroundTarget>? openDemoGroupBackground = null,
+        Action<string?>? openAcademicDrawer = null,
+        Action? openPersonalMemory = null)
     {
         UnsubscribeSources();
         if (!ReferenceEquals(_academicSource, academicSource))
@@ -167,6 +182,8 @@ internal partial class ModelMonitorView : UserControl
         _openDemoInboxBatch = openDemoInboxBatch;
         _openGroupBackground = openGroupBackground;
         _openDemoGroupBackground = openDemoGroupBackground;
+        _openAcademicDrawer = openAcademicDrawer;
+        _openPersonalMemory = openPersonalMemory;
 
         _liveActivitySnapshot = _hub.GetSnapshot();
         _hub.Changed += OnHubChanged;
@@ -218,8 +235,8 @@ internal partial class ModelMonitorView : UserControl
 
         MonitorLedgerHost.Visibility = showLedger ? Visibility.Visible : Visibility.Collapsed;
         TestModeButton.Visibility = showLedger ? Visibility.Collapsed : Visibility.Visible;
-        LiveGalaxyPanel.Visibility = MonitorInspectorScroll.Visibility =
-            showLedger ? Visibility.Collapsed : Visibility.Visible;
+        LiveGalaxyPanel.Visibility = showLedger ? Visibility.Collapsed : Visibility.Visible;
+        MonitorInspectorScroll.Visibility = Visibility.Visible;
         if (showLedger)
         {
             DemoAutoCycleToggle.IsChecked = false;
@@ -380,7 +397,7 @@ internal partial class ModelMonitorView : UserControl
         }, TaskScheduler.Default);
     }
 
-    private void OnCanvasSelectionChanged(MonitorSelection selection) => OpenDetail(selection);
+    private void OnCanvasSelectionChanged(MonitorSelection selection) => ToggleDetail(selection);
 
     internal void OnCanvasPlanetAbortRequested(ModelPlanetKind planet, string? callId)
     {
@@ -444,7 +461,7 @@ internal partial class ModelMonitorView : UserControl
         else if (planet == ModelPlanetKind.Memory)
         {
             if (_academicSource is null) return;
-            _ = RunActionAsync("已启动群聊记忆增量更新。", () => _academicSource.BuildGroupBackgroundsAsync());
+            _ = StartGroupMemoryBuildAsync();
         }
         else if (planet == ModelPlanetKind.Chat)
         {
@@ -541,8 +558,16 @@ internal partial class ModelMonitorView : UserControl
                         "系统规则指令：19.4 KB\n用户读取规则：1.1 KB\n已确认澄清答复：620 B",
                         "告诉模型怎么筛选官方学业通知：找出作业、考试、讲座、报名截止等有效事项，对照查重清单避免重复建卡，跳过闲聊。\n同时带上了：你的阅读偏好规则、你亲自回答过的澄清。"),
                     new(ModelMaterialKind.Dedup, "查重清单", "已建事项查重清单", 10800, 19, 23,
-                        "已建事项查重条目：19 项（10.5 KB）\n· [Task] 微积分第六章习题\n· [Schedule] 线性代数期中测验",
-                        "送入了 19 条你已经保存的近 14 天日程与待办，让模型核对新通知是不是重复提醒或变更通知。\n包含事项示例：\n1. 微积分第六章习题（待办）\n2. 线性代数期中测验（日程）"),
+                        "已建事项查重条目：19 项（10.5 KB）\n· [日程] 健雄自习室专题答疑 · 2026-12-03 18:30–20:30（已展开详情）\n· [待办] 微积分第六章习题 · 2026-12-04 23:59 截止\n· [日程] 线性代数期中测验 · 2026-12-06 14:00–16:00",
+                        "送入了 19 条你已经保存的近 14 天日程与待办（含日期与时间字段），让模型核对新通知是不是重复提醒或变更通知；其中 1 项已按模型请求展开完整详情。\n包含事项示例：\n1. 已展开 · 2026-12-03 18:30–20:30 · 健雄自习室专题答疑（日程）\n2. 2026-12-04 23:59 截止 · 微积分第六章习题（待办）\n3. 2026-12-06 14:00–16:00 · 线性代数期中测验（日程）")
+                    {
+                        DedupItems =
+                        [
+                            new("demo-item-1", "健雄自习室专题答疑", "日程", "2026-12-03 18:30–20:30", IsExpandedDetail: true, Location: "新教202/204"),
+                            new("demo-item-2", "微积分第六章习题", "待办", "2026-12-04 23:59 截止"),
+                            new("demo-item-3", "线性代数期中测验", "日程", "2026-12-06 14:00–16:00", Location: "仙II-205")
+                        ]
+                    },
                     DemoGroupBackground("demo-jx", "2026级健雄书院通知群", 6040, 4, 13,
                         "{\"derived_group_background\":\"2026级健雄书院官方通知群\",\"knowledge_card\":\"健雄自习室=新教202/204；智c=智能计算C语言\",\"user_group_note\":null}",
                         "向模型提供了「2026级健雄书院通知群」的已有背景与知识卡，用来理解群内简称与语境：\n· 已有群聊简介：2026级健雄书院官方通知群\n· 群内知识卡：健雄自习室=新教202/204；智c=智能计算C语言"),
@@ -550,6 +575,9 @@ internal partial class ModelMonitorView : UserControl
                     new(ModelMaterialKind.Images, "图片附件", "图片与文件附件", 3400, 4, 8,
                         "共附带 4 张图片（编码后 3.3 KB，估算视觉 token 上界 1,280）",
                         "随消息附带了 4 张图片（秋游名单截图与自习室海报），交由模型直接看图识别文字。")
+                    {
+                        ImageSourceGroups = [new("demo-jx", "2026级健雄书院通知群", ["demo-jx-1", "demo-jx-2"])]
+                    }
                 ],
                 "1) 识别到健雄自习室答疑时间 18:30-20:30、地点新教202/204。\n2) 对比 19 项查重清单未见重复，拟新建日程卡片。\n3) 正在核对秋游名单截图中的姓名匹配…",
                 "{\n  \"decisions\": [\n    {\n      \"action\": \"create\",\n      \"kind\": \"schedule\",\n      \"title\": \"健雄自习室专题答疑\",\n      \"location\": \"新教202 / 新教204\"\n    }\n  ]\n}",
@@ -691,7 +719,8 @@ internal partial class ModelMonitorView : UserControl
         var quietWaitingCount = liveAcad?.QuietWaitingGroups.Sum(g => g.MessageCount) ?? 0;
         var serviceRetryUtc = workflow?.ServiceRetryAtUtc is { } sr && sr > now ? sr : (DateTimeOffset?)null;
         var isRateLimited = act.IsRateLimited || serviceRetryUtc is not null;
-        var effectiveRetryUtc = act.RateLimitRetryAtUtc ?? serviceRetryUtc;
+        var isAccountQuota = act.IsAccountQuotaLimited || serviceRetryUtc is not null;
+        var effectiveRetryUtc = LaterTimestamp(act.RateLimitRetryAtUtc, serviceRetryUtc);
 
         var activeAcademicCalls = act.ActiveCalls.Where(c => c.Planet == ModelPlanetKind.Academic).ToArray();
         var activeMemoryCalls = act.ActiveCalls.Where(c => c.Planet == ModelPlanetKind.Memory).ToArray();
@@ -708,29 +737,27 @@ internal partial class ModelMonitorView : UserControl
 
         var activeModel = !string.IsNullOrWhiteSpace(act.ActiveModelId)
             ? act.ActiveModelId
-            : _workspaceViewModel?.SelectedAiModel ?? LocalAiDefaults.PreferredModelId;
+            : !string.IsNullOrWhiteSpace(_workspaceViewModel?.SelectedAiModel)
+                ? _workspaceViewModel!.SelectedAiModel!
+                : "未选择模型";
 
         // 1. Update Left Rail Header Summary
         var paused = !IsDemoMode && (acad?.IsPaused == true || (workflow is { Enabled: false, EnabledAtUtc: not null }));
+        var limitLabel = isAccountQuota ? "额度受限" : "频率受限";
         var demoPrefix = IsDemoMode ? "测试 · " : "";
         var status = totalVisualActive > 0 ? $"进行中 {totalVisualActive}"
-            : isRateLimited ? "额度受限"
+            : isRateLimited ? limitLabel
             : paused ? "后台已暂停"
             : quietWaitingCount > 0 ? $"缓冲中 · {quietWaitingCount} 条" : "空闲";
         HeaderSummaryText.Text = demoPrefix + status;
         HeaderSummaryText.Foreground = isRateLimited ? RailDangerBrush : totalVisualActive > 0 ? RailGoldBrush : RailMutedBrush;
-        if (MonitorLedgerHost.Visibility == Visibility.Visible)
-        {
-            _tickTimer.Stop();
-            return;
-        }
 
-        // 2. Top glow displays pure Model Name (NO "恒星" wording!) + concise status below
+        // 2. Top glow displays pure Model Name (NO "恒星" wording!) + concise truthful status below
         var modelHeadline = activeModel;
         var modelStatusSub = isRateLimited && totalVisualActive == 0
             ? (effectiveRetryUtc is { } rt
-                ? $"额度受限 · 预计 {rt.ToOffset(BeijingOffset):HH:mm} 恢复"
-                : "额度受限 · 退避重试中")
+                ? $"{limitLabel} · 上游提示 {FormatBeijingStamp(rt, now)} 后可再试"
+                : $"{limitLabel} · 上游未返回重试时间")
             : act.ActiveCallCount > 0 ? $"调用中 {act.ActiveCallCount}"
             : pendingQuestion && _workspaceViewModel!.HasActiveQuestion ? _workspaceViewModel.AiStageLabel
             : totalVisualActive > 0 ? "处理中" : "待机";
@@ -767,6 +794,13 @@ internal partial class ModelMonitorView : UserControl
         UpdateStatusLane(AcademicLane, AcademicIndicator, AcademicStatusSummary, ModelPlanetKind.Academic, academicActive, academicSub, activeAcademicCalls);
         UpdateStatusLane(MemoryLane, MemoryIndicator, MemoryStatusSummary, ModelPlanetKind.Memory, memoryActive, memorySub, activeMemoryCalls);
         UpdateStatusLane(ChatLane, ChatIndicator, ChatStatusSummary, ModelPlanetKind.Chat, chatActive, chatSub, activeChatCalls);
+        RenderControlPanel(acad, now, paused, pendingCount, quietWaitingCount, isRateLimited, isAccountQuota, effectiveRetryUtc);
+
+        if (MonitorLedgerHost.Visibility == Visibility.Visible)
+        {
+            _tickTimer.Stop();
+            return;
+        }
 
         var visualPlanets = new List<MonitorPlanetVisualState>(6);
         AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Academic, "学业整理", activeAcademicCalls,
@@ -776,6 +810,7 @@ internal partial class ModelMonitorView : UserControl
         AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Chat, "主对话", activeChatCalls,
             chatActive, true, false, chatSub, []);
 
+        var recentKinds = act.RecentCalls.SelectMany(c => c.Materials).Select(m => m.Kind).ToHashSet();
         OrbitCanvas.SelectedTarget = _selection;
         OrbitCanvas.UpdateState(new MonitorCanvasState(
             activeModel,
@@ -783,14 +818,13 @@ internal partial class ModelMonitorView : UserControl
             isRateLimited && totalVisualActive == 0,
             modelHeadline,
             modelStatusSub,
-            visualPlanets));
+            visualPlanets,
+            recentKinds));
 
         foreach (var detail in _detailPanes)
-            detail.View.Render(act, acad, now, activeModel, isRateLimited, effectiveRetryUtc, pendingCount,
+            detail.View.Render(act, acad, now, activeModel, isRateLimited, isAccountQuota, effectiveRetryUtc, pendingCount,
                 quietWaitingCount, paused, academicActive, memoryActive, chatActive, academicSub, memorySub, chatSub,
                 academicMaterials, memoryMaterials);
-
-        RenderControlPanel(acad, paused, pendingCount, quietWaitingCount, isRateLimited, effectiveRetryUtc);
 
         // 4. Manage 1-second timer only when live durations or countdowns need ticking
         var needsTick = totalVisualActive > 0 || quietWaitingCount > 0 || (isRateLimited && effectiveRetryUtc is not null);
@@ -920,14 +954,17 @@ internal partial class ModelMonitorView : UserControl
 
     private void RenderControlPanel(
         AcademicDrawerSnapshot? acad,
+        DateTimeOffset now,
         bool paused,
         int pendingCount,
         int quietWaitingCount,
         bool isRateLimited,
+        bool isAccountQuota,
         DateTimeOffset? retryUtc)
     {
         var workflow = acad?.Workflow;
         var hasWorkflow = !IsDemoMode && _academicSource is not null && workflow?.EnabledAtUtc is not null;
+        var failedCount = workflow?.Failed ?? 0;
         AcademicEnabledToggle.IsEnabled = !_busy && hasWorkflow;
         AcademicEnabledToggle.IsChecked = IsDemoMode ? workflow?.Enabled == true : hasWorkflow && !paused;
         AcademicEnabledToggle.ToolTip = IsDemoMode ? "测试中" : !hasWorkflow ? "尚未授权学业整理" : paused ? "恢复自动整理" : "暂停自动整理";
@@ -943,22 +980,27 @@ internal partial class ModelMonitorView : UserControl
         {
             _railWaitingGroups = waiting.ToArray();
             QuietQueueList.ItemsSource = waiting.Select(group => new QuietGroupRow(group.GroupName,
-                $"{group.MessageCount} 条 · {group.ReadyAtUtc.ToOffset(BeijingOffset):HH:mm} 封批")).ToArray();
+                $"{group.MessageCount} 条 · {FormatBeijingStamp(group.ReadyAtUtc, now)} 封批")).ToArray();
         }
         QueueDetailText.Text = isRateLimited
-            ? (retryUtc is { } rt ? $"预计 {rt.ToOffset(BeijingOffset):HH:mm} 重试" : "等待额度恢复")
+            ? (retryUtc is { } rt
+                ? $"上游提示 {FormatBeijingStamp(rt, now)} 后可再试"
+                : isAccountQuota ? "上游回报额度受限，未返回重试时间" : "上游回报频率受限，未返回重试时间")
             : buildingMemory ? acad?.GroupBackgroundStatus ?? "" : "";
         QueueDetailText.Visibility = QueueDetailText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
-        FlushQuietButton.IsEnabled = !_busy && hasWorkflow && !paused;
+        FlushQuietButton.Visibility = quietWaitingCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        FlushQuietButton.IsEnabled = !_busy && hasWorkflow && !paused && quietWaitingCount > 0;
         FullRefreshButton.IsEnabled = !_busy && hasWorkflow && !paused;
 
-        GroupMemoryActionButton.IsEnabled = !_busy && !IsDemoMode && _academicSource is not null;
+        GroupMemoryActionButton.IsEnabled = !_busy && !_groupMemoryStarting && !IsDemoMode && _academicSource is not null;
         GroupMemoryActionButton.Content = buildingMemory ? "暂停群记忆更新" : "立即更新群记忆";
         GroupMemoryActionButton.Foreground = buildingMemory ? RailDangerBrush : RailInkBrush;
         GroupMemoryActionButton.BorderBrush = buildingMemory ? RailDangerBorderBrush : RailButtonBorderBrush;
 
-        RetryRateLimitButton.IsEnabled = !_busy && (IsDemoMode || _academicSource is not null);
+        RetryRateLimitButton.Visibility = isRateLimited || failedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+        RetryRateLimitButton.IsEnabled = !_busy && (IsDemoMode || (_academicSource is not null && hasWorkflow && !paused));
+        ClearQueueButton.Visibility = pendingCount > 0 || quietWaitingCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         ClearQueueButton.IsEnabled = !_busy && !IsDemoMode && _academicSource is not null && (pendingCount > 0 || quietWaitingCount > 0);
 
         var fragments = acad?.OpenFragments ?? [];
@@ -1060,6 +1102,50 @@ internal partial class ModelMonitorView : UserControl
         else _openGroupBackground?.Invoke(target);
     }
 
+    internal void OpenAcademicDrawer(string? itemId = null)
+    {
+        if (_detached) return;
+        if (IsDemoMode)
+        {
+            ShowNotice("演示模式仅展示模拟数据，退出测试后可直接跳转到对应学业事项。");
+            return;
+        }
+        _openAcademicDrawer?.Invoke(itemId);
+    }
+
+    internal void OpenPersonalMemory()
+    {
+        if (_detached) return;
+        if (IsDemoMode)
+        {
+            ShowNotice("演示模式仅展示模拟数据，退出测试后可直接跳转到个人整体记忆。");
+            return;
+        }
+        _openPersonalMemory?.Invoke();
+    }
+
+    internal void OpenAcademicSettingsFromMaterial()
+    {
+        if (_detached) return;
+        if (IsDemoMode)
+        {
+            ShowNotice("演示模式仅展示模拟数据，退出测试后可直接跳转到学业整理设置。");
+            return;
+        }
+        _openAcademicSettings?.Invoke();
+    }
+
+    internal void OpenMainChatFromMaterial()
+    {
+        if (_detached) return;
+        if (IsDemoMode)
+        {
+            ShowNotice("演示模式仅展示模拟数据，退出测试后可直接跳转到主对话。");
+            return;
+        }
+        _focusMainChat?.Invoke();
+    }
+
     internal void SetDemoDrilldownOpen(bool open)
     {
         _demoDrilldownOpen = open;
@@ -1090,18 +1176,26 @@ internal partial class ModelMonitorView : UserControl
                 RefreshView();
                 break;
             case "flush" when !IsDemoMode && _academicSource is not null:
-                _ = RunActionAsync("已立即封批开始整理。", () => _academicSource.FlushQuietWindowAsync());
+                _ = RunActionAsync(ServiceHoldNotice("已登记立即封批整理请求"), () => _academicSource.FlushQuietWindowAsync());
                 break;
             case "refresh" when !IsDemoMode && _academicSource is not null:
-                _ = RunActionAsync("已触发学业全面刷新。", () => _academicSource.RefreshAsync());
+                _ = RunActionAsync(ServiceHoldNotice("已发起学业全面刷新"), () => _academicSource.RefreshAsync());
                 break;
             case "run-memory" when !IsDemoMode && _academicSource is not null:
-                _ = RunActionAsync("已开始群聊记忆增量更新。", () => _academicSource.BuildGroupBackgroundsAsync());
+                _ = StartGroupMemoryBuildAsync();
                 break;
             case "pause-memory" when !IsDemoMode && _academicSource is not null:
-                _ = RunActionAsync("已暂停群聊记忆更新。", () => _academicSource.PauseGroupBackgroundsAsync());
+                _ = RunActionAsync("已请求暂停群聊记忆更新。", () => _academicSource.PauseGroupBackgroundsAsync());
                 break;
         }
+    }
+
+    private string ServiceHoldNotice(string baseSuccess)
+    {
+        var now = DateTimeOffset.UtcNow;
+        if (_liveAcademicSnapshot?.Workflow?.ServiceRetryAtUtc is { } holdUntil && holdUntil > now)
+            return $"{baseSuccess}（当前受供应商退避期限制，预计 {FormatBeijingStamp(holdUntil, now)} 后才允许重新派发）。";
+        return baseSuccess + "。";
     }
 
     private void AcademicEnabledToggle_OnClick(object sender, RoutedEventArgs e)
@@ -1112,33 +1206,93 @@ internal partial class ModelMonitorView : UserControl
             () => _academicSource.SetPausedAsync(!wantEnabled));
     }
 
-    private void QqAutoReceiveToggle_OnClick(object sender, RoutedEventArgs e)
+    private async void QqAutoReceiveToggle_OnClick(object sender, RoutedEventArgs e)
     {
         if (_workspaceViewModel is null || IsDemoMode) return;
         var want = QqAutoReceiveToggle.IsChecked == true;
         _workspaceViewModel.AutoReceiveEnabled = want;
-        ShowNotice(want ? "已开启 QQ 自动收件与增量同步。" : "已暂停 QQ 自动收件。");
+        if (!want)
+        {
+            ShowNotice("已暂停 QQ 自动收件。");
+            RefreshView();
+            return;
+        }
+        if (!_workspaceViewModel.IsLiveConnected)
+        {
+            ShowNotice("已保存自动收件偏好（连接 QQ 后生效）。");
+            RefreshView();
+            return;
+        }
+        ShowNotice("正在启动 QQ 自动收件…");
+        RefreshView();
+        try { await _workspaceViewModel.ReceptionPreferenceTask; }
+        catch { /* Handled via ReceptionHealth below. */ }
+        if (_detached) return;
+        if (_workspaceViewModel.ReceptionHealth.State == ReceptionHealthState.Failed)
+            ShowNotice("QQ 自动收件未能启动，请检查 QQ 连接。", isError: true);
+        else
+            ShowNotice("已启动 QQ 自动收件。");
         RefreshView();
     }
 
     private void ControlFlushQuiet_OnClick(object sender, RoutedEventArgs e)
     {
         if (_academicSource is null || IsDemoMode) return;
-        _ = RunActionAsync("已立即封批开始整理。", () => _academicSource.FlushQuietWindowAsync());
+        _ = RunActionAsync(ServiceHoldNotice("已登记立即封批整理请求"), () => _academicSource.FlushQuietWindowAsync());
     }
 
     private void ControlRefresh_OnClick(object sender, RoutedEventArgs e)
     {
         if (_academicSource is null || IsDemoMode) return;
-        _ = RunActionAsync("已发起全面刷新。", () => _academicSource.RefreshAsync());
+        _ = RunActionAsync(ServiceHoldNotice("已发起学业全面刷新"), () => _academicSource.RefreshAsync());
     }
 
     private void ControlGroupMemory_OnClick(object sender, RoutedEventArgs e)
     {
         if (_academicSource is null || IsDemoMode) return;
         var building = _liveAcademicSnapshot?.IsBuildingGroupBackgrounds == true;
-        _ = RunActionAsync(building ? "已暂停群聊记忆更新。" : "已开始群聊记忆增量更新。",
-            () => building ? _academicSource.PauseGroupBackgroundsAsync() : _academicSource.BuildGroupBackgroundsAsync());
+        if (building)
+            _ = RunActionAsync("已请求暂停群聊记忆更新。", () => _academicSource.PauseGroupBackgroundsAsync());
+        else
+            _ = StartGroupMemoryBuildAsync();
+    }
+
+    private async Task StartGroupMemoryBuildAsync()
+    {
+        if (_academicSource is null || _busy || _groupMemoryStarting || IsDemoMode) return;
+        _groupMemoryStarting = true;
+        ShowNotice("已提交群聊记忆更新任务，运行期间可随时暂停。");
+        RefreshView();
+        Task buildTask;
+        try
+        {
+            buildTask = _academicSource.BuildGroupBackgroundsAsync();
+        }
+        catch (Exception error)
+        {
+            _groupMemoryStarting = false;
+            ShowNotice(error.Message, isError: true);
+            RefreshView();
+            return;
+        }
+        // Release the starting guard immediately so the Pause button stays clickable while the multi-minute run executes.
+        _groupMemoryStarting = false;
+        QueueAcademicRefresh();
+        RefreshView();
+        try
+        {
+            await buildTask;
+        }
+        catch (Exception error)
+        {
+            if (!_detached) ShowNotice(error.Message, isError: true);
+            return;
+        }
+        if (_detached) return;
+        QueueAcademicRefresh();
+        var finalStatus = _academicSource.GetSnapshot().GroupBackgroundStatus;
+        if (!string.IsNullOrWhiteSpace(finalStatus)) ShowNotice(finalStatus);
+        RefreshView();
     }
 
     internal void ControlRetry_OnClick(object sender, RoutedEventArgs e)
@@ -1146,16 +1300,20 @@ internal partial class ModelMonitorView : UserControl
         if (IsDemoMode)
         {
             SelectDemoScenario("single");
-            ShowNotice("演示：已模拟恢复额度并重新触发学业整理。");
+            ShowNotice("演示：已模拟恢复并重新触发学业整理。");
             return;
         }
         _hub?.ClearRateLimitNotice();
         if (_academicSource is null)
         {
-            ShowNotice("已清除当前限流提示，等待下次调用。");
+            ShowNotice("已清除当前限流提示。");
             return;
         }
-        _ = RunActionAsync("已立即发起探活重试。", () => _academicSource.RetryAsync());
+        var now = DateTimeOffset.UtcNow;
+        var notice = _liveAcademicSnapshot?.Workflow?.ServiceRetryAtUtc is { } holdUntil && holdUntil > now
+            ? $"已重置本地失败计数，但当前仍处于供应商退避期至 {FormatBeijingStamp(holdUntil, now)}，暂不会绕过上游限制发请求。"
+            : "已将待重试通知重新排入队列。";
+        _ = RunActionAsync(notice, () => _academicSource.RetryAsync());
     }
 
     internal void ControlClearQueue_OnClick(object sender, RoutedEventArgs e)
@@ -1167,7 +1325,7 @@ internal partial class ModelMonitorView : UserControl
             return;
         }
         if (_academicSource is null) return;
-        _ = RunActionAsync("已清空待处理队列（已保存事项与原消息不受影响）。", () => _academicSource.ClearPendingQueueAsync());
+        _ = RunActionAsync("已清空官方待处理队列（已保存事项与原消息不受影响）。", () => _academicSource.ClearPendingQueueAsync());
     }
 
     private async Task RunActionAsync(string successNotice, Func<Task> operation)
@@ -1208,9 +1366,25 @@ internal partial class ModelMonitorView : UserControl
         _ => "主对话"
     };
 
+    internal static string FormatBeijingStamp(DateTimeOffset utc, DateTimeOffset nowUtc, bool includeSeconds = false)
+    {
+        var target = utc.ToOffset(BeijingOffset);
+        var current = nowUtc.ToOffset(BeijingOffset);
+        var timePart = includeSeconds ? "HH:mm:ss" : "HH:mm";
+        if (target.Year != current.Year)
+            return target.ToString("yyyy-MM-dd " + timePart, System.Globalization.CultureInfo.InvariantCulture);
+        if (target.Date != current.Date)
+            return target.ToString("MM-dd " + timePart, System.Globalization.CultureInfo.InvariantCulture);
+        return target.ToString(timePart, System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static DateTimeOffset? LaterTimestamp(DateTimeOffset? first, DateTimeOffset? second) =>
+        first is null ? second : second is null ? first : first >= second ? first : second;
+
     private static string ShortStage(string stage)
     {
         if (string.IsNullOrWhiteSpace(stage)) return "进行中";
+        if (stage.Contains("追查", StringComparison.Ordinal) || stage.Contains("补查", StringComparison.Ordinal)) return "追查详情";
         if (stage.Contains("思考", StringComparison.Ordinal)) return "思考中";
         if (stage.Contains("输出", StringComparison.Ordinal)) return "输出中";
         if (stage.Contains("核对", StringComparison.Ordinal)) return "核对中";
@@ -1219,15 +1393,16 @@ internal partial class ModelMonitorView : UserControl
         if (stage.Contains("搜索", StringComparison.Ordinal) || stage.Contains("网页", StringComparison.Ordinal)) return "查网页";
         if (stage.Contains("图片", StringComparison.Ordinal) || stage.Contains("文件", StringComparison.Ordinal)) return "读附件";
         if (stage.Contains("中止", StringComparison.Ordinal)) return "中止中";
+        if (stage.Contains("返回", StringComparison.Ordinal)) return "已返回";
         return stage.Length <= 4 ? stage : stage[..4];
     }
 
     internal static string OutcomeLabel(ModelCallOutcome outcome) => outcome switch
     {
         ModelCallOutcome.Running => "进行中",
-        ModelCallOutcome.Succeeded => "已完成",
+        ModelCallOutcome.Succeeded => "已返回",
         ModelCallOutcome.Cancelled => "已中止",
-        ModelCallOutcome.RateLimited => "额度受限",
+        ModelCallOutcome.RateLimited => "限流受限",
         _ => "失败"
     };
 

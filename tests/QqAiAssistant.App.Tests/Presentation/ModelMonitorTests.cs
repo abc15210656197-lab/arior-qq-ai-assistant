@@ -186,6 +186,149 @@ public sealed class ModelMonitorTests
         Assert.Contains("【用途】群内交流转专业与大类分流", plainLive!, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void ModelActivityHub_dedup_material_includes_dates_prioritizes_expanded_items_and_avoids_wire_aliases()
+    {
+        var hub = new ModelActivityHub();
+        var req = new AiRequest(
+            "gpt-6.1-terra",
+            "整理学业通知。",
+            [new AiEvidence("m1", "关于期中考试地点变更的通知。", "2026级健雄书院通知群 · 教务")])
+        {
+            IsAcademicExtraction = true,
+            AcademicGroupName = "2026级健雄书院通知群",
+            AcademicSavedItemComparisons =
+            [
+                new("线性代数期中测验", AcademicItemKind.Event, "线性代数", null, AcademicDateRole.Start,
+                    new DateOnly(2026, 12, 6), new TimeOnly(14, 0), new TimeOnly(16, 0), "仙II-205", null, null, null, true, false)
+                {
+                    ItemId = "item-la-mid"
+                },
+                new("微积分第六章作业", AcademicItemKind.Task, "微积分", null, AcademicDateRole.Deadline,
+                    new DateOnly(2026, 12, 4), new TimeOnly(23, 59), null, null, null, null, null, true, false)
+                {
+                    ItemId = "item-calc-6"
+                },
+                new("健雄自习室系列答疑", AcademicItemKind.Event, null, null, AcademicDateRole.Start,
+                    null, null, null, null, null, null, null, true, false)
+                {
+                    ItemId = "item-sessions",
+                    HasSessions = true
+                },
+                new("线性代数带星号内容不考", AcademicItemKind.Notice, "线性代数", null, AcademicDateRole.Unspecified,
+                    null, null, null, null, null, null, null, true, false)
+                {
+                    ItemId = "item-notice"
+                }
+            ],
+            AcademicExpandedSavedItems =
+            [
+                new("m1", new AcademicSavedItemDetail(
+                    "item-la-mid", "线性代数期中测验", AcademicItemKind.Event, "线性代数", "2026级",
+                    AcademicDateRole.Start, new DateOnly(2026, 12, 6), new TimeOnly(14, 0), new TimeOnly(16, 0),
+                    "仙II-205", null, "闭卷考试", "教务通知原文", null, null, true, false, false))
+            ],
+            AcademicExistingItems =
+            [
+                new("m1", "t1", "m0", "英语读写补课", "Event", "大学英语", new DateOnly(2026, 12, 8), new TimeOnly(19, 0))
+            ]
+        };
+
+        using var lease = hub.BeginCall(TokenAuditProvider.CodexCli, req, "gpt-6.1-terra", "medium",
+            4800, 1200, 600, null, false, true, CancellationToken.None, out _);
+
+        var dedup = Assert.Single(Assert.Single(hub.GetSnapshot().ActiveCalls).Materials,
+            m => m.Kind == ModelMaterialKind.Dedup);
+
+        Assert.Equal(5, dedup.DedupItems.Count);
+        Assert.True(dedup.DedupItems[0].IsExpandedDetail);
+        Assert.Equal("item-la-mid", dedup.DedupItems[0].ItemId);
+        Assert.Equal("2026-12-06 14:00–16:00", dedup.DedupItems[0].TimeLabel);
+
+        var calc = Assert.Single(dedup.DedupItems, i => i.ItemId == "item-calc-6");
+        Assert.Equal("2026-12-04 23:59 截止", calc.TimeLabel);
+        Assert.Equal("待办", calc.KindLabel);
+
+        var multi = Assert.Single(dedup.DedupItems, i => i.ItemId == "item-sessions");
+        Assert.Equal("多场次日程", multi.TimeLabel);
+
+        var notice = Assert.Single(dedup.DedupItems, i => i.ItemId == "item-notice");
+        Assert.Equal("未定时间", notice.TimeLabel);
+
+        var existing = Assert.Single(dedup.DedupItems, i => i.Title == "英语读写补课");
+        Assert.Equal("", existing.ItemId); // wire alias "t1" must never leak as a persisted ItemId
+        Assert.Equal("2026-12-08 19:00", existing.TimeLabel);
+
+        Assert.Contains("2026-12-06 14:00–16:00", dedup.EffectivePlainSummary, StringComparison.Ordinal);
+        Assert.Contains("已按模型请求展开完整详情", dedup.EffectivePlainSummary, StringComparison.Ordinal);
+        Assert.Contains("2026-12-04 23:59 截止", dedup.PreviewText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ModelActivityHub_truthfulness_guards_rate_limits_providers_model_default_and_continuations()
+    {
+        var hub = new ModelActivityHub();
+        Assert.Equal("", hub.GetSnapshot().ActiveModelId);
+
+        var req = new AiRequest("qwen3.5-plus", "整理学业通知。",
+            [new AiEvidence("m1", "今天下午答疑改到 204。", "2026级健雄书院通知群 · 助教")])
+        {
+            IsAcademicExtraction = true,
+            WorkspaceMemory = "个人档案"
+        };
+
+        // 1. HTTP 503 with Retry-After must NOT be misclassified as rate-limited.
+        using (var outage = hub.BeginCall(TokenAuditProvider.CodexCli, req, "gpt-6.1-terra", "medium",
+            1200, 400, 200, null, false, false, CancellationToken.None, out _))
+        {
+            outage.CompleteFailed(new LocalAiException("request_failed", "服务暂不可用") { RetryAtUtc = DateTimeOffset.UtcNow.AddMinutes(5) });
+        }
+        var afterOutage = hub.GetSnapshot();
+        Assert.False(afterOutage.IsRateLimited);
+        Assert.Equal(ModelCallOutcome.Failed, afterOutage.RecentCalls[0].Outcome);
+
+        // 2. Codex provider_rate_limited WITHOUT RetryAtUtc must keep RateLimitRetryAtUtc == null (never fabricate +2 min!).
+        using (var rl = hub.BeginCall(TokenAuditProvider.CodexCli, req, "gpt-6.1-terra", "medium",
+            1200, 400, 200, null, false, false, CancellationToken.None, out _))
+        {
+            rl.CompleteFailed(new LocalAiException("provider_rate_limited", "请求过于频繁"));
+        }
+        var afterRl = hub.GetSnapshot();
+        Assert.True(afterRl.IsRateLimited);
+        Assert.False(afterRl.IsAccountQuotaLimited);
+        Assert.Null(afterRl.RateLimitRetryAtUtc);
+        Assert.Equal(ModelCallOutcome.RateLimited, afterRl.RecentCalls[0].Outcome);
+
+        // 3. Succeeding on a DIFFERENT provider (QwenApi) must not wipe CodexCli's rate-limit state.
+        using (var qwen = hub.BeginCall(TokenAuditProvider.QwenApi, req, "qwen3.5-plus", null,
+            1200, 400, 200, null, false, false, CancellationToken.None, out _))
+        {
+            qwen.CompleteSucceeded(new AiCompletion("ok", AiCompletionStatus.Completed, "stop"));
+        }
+        Assert.True(hub.GetSnapshot().IsRateLimited);
+
+        // 4. SwitchToContinuation replaces full materials with truthful delta bytes.
+        using (var cont = hub.BeginCall(TokenAuditProvider.CodexCli, req, "gpt-6.1-terra", "medium",
+            18000, 4000, 2000, null, false, true, CancellationToken.None, out _))
+        {
+            cont.SwitchToContinuation(320);
+            var active = Assert.Single(hub.GetSnapshot().ActiveCalls);
+            Assert.Equal(320, active.TotalInputBytes);
+            var mat = Assert.Single(active.Materials);
+            Assert.Equal("续接增量", mat.ShortName);
+            Assert.Equal(320, mat.Bytes);
+            cont.CompleteSucceeded(new AiCompletion("ok", AiCompletionStatus.Completed, "stop"));
+        }
+        // Same provider succeeding clears the CodexCli rate-limit state.
+        Assert.False(hub.GetSnapshot().IsRateLimited);
+
+        // 5. Cross-day and cross-year timestamps never strip their date.
+        var nowUtc = new DateTimeOffset(2026, 12, 2, 3, 52, 0, TimeSpan.Zero); // 2026-12-02 11:52 Beijing
+        Assert.Equal("11:58", ModelMonitorView.FormatBeijingStamp(nowUtc.AddMinutes(6), nowUtc));
+        Assert.Equal("12-05 11:53", ModelMonitorView.FormatBeijingStamp(nowUtc.AddDays(3).AddMinutes(1), nowUtc));
+        Assert.Equal("2027-01-02 11:53", ModelMonitorView.FormatBeijingStamp(new DateTimeOffset(2027, 1, 2, 3, 53, 0, TimeSpan.Zero), nowUtc));
+    }
+
     // Invoked inside GroupMemoryManagementRenderTests.WpfHost so Application resources are loaded.
     internal static void AssertModelMonitorWindowRendersAndControls()
     {
@@ -203,7 +346,14 @@ public sealed class ModelMonitorTests
             AcademicGroupName = "2026级健雄书院通知群",
             WorkspaceMemory = "南京大学 2026 级技术科学试验班，健雄书院。",
             DynamicContextMemory = "群聊背景用于理解当前消息\n{\"knowledge_card\":\"健雄自习室=新教202/204\"}",
-            AcademicExistingItems = [new AiAcademicExistingItem("m0", "i1", "m0", "微积分第六章作业", "Task", "微积分", null, null)]
+            AcademicSavedItemComparisons =
+            [
+                new("微积分第六章作业", AcademicItemKind.Task, "微积分", null, AcademicDateRole.Deadline,
+                    new DateOnly(2026, 12, 4), new TimeOnly(23, 59), null, null, null, null, null, true, false)
+                {
+                    ItemId = "item-calc-6"
+                }
+            ]
         };
         var memReq = new AiRequest(
             "gpt-6.1-terra",
@@ -479,6 +629,14 @@ public sealed class ModelMonitorTests
             var splitCard = splitHost.Children[0];
             monitor.RefreshInspectors();
             Assert.Same(splitCard, splitHost.Children[0]);
+
+            // Clicking a specific split planet (non-null CallId) focuses that single lane rather than repeating the 3-way list.
+            var splitSingle = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet,
+                Planet: ModelPlanetKind.Memory, CallId: "demo-mem-2"));
+            Assert.Equal(Visibility.Collapsed, Assert.IsType<StackPanel>(splitSingle.FindName("SplitCallsHost")).Visibility);
+            Assert.Equal("群聊记忆 2", Assert.IsType<TextBlock>(splitSingle.FindName("FocusTitleText")).Text);
+            Assert.True(monitor.TryCloseTopDetailPane());
+            WaitForMonitorMotion();
             if (!string.IsNullOrWhiteSpace(capturePath) && mainWindow.Content is FrameworkElement rootForSplit)
             {
                 var splitCapturePath = Path.Combine(Path.GetDirectoryName(capturePath)!, "wpf-monitor-split3.png");
@@ -536,6 +694,45 @@ public sealed class ModelMonitorTests
                 SaveElementPng(rootForControl, ctrlCapturePath);
             }
 
+            // Clicking a Dedup saved item jumps straight to AcademicDrawer with return route back to ModelMonitor.
+            var dedupDetail = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.Dedup));
+            mainWindow.UpdateLayout();
+            FlushDispatcher();
+            var dedupJump = Assert.IsType<Button>(dedupDetail.FindName("MaterialJumpActionButton"));
+            Assert.Equal(Visibility.Visible, dedupJump.Visibility);
+            var dedupHost = Assert.IsType<StackPanel>(dedupDetail.FindName("MaterialDedupItemsHost"));
+            Assert.Equal(Visibility.Visible, dedupHost.Visibility);
+            var dedupRow = Assert.IsType<Button>(Assert.Single(dedupHost.Children.Cast<UIElement>()));
+            var dedupTag = Assert.IsType<ModelMonitorDedupItemTarget>(dedupRow.Tag);
+            Assert.Equal("item-calc-6", dedupTag.ItemId);
+            Assert.Equal("2026-12-04 23:59 截止", dedupTag.TimeLabel);
+            dedupRow.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, dedupRow));
+            FlushDispatcher();
+            Assert.False(mainWindow.IsModelMonitorOpen);
+            Assert.True(mainWindow.CanReturnToModelMonitor);
+            Assert.True(mainWindow.ReturnToModelMonitor());
+            WaitForMonitorMotion(() => monitor.MonitorSidebarRail.OpacityMask is null);
+            Assert.True(mainWindow.IsModelMonitorOpen);
+            Assert.False(mainWindow.CanReturnToModelMonitor);
+
+            // Clicking Profile material jump button opens Personal Memory tab and returns cleanly to ModelMonitor.
+            var profileDetail = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Material, Material: ModelMaterialKind.Profile));
+            mainWindow.UpdateLayout();
+            FlushDispatcher();
+            var profileJump = Assert.IsType<Button>(profileDetail.FindName("MaterialJumpActionButton"));
+            Assert.Equal(Visibility.Visible, profileJump.Visibility);
+            profileJump.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, profileJump));
+            FlushDispatcher();
+            Assert.False(mainWindow.IsModelMonitorOpen);
+            Assert.True(mainVm.IsMemoryManagementVisible);
+            Assert.Equal(0, Assert.IsType<TabControl>(mainWindow.FindName("MemoryManagementTabs")).SelectedIndex);
+            Assert.True(mainWindow.CanReturnToModelMonitor);
+            Assert.True(mainWindow.ReturnToModelMonitor());
+            WaitForMonitorMotion(() => monitor.MonitorSidebarRail.OpacityMask is null);
+            Assert.True(mainWindow.IsModelMonitorOpen);
+            Assert.False(mainVm.IsMemoryManagementVisible);
+            Assert.False(mainWindow.CanReturnToModelMonitor);
+
             var liveDetail = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet,
                 Planet: ModelPlanetKind.Academic, CallId: l1.CallId));
             var abortBtn = Assert.IsType<Button>(liveDetail.FindName("FocusPrimaryActionButton"));
@@ -558,6 +755,7 @@ public sealed class ModelMonitorTests
             mainWindow.UpdateLayout();
             Assert.True(legacyLedger.IsVisible);
             Assert.False(canvas.IsVisible);
+            Assert.True(Assert.IsType<ScrollViewer>(monitor.FindName("MonitorInspectorScroll")).IsVisible);
             var ledgerList = Assert.IsAssignableFrom<ItemsControl>(legacyLedger.FindName("LedgerList"));
             Assert.Single(ledgerList.Items.Cast<object>());
             var memoryFilter = Assert.IsType<ToggleButton>(legacyLedger.FindName("LedgerFilterGroupMemoryButton"));

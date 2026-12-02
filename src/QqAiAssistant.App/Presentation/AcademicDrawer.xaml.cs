@@ -113,6 +113,7 @@ internal partial class AcademicDrawer : UserControl
     }
 
     internal event Action? CloseRequested;
+    internal event Action? ReturnToModelMonitorRequested;
     internal event Action? AcademicSettingsRequested;
     internal event Action? TimetableVisibilityChanged;
     internal bool ShowTimetable => _showTimetable;
@@ -849,6 +850,7 @@ internal partial class AcademicDrawer : UserControl
     }
 
     private void CloseDrawer_OnClick(object sender, RoutedEventArgs args) => CloseRequested?.Invoke();
+    private void ReturnToModelMonitor_OnClick(object sender, RoutedEventArgs args) => ReturnToModelMonitorRequested?.Invoke();
 
     protected override void OnPreviewKeyDown(KeyEventArgs args)
     {

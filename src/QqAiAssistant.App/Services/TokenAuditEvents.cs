@@ -400,9 +400,40 @@ public static class TokenAuditEvents
             line.Contains("\"kind\":\"relevance_rule\"", StringComparison.Ordinal))
             return DynamicBucket.RelevanceRules;
         if (line.StartsWith("用户本轮用 @ 明确提及的已有学业事项", StringComparison.Ordinal))
-            return DynamicBucket.Other;
+            return DynamicBucket.Schedule;
         return null;
     }
+
+    internal static TokenAuditMeasurement ForContinuation(TokenAuditMeasurement full, long actualPromptBytes, int actualPromptChars) =>
+        full with
+        {
+            WireInputBytes = Math.Max(0, actualPromptBytes),
+            SystemInstructionBytes = 0,
+            SystemInstructionChars = 0,
+            QuestionBytes = Math.Max(0, actualPromptBytes),
+            QuestionChars = Math.Max(0, actualPromptChars),
+            WorkspaceMemoryBytes = 0,
+            WorkspaceMemoryChars = 0,
+            WorkspaceFeedbackBytes = 0,
+            DynamicMemoryBytes = 0,
+            DynamicMemoryChars = 0,
+            DynamicBreakdown = default,
+            ComparisonBytes = 0,
+            ComparisonCount = 0,
+            OpenFragmentsBytes = 0,
+            OpenFragmentsCount = 0,
+            EvidenceBytes = 0,
+            EvidenceChars = 0,
+            EvidenceAnchorCount = 0,
+            EvidenceContextCount = 0,
+            EvidenceTranscriptCount = 0,
+            EvidenceLinkedMaterialCount = 0,
+            ConversationTurnsCount = 0,
+            ConversationTurnsBytes = 0,
+            ImagesCount = 0,
+            ImagesEncodedBytes = 0,
+            ImagesTokenUpperBound = 0
+        };
 
     private static long MeasureJsonBytes<T>(IReadOnlyList<T> items)
     {

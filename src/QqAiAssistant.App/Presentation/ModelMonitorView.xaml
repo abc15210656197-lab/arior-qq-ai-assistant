@@ -388,8 +388,8 @@
               BorderBrush="{StaticResource MonitorGoldLine}" BorderThickness="0,0,0,1" Padding="22,0">
         <DockPanel>
           <Button x:Name="TestModeButton" DockPanel.Dock="Right" Content="测试模式" Click="TestMode_OnClick"
-                  Style="{StaticResource MonitorRailHairlineAction}" Background="#F5EDF7" BorderBrush="#C9AFCE"
-                  Foreground="#67486D" VerticalAlignment="Center" ToolTip="打开模拟场景"/>
+                  Style="{StaticResource MonitorRailHairlineAction}" Background="Transparent" BorderBrush="#D6C6AA"
+                  Foreground="#7D6F5D" VerticalAlignment="Center" ToolTip="打开模拟场景"/>
           <StackPanel x:Name="MonitorPageTabs" Orientation="Horizontal" VerticalAlignment="Center">
             <RadioButton x:Name="MonitorLivePageTab" Content="实时监控" GroupName="MonitorPage" IsChecked="True"
                          Checked="MonitorPage_OnChecked" Style="{StaticResource MonitorDemoTab}"/>
@@ -404,14 +404,14 @@
           <RowDefinition Height="Auto"/>
           <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
-      <Border x:Name="DemoScenarioBar" Visibility="Collapsed" Background="#F1E8F4"
-              BorderBrush="#D6C1DD" BorderThickness="0,0,0,1" Padding="22,7,16,4">
+      <Border x:Name="DemoScenarioBar" Visibility="Collapsed" Background="#F4ECDC"
+              BorderBrush="#D8C5A5" BorderThickness="0,0,0,1" Padding="22,7,16,4">
         <StackPanel>
           <DockPanel>
             <CheckBox x:Name="DemoAutoCycleToggle" DockPanel.Dock="Right" Content="自动轮播"
                       Click="DemoAutoCycle_OnClick" VerticalAlignment="Center"
                       Style="{StaticResource MonitorWarmCheckBox}" Margin="10,0,0,0"/>
-            <TextBlock Text="测试模式 · 仅模拟" Foreground="#603968" FontSize="12" FontWeight="SemiBold"/>
+            <TextBlock Text="测试模式 · 仅模拟" Foreground="#6E5430" FontSize="12" FontWeight="SemiBold"/>
           </DockPanel>
           <WrapPanel>
             <RadioButton x:Name="DemoIdleRadio" Content="待机" Tag="idle" GroupName="MonitorDemoMode"

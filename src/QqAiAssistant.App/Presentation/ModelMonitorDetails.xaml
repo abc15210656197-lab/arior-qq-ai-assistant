@@ -203,6 +203,8 @@
 
           <StackPanel x:Name="MaterialQqGroupsHost" Visibility="Collapsed"/>
           <StackPanel x:Name="MaterialGroupBackgroundHost" Visibility="Collapsed"/>
+          <Button x:Name="MaterialJumpActionButton" Style="{StaticResource MonitorRailGroupAction}" Visibility="Collapsed"/>
+          <StackPanel x:Name="MaterialDedupItemsHost" Visibility="Collapsed"/>
           <TextBlock x:Name="MaterialQqEmptyText" Visibility="Collapsed" FontSize="11.5"
                      Foreground="{StaticResource RailMuted}" TextWrapping="Wrap"/>
 

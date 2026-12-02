@@ -498,7 +498,9 @@ public sealed partial class MainWindowViewModel
                     await ReceptionPreferenceTask;
                 }
                 else await ApplyReceptionPreferenceAsync(_receptionVersion);
-                StatusMessage = "全部当前群与好友会话已开始存入本机；学业助手按独立授权处理通知。";
+                StatusMessage = ReceptionHealth.State == ReceptionHealthState.Failed
+                    ? "全部会话收件未能启动，请检查 QQ 连接；已有本地归档保留。"
+                    : "全部当前群与好友会话已开始存入本机；学业助手按独立授权处理通知。";
             }
             catch (OperationCanceledException) { StatusMessage = "全部会话收件已取消；已有归档保留。"; }
             catch (Exception) { StatusMessage = "全部会话收件未能启动，请连接 QQ 后重试；未发送任何 QQ 消息。"; }

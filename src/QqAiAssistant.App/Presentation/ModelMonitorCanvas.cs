@@ -33,7 +33,8 @@ public sealed record MonitorCanvasState(
     bool IsRateLimited,
     string StarHeadline,
     string StarSubtitle,
-    IReadOnlyList<MonitorPlanetVisualState> Planets);
+    IReadOnlyList<MonitorPlanetVisualState> Planets,
+    IReadOnlySet<ModelMaterialKind>? RecentMaterialKinds = null);
 
 /// <summary>
 /// Native WPF 60fps celestial gravity canvas ("版本二 · 双线金刻"):
@@ -74,7 +75,8 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private sealed class MaterialNode(ModelMaterialKind kind, string shortName, double homeX, double homeY, double radius)
     {
         public ModelMaterialKind Kind { get; } = kind;
-        public string ShortName { get; } = shortName;
+        public string DefaultShortName { get; } = shortName;
+        public string ShortName { get; set; } = shortName;
         public double HomeX { get; } = homeX;
         public double HomeY { get; } = homeY;
         public double Radius { get; } = radius;
@@ -85,6 +87,8 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         public double Vx { get; set; }
         public double Vy { get; set; }
         public int SharePercent { get; set; }
+        public bool HasBytes { get; set; }
+        public int ExpandedDedupCount { get; set; }
         public List<PlanetNode> CapturedBy { get; } = [];
     }
 
@@ -167,6 +171,8 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private double _starArcR;
 
     public event Action<MonitorSelection>? SelectionChanged;
+    public event Action? EmptySpaceClicked;
+    public event Action<bool>? PlanetDragStateChanged;
     public event Action<ModelPlanetKind, string?>? PlanetAbortRequested;
     public event Action<ModelPlanetKind>? PlanetTriggerRequested;
     internal event Action? OrbitLayoutChanged;
@@ -190,7 +196,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     {
         ClipToBounds = true;
         _state = new MonitorCanvasState(
-            "gpt-6.1-terra", 0, false, "gpt-6.1-terra", "待机",
+            "", 0, false, "未选择模型", "待机",
             [
                 new("Academic", ModelPlanetKind.Academic, null, "学业整理", false, true, false, 0, "空闲", []),
                 new("Memory", ModelPlanetKind.Memory, null, "群聊记忆", false, true, false, 0, "空闲", []),
@@ -323,11 +329,30 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         foreach (var material in _materials)
         {
             material.SharePercent = 0;
+            var actualNames = new HashSet<string>(StringComparer.Ordinal);
+            material.HasBytes = false;
+            material.ExpandedDedupCount = 0;
+            HashSet<string>? expandedIds = material.Kind == ModelMaterialKind.Dedup ? new(StringComparer.Ordinal) : null;
             foreach (var planet in material.CapturedBy)
             {
                 var match = planet.Materials.FirstOrDefault(item => item.Kind == material.Kind);
-                if (match is not null) material.SharePercent = Math.Max(material.SharePercent, match.SharePercent);
+                if (match is null) continue;
+                actualNames.Add(match.ShortName);
+                material.SharePercent = Math.Max(material.SharePercent, match.SharePercent);
+                if (match.Bytes > 0) material.HasBytes = true;
+                if (expandedIds is not null)
+                {
+                    foreach (var d in match.DedupItems)
+                    {
+                        if (d.IsExpandedDetail)
+                            expandedIds.Add(string.IsNullOrEmpty(d.ItemId) ? d.Title : d.ItemId);
+                    }
+                }
             }
+            if (expandedIds is not null) material.ExpandedDedupCount = expandedIds.Count;
+            material.ShortName = actualNames.Count == 1 ? actualNames.Single() : actualNames.Count > 1
+                ? material.Kind == ModelMaterialKind.Dedup ? "已有安排" : material.Kind == ModelMaterialKind.Rules ? "任务与规则" : material.DefaultShortName
+                : material.DefaultShortName;
         }
     }
 
@@ -765,16 +790,26 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             DrawPinchedGoldBundle(dc, p, w, activePlanets.Length, timeSec);
         }
 
-        // 6. Drag escape ring feedback (only visible while dragging an active planet)
-        if (_dragPlanet is { Dragging: true } dp && dp.IsActive)
+        // 6. Drag feedback (escape ring for active planets, trigger approach hint for idle enabled planets)
+        if (_dragPlanet is { Dragging: true } dp && _dragMoved)
         {
-            var escaping = IsBeyondEscapeRadius(dp);
-            var origin = _dragStart + _dragOffset;
-            dc.DrawEllipse(null, escaping ? EscapeDangerPen : EscapeNormalPen,
-                origin, EscapeDragRadius, EscapeDragRadius);
-            DrawCenteredText(dc, escaping ? "松开以中止调用" : "拖出此圈可中止",
-                SerifRegular, 11.5, escaping ? InkAlertSub : InkGold,
-                origin.X, origin.Y - EscapeDragRadius - 14, dpi);
+            if (dp.IsActive)
+            {
+                var escaping = IsBeyondEscapeRadius(dp);
+                var origin = _dragStart + _dragOffset;
+                dc.DrawEllipse(null, escaping ? EscapeDangerPen : EscapeNormalPen,
+                    origin, EscapeDragRadius, EscapeDragRadius);
+                DrawCenteredText(dc, escaping ? "松手即中止" : "拖出此圈可中止",
+                    escaping ? SerifSemiBold : SerifRegular, 11.5, escaping ? InkAlert : InkGold,
+                    escaping ? dp.X : origin.X, escaping ? dp.Y + dp.Radius + 15 : origin.Y - EscapeDragRadius - 14, dpi);
+            }
+            else if (dp.IsEnabled)
+            {
+                var nearStar = dp.DragY - StarHorizonYAt(dp.DragX) < 125.0;
+                DrawCenteredText(dc, nearStar ? "松手即触发" : "拖向顶部可触发",
+                    nearStar ? SerifSemiBold : SerifRegular, 11.0, nearStar ? InkGold : InkMuted,
+                    dp.X, dp.Y + dp.Radius + 15, dpi);
+            }
         }
 
         // 7. Feature Core Planets (Version 2 flat deep-beige + double fine gold rings)
@@ -1092,6 +1127,10 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         {
             dc.DrawEllipse(null, LagrangeDashedPen, center, m.Radius + 4.5, m.Radius + 4.5);
         }
+        else if (captured && m.Kind == ModelMaterialKind.Dedup && m.ExpandedDedupCount > 0)
+        {
+            dc.DrawEllipse(null, PlanetInnerGoldRing, center, m.Radius + 3.5, m.Radius + 3.5);
+        }
 
         var fill = captured ? MatCapturedFill : MatIdleFill;
         var stroke = isSel
@@ -1105,15 +1144,40 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         {
             DrawCenteredText(dc, m.ShortName, SerifSemiBold, 10.5,
                 isSel ? InkSelected : InkMain, m.X, m.Y - 5.5, dpi);
-            var showShare = !shared && m.SharePercent > 0;
-            var detail = showShare ? $"{m.SharePercent}%" : shared ? "共享" : "准备中";
-            DrawCenteredText(dc, detail, showShare ? MonoRegular : SerifRegular, showShare ? 9.5 : 9.8,
+            string detail;
+            bool isMono = false;
+            if (m.Kind == ModelMaterialKind.Dedup && m.ExpandedDedupCount > 0)
+            {
+                detail = $"展开{m.ExpandedDedupCount}项";
+            }
+            else if (shared)
+            {
+                detail = "共享";
+            }
+            else if (m.SharePercent > 0)
+            {
+                detail = $"{m.SharePercent}%";
+                isMono = true;
+            }
+            else if (m.HasBytes)
+            {
+                detail = "<1%";
+                isMono = true;
+            }
+            else
+            {
+                detail = "准备中";
+            }
+            DrawCenteredText(dc, detail, isMono ? MonoRegular : SerifRegular, isMono ? 9.5 : 9.8,
                 InkGold, m.X, m.Y + 8.5, dpi);
         }
         else
         {
+            var hasRecent = _state.RecentMaterialKinds?.Contains(m.Kind) == true;
             DrawCenteredText(dc, m.ShortName, SerifRegular, 10.5,
-                isSel ? InkSelected : InkMuted, m.X, m.Y + 0.5, dpi);
+                isSel ? InkSelected : hasRecent ? InkMain : InkMuted, m.X, m.Y + (hasRecent ? -1.5 : 0.5), dpi);
+            if (hasRecent)
+                dc.DrawEllipse(InkGold, null, new Point(m.X, m.Y + 12.5), 1.9, 1.9);
         }
     }
 
@@ -1144,7 +1208,11 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         base.OnMouseLeftButtonDown(e);
         var pt = e.GetPosition(this);
         var hit = HitTestTarget(pt, out var planet);
-        if (hit is null) return;
+        if (hit is null)
+        {
+            EmptySpaceClicked?.Invoke();
+            return;
+        }
 
         if (planet is not null)
         {
@@ -1198,11 +1266,13 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
         var planet = _dragPlanet;
         SetDragTarget(planet, e.GetPosition(this));
+        var wasDragged = _dragMoved;
         planet.Dragging = false;
         _dragPlanet = null;
         if (IsMouseCaptured) ReleaseMouseCapture();
+        if (wasDragged) PlanetDragStateChanged?.Invoke(false);
 
-        if (_dragMoved)
+        if (wasDragged)
         {
             var distToStar = planet.DragY - StarHorizonYAt(planet.DragX);
             if (planet.IsActive && IsBeyondEscapeRadius(planet))
@@ -1215,7 +1285,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             }
         }
 
-        if (!_dragMoved)
+        if (!wasDragged)
         {
             _selection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet.Kind, CallId: planet.CallId);
             SelectionChanged?.Invoke(_selection);
@@ -1229,8 +1299,11 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     {
         base.OnLostMouseCapture(e);
         if (_dragPlanet is not { } planet) return;
+        var wasDragged = _dragMoved;
         planet.Dragging = false;
         _dragPlanet = null;
+        _dragMoved = false;
+        if (wasDragged) PlanetDragStateChanged?.Invoke(false);
         UpdateRenderingSubscription();
         InvalidateVisual();
     }
@@ -1238,10 +1311,12 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private void SetDragTarget(PlanetNode planet, Point pointer)
     {
         if ((pointer - _dragStart).Length <= 6.0 && !_dragMoved) return;
+        var started = !_dragMoved;
         _dragMoved = true;
         var desired = pointer + _dragOffset;
         planet.DragX = Math.Clamp(desired.X, 54.0, Math.Max(54.0, ActualWidth - 54.0));
         planet.DragY = Math.Clamp(desired.Y, _starDepth + 44.0, Math.Max(_starDepth + 44.0, ActualHeight - 54.0));
+        if (started) PlanetDragStateChanged?.Invoke(true);
     }
 
     private bool IsBeyondEscapeRadius(PlanetNode planet) =>

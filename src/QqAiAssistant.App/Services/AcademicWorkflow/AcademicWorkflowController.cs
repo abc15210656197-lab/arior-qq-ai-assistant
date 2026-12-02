@@ -220,9 +220,16 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             }
             if (workflow is { Enabled: true, ServiceRetryAtUtc: { } serviceRetry })
             {
-                status = $"供应商额度暂不可用，预计 {serviceRetry.ToLocalTime():MM-dd HH:mm} 恢复。新消息继续收取。";
+                var beijing = serviceRetry.ToOffset(TimeSpan.FromHours(8));
+                var nowBeijing = DateTimeOffset.UtcNow.ToOffset(TimeSpan.FromHours(8));
+                var stamp = beijing.Year != nowBeijing.Year
+                    ? beijing.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+                    : beijing.ToString("MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture);
+                status = $"供应商回报额度或频次受限，后台整理暂停至 {stamp} 后再试（以上游提示为准）。新消息继续收取。";
                 ModelActivityHub.Current?.ObserveProviderCooldown(serviceRetry, status);
             }
+            var canScheduleQuietWindow = workflow is { Enabled: true } &&
+                !(workflow.ServiceRetryAtUtc is { } holdUntil && holdUntil > DateTimeOffset.UtcNow);
             var snapshot = new AcademicDrawerSnapshot(workflow, _groups, status, _store is not null && availableGroups.Count > 0,
                 workflow is { Enabled: false, EnabledAtUtc: not null } &&
                     workflow.GroupIds.Count + workflow.CommunityGroupIds.Count > 0, workflow?.PreviewFailures ?? 0, scopeChanged,
@@ -257,7 +264,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         : _itemRecheckRun is not null ? (_recheckActiveStage ?? "正在回查同群原文…") : null,
                     ActiveStartedAtUtc: _busy ? _activeRunStartedUtc : _communityRun is not null ? _communityActiveStartedUtc : _itemRecheckRun is not null ? _recheckActiveStartedUtc : null,
                     PendingCount: workflow?.Pending ?? 0,
-                    QuietWaitingGroups: _quietWaitingGroups)
+                    QuietWaitingGroups: canScheduleQuietWindow ? _quietWaitingGroups : [])
                 {
                     ArchiveStatus = archiveStatus,
                     ActiveMessages = _busy ? _activeRunMessages
@@ -268,7 +275,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         : _communityRun is not null ? _communityActiveMessageTotalCount
                         : _itemRecheckRun is not null ? _recheckActiveMessages.Count
                         : 0,
-                    QuietWaitingMessages = _quietWaitingMessages,
+                    QuietWaitingMessages = canScheduleQuietWindow ? _quietWaitingMessages : [],
                     QueuedMessageIds = _store?.ReadQueuedMessageIds(availableGroups) ?? []
                 },
                 IsRefreshing = _busy || _communityRun is not null || _itemRecheckRun is not null || _refreshRequested || _communityRefreshRequested
@@ -298,7 +305,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     public Task SetPausedAsync(bool paused) => ChangeAsync(store =>
     {
-        if (paused) store.Disable();
+        if (paused)
+        {
+            store.Disable();
+            _quietWaitingGroups = [];
+            _quietWaitingMessages = [];
+            _quietWindowWaitingCount = 0;
+            _quietWindowWakeUtc = default;
+        }
         else
         {
             var snapshot = store.Snapshot(includeTimetableItems: false);

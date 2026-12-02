@@ -72,6 +72,7 @@ public partial class MainWindow
         _academicDrawer = new AcademicDrawer(source, preferences, chatWindowOnly, readInitialSnapshotInBackground: true);
         _academicDrawer.TimetableVisibilityChanged += QueueAcademicSchedulePeekRefresh;
         _academicDrawer.CloseRequested += () => CloseAcademicDrawer();
+        _academicDrawer.ReturnToModelMonitorRequested += () => ReturnToModelMonitor();
         _academicDrawer.AcademicSettingsRequested += () =>
         {
             if (DataContext is not MainWindowViewModel viewModel) return;
@@ -474,6 +475,7 @@ public partial class MainWindow
     {
         if (!_academicDrawerOpen && (animate || AcademicDrawerHost.Visibility != Visibility.Visible)) return;
         _academicDrawerOpen = false;
+        ClearMonitorReturnRouteIfAcademicDrawer();
         restoreFocus = restoreFocus && InputManager.Current.MostRecentInputDevice is KeyboardDevice;
         SetAcademicSidebarOpen(false, animate && AcademicDrawerLayer.IsVisible);
         AcademicSchedulePeek.Visibility = Visibility.Visible;

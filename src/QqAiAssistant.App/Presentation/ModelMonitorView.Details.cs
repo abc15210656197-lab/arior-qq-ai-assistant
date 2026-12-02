@@ -25,7 +25,34 @@ internal partial class ModelMonitorView
     internal bool HasAcademicSource => _academicSource is not null;
     internal bool InspectorBusy => _busy;
     internal MainWindowViewModel? InspectorWorkspace => _workspaceViewModel;
+    internal bool HasOpenDetailPanes => _detailPanes.Count > 0;
     internal void RefreshInspectors() => RefreshView();
+
+    internal void ToggleDetail(MonitorSelection selection)
+    {
+        var alreadyOpen = _detailPanes.FirstOrDefault(pane => IsSameDetail(pane.View.Selection, selection));
+        if (alreadyOpen is not null)
+        {
+            CloseDetail(alreadyOpen);
+            return;
+        }
+        _ = OpenDetail(selection);
+    }
+
+    internal bool TryCloseTopDetailPane()
+    {
+        if (_detailPanes.Count == 0) return false;
+        CloseDetail(_detailPanes[^1]);
+        return true;
+    }
+
+    internal void CloseAllDetailPanes()
+    {
+        if (_detailPanes.Count == 0) return;
+        foreach (var pane in _detailPanes.ToArray())
+            RetireDetailPane(pane);
+        RefreshView();
+    }
 
     internal ModelMonitorDetails OpenDetail(MonitorSelection selection)
     {
