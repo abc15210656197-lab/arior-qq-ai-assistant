@@ -257,7 +257,9 @@ public sealed class TokenAuditAndWireCacheTests
     [Fact]
     public void SplitDynamicMemoryBytesPartitionsAllSectionsLosslessly()
     {
-        var combined = string.Join("\n", [
+        const string unclassified = "尚未归类的说明\n";
+        const string mentionedItems = "用户本轮用 @ 明确提及的已有学业事项如下：\n- [id=i1] [待办] 测试";
+        var combined = unclassified + string.Join("\n", [
             "【用户手动拒收规则——最高优先，来自用户本人设置】",
             "- 明确命中以下任一规则描述的消息：一律判为 background",
             "{\"kind\":\"manual_reject_rule\",\"id\":\"r1\",\"text\":\"别记拼多多\"}",
@@ -272,8 +274,7 @@ public sealed class TokenAuditAndWireCacheTests
             "{\"kind\":\"待办\",\"title\":\"实验报告\"}",
             "relevance_rule 是根据用户明确处理过的反馈形成的已启用规则。",
             "{\"kind\":\"relevance_rule\",\"id\":\"m1\",\"summary\":\"社团宣传归无关\"}",
-            "用户本轮用 @ 明确提及的已有学业事项如下：",
-            "- [id=i1] [待办] 测试"
+            mentionedItems
         ]);
 
         var breakdown = TokenAuditEvents.SplitDynamicMemoryBytes(combined);
@@ -287,7 +288,9 @@ public sealed class TokenAuditAndWireCacheTests
         Assert.True(breakdown.GroupBackgroundBytes > 0);
         Assert.True(breakdown.ScheduleBytes > 0);
         Assert.True(breakdown.RelevanceRulesBytes > 0);
-        Assert.True(breakdown.OtherBytes > 0);
+        Assert.Equal(Encoding.UTF8.GetByteCount(unclassified), breakdown.OtherBytes);
+        Assert.Equal(Encoding.UTF8.GetByteCount(mentionedItems),
+            TokenAuditEvents.SplitDynamicMemoryBytes(mentionedItems).ScheduleBytes);
     }
 
     [Fact]
