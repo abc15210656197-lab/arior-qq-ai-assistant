@@ -364,27 +364,37 @@ public sealed class ModelActivityHub
     internal void SwitchToContinuation(CallEntry entry, long actualPromptBytes)
     {
         var bytes = Math.Max(0L, actualPromptBytes);
-        var changed = false;
+        var images = entry.FullInputMaterials.FirstOrDefault(material => material.Kind == ModelMaterialKind.Images);
+        var share = images is { Bytes: > 0 } ? (int)Math.Round(bytes * 100.0 / (bytes + images.Bytes)) : 100;
+        var prompt = new ModelActivityMaterial(
+            ModelMaterialKind.ChatHistory,
+            "续接增量",
+            "复用会话上下文时提交的增量提示",
+            bytes,
+            1,
+            share,
+            $"复用同一 Codex 线程，本轮发送的增量提示为 {FormatBytes(bytes)}。",
+            $"本轮复用了同一会话线程，发送了 {FormatBytes(bytes)} 的增量提示。");
         lock (_gate)
         {
             if (!_active.Contains(entry)) return;
             entry.TotalInputBytes = bytes;
-            entry.Materials =
-            [
-                new ModelActivityMaterial(
-                    ModelMaterialKind.ChatHistory,
-                    "续接增量",
-                    "复用会话上下文（本轮仅发送增量）",
-                    bytes,
-                    1,
-                    100,
-                    $"复用同一 Codex 线程，本轮实际发送增量提示 {FormatBytes(bytes)}，未重发历史消息与背景。",
-                    $"本轮复用了同一会话线程，实际只向模型发送了 {FormatBytes(bytes)} 的增量内容（未重复发送之前的群消息、群背景和历史对话）。")
-            ];
+            entry.Materials = images is null ? [prompt] : [prompt, images with { SharePercent = 100 - share }];
             _version++;
-            changed = true;
         }
-        if (changed) RaiseChanged();
+        RaiseChanged();
+    }
+
+    internal void RestoreFullInput(CallEntry entry)
+    {
+        lock (_gate)
+        {
+            if (!_active.Contains(entry) || ReferenceEquals(entry.Materials, entry.FullInputMaterials)) return;
+            entry.TotalInputBytes = entry.FullInputBytes;
+            entry.Materials = entry.FullInputMaterials;
+            _version++;
+        }
+        RaiseChanged();
     }
 
     internal void UpdateProgress(CallEntry entry, AiStreamingProgress progress)
@@ -1626,6 +1636,8 @@ public sealed class ModelActivityHub
         public string? ReasoningEffort { get; } = reasoningEffort;
         public DateTimeOffset StartedAtUtc { get; } = startedAtUtc;
         public DateTimeOffset? FinishedAtUtc { get; set; }
+        public long FullInputBytes { get; } = totalInputBytes;
+        public IReadOnlyList<ModelActivityMaterial> FullInputMaterials { get; } = materials;
         public long TotalInputBytes { get; set; } = totalInputBytes;
         public IReadOnlyList<ModelActivityMaterial> Materials { get; set; } = materials;
         public IReadOnlyList<string> MessagePreviews { get; } = messagePreviews;
@@ -1720,6 +1732,7 @@ internal sealed class ModelActivityLease : IDisposable
     internal void ReportProgress(AiStreamingProgress progress) => _hub.UpdateProgress(_entry, progress);
 
     internal void SwitchToContinuation(long actualPromptBytes) => _hub.SwitchToContinuation(_entry, actualPromptBytes);
+    internal void RestoreFullInput() => _hub.RestoreFullInput(_entry);
 
     internal void CompleteSucceeded(AiCompletion completion)
     {

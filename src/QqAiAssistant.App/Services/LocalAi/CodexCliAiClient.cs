@@ -215,11 +215,12 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var work = EnsureEmptyWorkDirectory();
         var stopwatch = Stopwatch.StartNew();
         var wireBytes = Math.Max(0L, turn.InputBytes - 1024L);
-        var audit = TokenAuditEvents.ShouldMeasure(request)
+        var fullAudit = TokenAuditEvents.ShouldMeasure(request)
             ? TokenAuditEvents.Measure(request, wireBytes,
                 turn.SystemInstructionBytes, turn.SystemInstructionChars, images,
                 hasMaterialTools: materials is not null, streaming: progress is not null)
             : null;
+        var audit = fullAudit;
         using var activity = ModelActivityHub.TryBeginCall(TokenAuditProvider.CodexCli, request, turn.ModelId, turn.Effort,
             wireBytes, turn.SystemInstructionBytes, turn.SystemInstructionChars, images,
             hasMaterialTools: materials is not null, streaming: progress is not null, cancellationToken, out var effectiveToken);
@@ -232,23 +233,24 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             using var visualInputs = await StageImagesAsync(images, effectiveToken).ConfigureAwait(false);
             if (!turn.EnablePublicWeb && materials is null)
             {
-                try
-                {
-                    rawOutput = await CodexCliAppServerPool.Shared.CompleteTurnAsync(
+                rawOutput = await CompleteWithFullInputFallbackAsync(
+                    () => CodexCliAppServerPool.Shared.CompleteTurnAsync(
                         executable.Path, work, turn, visualInputs?.Paths, effectiveProgress, effectiveToken,
-                        onDispatchMode: (usedContinuation, actualPromptBytes, actualPromptChars) =>
+                        onContinuationDispatch: prompt =>
                         {
-                            if (!usedContinuation) return;
-                            if (audit is not null)
-                                audit = TokenAuditEvents.ForContinuation(audit, actualPromptBytes, actualPromptChars);
-                            activity?.SwitchToContinuation(actualPromptBytes);
-                        }).ConfigureAwait(false);
-                }
-                catch (CodexCliAppServerPool.AppServerTransportException) when (!effectiveToken.IsCancellationRequested)
-                {
-                    rawOutput = await CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
-                        effectiveProgress, effectiveToken).ConfigureAwait(false);
-                }
+                            var bytes = Utf8.GetByteCount(prompt);
+                            if (fullAudit is not null)
+                                audit = TokenAuditEvents.ForContinuation(fullAudit, bytes, prompt.Length);
+                            activity?.SwitchToContinuation(bytes);
+                        }),
+                    () => CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
+                        effectiveProgress, effectiveToken),
+                    () =>
+                    {
+                        audit = fullAudit;
+                        activity?.RestoreFullInput();
+                    },
+                    effectiveToken).ConfigureAwait(false);
             }
             else
             {
@@ -313,6 +315,23 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         if (completion is { Status: AiCompletionStatus.Completed, FinishReason: "stop" } && images.Length != 0)
             lock (_deliveredVisualIds) _deliveredVisualIds.UnionWith(images.Select(image => image.SourceEvidenceId));
         return completion;
+    }
+
+    internal static async Task<AiCompletion> CompleteWithFullInputFallbackAsync(
+        Func<Task<AiCompletion>> completePooledTurn,
+        Func<Task<AiCompletion>> completeFullTurn,
+        Action restoreFullInput,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await completePooledTurn().ConfigureAwait(false);
+        }
+        catch (CodexCliAppServerPool.AppServerTransportException) when (!cancellationToken.IsCancellationRequested)
+        {
+            restoreFullInput();
+            return await completeFullTurn().ConfigureAwait(false);
+        }
     }
 
     private static async Task<AiCompletion> CompleteViaExecAsync(string executablePath, string work, PreparedTurn turn,

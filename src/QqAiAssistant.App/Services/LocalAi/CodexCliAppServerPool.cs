@@ -103,7 +103,7 @@ internal sealed class CodexCliAppServerPool
     internal async Task<AiCompletion> CompleteTurnAsync(string executablePath, string workDirectory,
         CodexCliAiClient.PreparedTurn turn, IReadOnlyList<string>? imagePaths,
         IProgress<AiStreamingProgress>? progress, CancellationToken cancellationToken,
-        Action<bool, long, int>? onDispatchMode = null)
+        Action<string>? onContinuationDispatch = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsTemporarilyDisabled)
@@ -141,7 +141,6 @@ internal sealed class CodexCliAppServerPool
         string? turnId = null;
         var keepThread = false;
         var promptToSend = useContinuation ? turn.ContinuationPrompt! : turn.Prompt;
-        onDispatchMode?.Invoke(useContinuation, Encoding.UTF8.GetByteCount(promptToSend), promptToSend.Length);
         var outputSchema = turn.OutputSchema is { JsonObjectOnly: false } spec ? spec.ParseSchemaElement() : (JsonElement?)null;
         lock (_stateGate)
         {
@@ -153,6 +152,7 @@ internal sealed class CodexCliAppServerPool
         {
             try
             {
+                if (useContinuation) onContinuationDispatch?.Invoke(promptToSend);
                 turnId = await StartTurnAsync(threadId, promptToSend, turn.Effort, imagePaths, outputSchema, cancellationToken)
                     .ConfigureAwait(false);
             }

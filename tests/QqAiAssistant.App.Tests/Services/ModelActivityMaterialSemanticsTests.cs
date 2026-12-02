@@ -1,5 +1,6 @@
 using System.Text;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Platform.Windows.Storage;
 
@@ -116,6 +117,101 @@ public sealed class ModelActivityMaterialSemanticsTests
         Assert.Equal(Encoding.UTF8.GetByteCount(material), qq.Bytes);
         Assert.Same(original, request.Evidence[0]);
         Assert.Equal("m1", request.Evidence[0].MessageId);
+    }
+
+    [Fact]
+    public void ContinuationAccountsForSubmittedImagesWithoutCountingReusedEvidence()
+    {
+        var imageId = new string('a', 64);
+        using var image = new HarnessImageAsset(imageId, $"attachment_{imageId}_1", "image/png", new byte[64], 100);
+        var session = new AiAppendSession("synthetic", keepAliveForFollowUps: true);
+        var request = Request() with
+        {
+            AppendSession = session,
+            Evidence = [new(image.SourceEvidenceId, "这条原消息包含图片与需要复用的文本。", "合成群")]
+        };
+        var firstTurn = CodexCliAiClient.Prepare(request, [image]);
+        session.RecordCompletedTurn(firstTurn.SystemPrompt, firstTurn.Prompt, "{\"findings\":[]}", firstTurn.Citations);
+        var followUp = request with { Question = "图片上写了什么？" };
+        var prepared = CodexCliAiClient.Prepare(followUp, [image]);
+        var prompt = Assert.IsType<string>(prepared.ContinuationPrompt);
+        Assert.Contains("第 1 张图像", prompt);
+        Assert.DoesNotContain(request.Evidence[0].Text, prompt);
+        var bytes = Encoding.UTF8.GetByteCount(prompt);
+        var full = TokenAuditEvents.Measure(followUp, prepared.InputBytes - 1024,
+            prepared.SystemInstructionBytes, prepared.SystemInstructionChars, [image]);
+        var delta = TokenAuditEvents.ForContinuation(full, bytes, prompt.Length);
+        Assert.Equal(bytes, delta.WireInputBytes);
+        Assert.Equal(prompt.Length, delta.QuestionChars);
+        Assert.Equal(0, delta.SystemInstructionBytes);
+        Assert.Equal(0, delta.EvidenceBytes);
+        Assert.Equal(1, delta.ImagesCount);
+        Assert.Equal(64, delta.ImagesEncodedBytes);
+        Assert.Equal(100, delta.ImagesTokenUpperBound);
+
+        var hub = new ModelActivityHub();
+        using var call = hub.BeginCall(TokenAuditProvider.CodexCli, followUp, followUp.ModelId, prepared.Effort,
+            full.WireInputBytes, full.SystemInstructionBytes, full.SystemInstructionChars, [image], false, true, default, out _);
+        call.SwitchToContinuation(bytes);
+        var active = Assert.Single(hub.GetSnapshot().ActiveCalls);
+        Assert.Equal(bytes, active.TotalInputBytes);
+        Assert.Collection(active.Materials, text =>
+        {
+            Assert.Equal(ModelMaterialKind.ChatHistory, text.Kind);
+            Assert.Equal(bytes, text.Bytes);
+            Assert.InRange(text.SharePercent, 1, 99);
+        }, attachment =>
+        {
+            Assert.Equal(ModelMaterialKind.Images, attachment.Kind);
+            Assert.Equal(1, attachment.Count);
+            Assert.Equal(64, attachment.Bytes);
+            Assert.Equal(100, attachment.SharePercent + active.Materials[0].SharePercent);
+        });
+    }
+
+    [Fact]
+    public async Task PooledTransportFailureRestoresFullInputBeforeFallbackDispatch()
+    {
+        var request = Request();
+        var hub = new ModelActivityHub();
+        using var call = hub.BeginCall(TokenAuditProvider.CodexCli, request, request.ModelId, "medium",
+            12000, 4000, 2000, null, false, true, default, out _);
+        var before = Assert.Single(hub.GetSnapshot().ActiveCalls);
+        Assert.Contains(before.Materials, material => material.Kind == ModelMaterialKind.QqMessages);
+
+        var fullAudit = TokenAuditEvents.Measure(request, 12000, 4000, 2000);
+        var audit = fullAudit;
+        var completion = await CodexCliAiClient.CompleteWithFullInputFallbackAsync(
+            () =>
+            {
+                call.SwitchToContinuation(192);
+                audit = TokenAuditEvents.ForContinuation(fullAudit, 192, 128);
+                Assert.Equal(192, Assert.Single(hub.GetSnapshot().ActiveCalls).TotalInputBytes);
+                Assert.Equal(192, audit.WireInputBytes);
+                return Task.FromException<AiCompletion>(
+                    new CodexCliAppServerPool.AppServerTransportException("本地测试的传输异常"));
+            },
+            () =>
+            {
+                var restored = Assert.Single(hub.GetSnapshot().ActiveCalls);
+                Assert.Equal(before.TotalInputBytes, restored.TotalInputBytes);
+                Assert.Equal(before.Materials, restored.Materials);
+                Assert.Equal(fullAudit, audit);
+                return Task.FromResult(new AiCompletion("完成", AiCompletionStatus.Completed, "stop"));
+            },
+            () =>
+            {
+                audit = fullAudit;
+                call.RestoreFullInput();
+            },
+            CancellationToken.None);
+        call.CompleteSucceeded(completion);
+
+        var completed = Assert.Single(hub.GetSnapshot().RecentCalls);
+        Assert.Equal(before.CallId, completed.CallId);
+        Assert.Equal(before.TotalInputBytes, completed.TotalInputBytes);
+        Assert.Equal(before.Materials, completed.Materials);
+        Assert.Equal(ModelCallOutcome.Succeeded, completed.Outcome);
     }
 
     private static AiRequest Request() => new("gpt-6.1-terra", "完整总结所选消息", [new("m1", "合成通知正文", "合成群")

@@ -429,10 +429,7 @@ public static class TokenAuditEvents
             EvidenceTranscriptCount = 0,
             EvidenceLinkedMaterialCount = 0,
             ConversationTurnsCount = 0,
-            ConversationTurnsBytes = 0,
-            ImagesCount = 0,
-            ImagesEncodedBytes = 0,
-            ImagesTokenUpperBound = 0
+            ConversationTurnsBytes = 0
         };
 
     private static long MeasureJsonBytes<T>(IReadOnlyList<T> items)
