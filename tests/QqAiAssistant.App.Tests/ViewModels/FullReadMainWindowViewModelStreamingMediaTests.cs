@@ -34,8 +34,15 @@ public sealed partial class FullReadMainWindowViewModelTests
             var candidateCount = 1 + readyCount;
             var catalogStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var allowCatalog = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var archiveReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowArchiveRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var blockedReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var finishRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            test.Store.BeforeFullRead = token =>
+            {
+                archiveReadStarted.TrySetResult();
+                allowArchiveRead.Task.WaitAsync(token).GetAwaiter().GetResult();
+            };
             var images = Enumerable.Range(0, candidateCount).Select(index =>
                 new HarnessImageMaterialDescriptor(new string((char)('A' + index), 64), original.MessageId,
                     "合成群", original.ServerTimestampUtc, index) { GroupId = original.GroupId }).ToArray();
@@ -60,14 +67,21 @@ public sealed partial class FullReadMainWindowViewModelTests
             {
                 await catalogStarted.Task.WaitAsync(timeout);
                 Assert.True(vm.ShowFullReadProgress);
+                Assert.Equal("检查图片和文件目录", vm.AiStageLabel);
                 Assert.Equal("已发送 0 批", vm.FullReadDispatchedBatchText);
                 Assert.Equal("已解析附件 0 个", vm.FullReadParsedAttachmentText);
                 allowCatalog.TrySetResult();
+                await archiveReadStarted.Task.WaitAsync(timeout);
+                Assert.Equal("读取所选归档", vm.AiStageLabel);
+                Assert.Equal("已发送 0 批", vm.FullReadDispatchedBatchText);
+                Assert.Equal("已解析附件 0 个", vm.FullReadParsedAttachmentText);
+                allowArchiveRead.TrySetResult();
                 await blockedReadStarted.Task.WaitAsync(timeout);
                 using var phaseTimeout = new CancellationTokenSource(timeout);
                 while (vm.FullReadParsedAttachmentText != $"已解析附件 {readyCount} 个")
                     await Task.Delay(20, phaseTimeout.Token);
                 Assert.True(vm.ShowFullReadProgress);
+                Assert.Equal("整理阅读材料", vm.AiStageLabel);
                 Assert.Equal("已发送 0 批", vm.FullReadDispatchedBatchText);
                 Assert.DoesNotContain(vm.AiLoadingSteps, row => row.Key is "media" or "plan");
             }

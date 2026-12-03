@@ -174,13 +174,13 @@ public sealed class FullReadPlanner
         IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
         bool questionAfterMaterial = false, Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null,
         Func<IReadOnlyList<AiEvidence>, CancellationToken, IAsyncDisposable>? beginMediaPrefetch = null,
-        DateTimeOffset? questionTime = null)
+        DateTimeOffset? questionTime = null, Action? onPreparingBatches = null)
     {
         ArgumentNullException.ThrowIfNull(prepareForMessage);
         ArgumentNullException.ThrowIfNull(emitBatch);
         return BuildCoreAsync(generation, question, token, conversationTurns,
             attachmentEvidence, workspaceMemory, dynamicContextMemory, questionAfterMaterial,
-            prepareForMessage, emitBatch, prepareIndependentAttachments, beginMediaPrefetch, questionTime);
+            prepareForMessage, emitBatch, prepareIndependentAttachments, beginMediaPrefetch, questionTime, onPreparingBatches);
     }
 
     private async Task<FullReadPlan> BuildCoreAsync(Guid generation, string question, CancellationToken token,
@@ -190,7 +190,7 @@ public sealed class FullReadPlanner
         Func<FullReadPlan, FullReadBatch, CancellationToken, ValueTask>? emitBatch = null,
         Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null,
         Func<IReadOnlyList<AiEvidence>, CancellationToken, IAsyncDisposable>? beginMediaPrefetch = null,
-        DateTimeOffset? questionTime = null)
+        DateTimeOffset? questionTime = null, Action? onPreparingBatches = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
@@ -360,6 +360,7 @@ public sealed class FullReadPlanner
                 .ThenBy(item => ElementPosition(item.Evidence));
         }
         Check(generation, token);
+        onPreparingBatches?.Invoke();
         await using var mediaPrefetch = beginMediaPrefetch?.Invoke(messageEntries, token);
         string? currentConversation = null;
         foreach (var entry in orderedEntries)

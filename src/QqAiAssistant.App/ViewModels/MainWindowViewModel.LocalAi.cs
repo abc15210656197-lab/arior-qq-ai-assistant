@@ -897,7 +897,7 @@ public sealed partial class MainWindowViewModel
                 var acceptingProgress = true;
                 AiLoadingDetail = string.Empty;
                 AiRuntimeStatus = "正在全量阅读所选范围。";
-                SetAiStage("正在全量阅读");
+                SetAiStage("准备阅读材料");
                 var progress = new Progress<FullReadProgress>(update =>
                 {
                     lock (progressGate)
@@ -909,15 +909,19 @@ public sealed partial class MainWindowViewModel
                         CaptureHarnessContextUsage(harnessQuestion);
                         fullReadBatchCount = Math.Max(fullReadBatchCount, update.SealedBatchCount);
                         fullReadMessageCount = Math.Max(fullReadMessageCount, update.TotalMessages);
+                        var firstDispatch = _fullReadDispatchedBatch == 0 && update.DispatchedBatchIndex > 0;
                         ReportFullReadBatchDispatch(update.DispatchedBatchIndex);
                         if (update.Preparation is { } preview && IsAiBudgetConfigured)
                             ReportAiBudgetPreview(preview);
                         // The model monitor also observes this phase when no provider call is active.
                         var stage = update.Stage switch
                         {
-                            "loading" => "准备材料",
+                            "loading" => "读取所选归档",
+                            "preparing_batches" => "整理阅读材料",
                             "connecting" => "连接模型",
+                            "waiting_model" when _fullReadDispatchedBatch == 0 => "准备发送首批",
                             "waiting_model" => "等待模型响应",
+                            "dispatched" when firstDispatch => "等待模型响应",
                             "streaming" => "正在生成",
                             "repairing_quote" => "核对逐字引文",
                             "retrying_citation" => "重试引用校验",

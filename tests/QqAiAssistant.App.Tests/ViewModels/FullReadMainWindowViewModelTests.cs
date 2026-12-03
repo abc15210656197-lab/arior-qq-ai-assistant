@@ -422,6 +422,14 @@ public sealed partial class FullReadMainWindowViewModelTests
         test.ViewModel.AiQuestion = "线性代数考试什么时候";
         test.Session.Readiness = new(false, [new("10001", HistoryFailureCode.SourceUnavailable)]);
         var generation = test.Session.ScopeManager.GetCurrent()!.Generation;
+        var checkStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishCheck = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        test.Session.ReadinessHandler = async token =>
+        {
+            checkStarted.TrySetResult();
+            await finishCheck.Task.WaitAsync(token);
+            return test.Session.Readiness;
+        };
         var decisionShown = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var stages = new List<string>();
         test.ViewModel.PropertyChanged += (_, args) =>
@@ -431,14 +439,31 @@ public sealed partial class FullReadMainWindowViewModelTests
             if (args.PropertyName == nameof(test.ViewModel.AiStageLabel)) stages.Add(test.ViewModel.AiStageLabel);
         };
         var pending = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
-        await decisionShown.Task.WaitAsync(TimeSpan.FromSeconds(3));
-        Assert.False(pending.IsCompleted);
-        Assert.Empty(test.Client.Requests);
-        Assert.Equal(0, test.Client.CompletionCalls);
-        Assert.True(test.ViewModel.ShowFullReadProgress);
-        Assert.Equal("已发送 0 批", test.ViewModel.FullReadDispatchedBatchText);
-        test.ViewModel.ContinueWithArchivedCommand.Execute(null);
-        await pending.WaitAsync(TimeSpan.FromSeconds(3));
+        var timeout = TimeSpan.FromSeconds(5);
+        try
+        {
+            await checkStarted.Task.WaitAsync(timeout);
+            Assert.True(test.ViewModel.ShowFullReadProgress);
+            Assert.Equal("发送前补查", test.ViewModel.AiStageLabel);
+            Assert.Equal("已发送 0 批", test.ViewModel.FullReadDispatchedBatchText);
+            Assert.Equal("已解析附件 0 个", test.ViewModel.FullReadParsedAttachmentText);
+            finishCheck.SetResult();
+
+            await decisionShown.Task.WaitAsync(timeout);
+            Assert.False(pending.IsCompleted);
+            Assert.Empty(test.Client.Requests);
+            Assert.Equal(0, test.Client.CompletionCalls);
+            Assert.True(test.ViewModel.ShowFullReadProgress);
+            Assert.Equal("等待补查选择", test.ViewModel.AiStageLabel);
+            Assert.Equal("已发送 0 批", test.ViewModel.FullReadDispatchedBatchText);
+            test.ViewModel.ContinueWithArchivedCommand.Execute(null);
+            await pending.WaitAsync(timeout);
+        }
+        finally
+        {
+            if (test.ViewModel.IsAiBusy) test.ViewModel.CancelAiCommand.Execute(null);
+            await pending.WaitAsync(timeout);
+        }
         var turn = Assert.Single(test.ViewModel.ChatTurns);
         Assert.Contains("使用已有归档 · 准备回答", stages);
         Assert.Equal("已发送至第 1 批", test.ViewModel.FullReadDispatchedBatchText);
@@ -1062,11 +1087,13 @@ public sealed partial class FullReadMainWindowViewModelTests
         public int ScopedReads { get; private set; }
         public int UnscopedReads { get; private set; }
         public QueryScope? LastFullScope { get; private set; }
+        public Action<CancellationToken>? BeforeFullRead { get; set; }
         public IReadOnlyList<CanonicalMessage> ReadFullScope(QueryScope scope, CancellationToken cancellationToken = default)
         {
             cancellationToken.ThrowIfCancellationRequested();
             FullReads++;
             LastFullScope = scope;
+            BeforeFullRead?.Invoke(cancellationToken);
             return messages; // The planner must independently enforce group and time boundaries.
         }
         public IReadOnlyList<CanonicalMessage> ReadMessages(QueryScope scope, int maximumResults)

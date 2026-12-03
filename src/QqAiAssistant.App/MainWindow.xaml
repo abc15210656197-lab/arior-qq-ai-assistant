@@ -1241,7 +1241,7 @@
                           AutomationProperties.Name="全量总结进度">
                 <StackPanel Orientation="Horizontal" Margin="2,3,0,3">
                   <p:BrandLoadingView Width="22" Height="22" VerticalAlignment="Center" Margin="0,0,9,0"/>
-                  <TextBlock Text="{Binding AiLoadingHeadline}" FontSize="13.5" FontWeight="SemiBold"
+                  <TextBlock Text="{Binding AiStageLabel}" FontSize="13.5" FontWeight="SemiBold"
                              Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
                 </StackPanel>
                 <TextBlock Text="{Binding FullReadDispatchedBatchText}" FontSize="12"

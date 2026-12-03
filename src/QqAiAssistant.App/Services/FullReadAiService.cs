@@ -203,7 +203,8 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             Produce: (emit, token) => activePlanner.BuildStreamingAsync(generation, question,
                 prepareForMessage ?? ((_, _) => AsyncEnumerable.Empty<AiEvidence>()), emit, token, capturedConversation,
                 capturedAttachments, workspaceMemory, dynamicContextMemory, questionAfterMaterial, prepareIndependentAttachments,
-                beginMediaPrefetch, retry?.QuestionTime),
+                beginMediaPrefetch, retry?.QuestionTime,
+                onPreparingBatches: () => progress?.Report(new(0, 0, 0, 0, "preparing_batches"))),
             PrepareScopeAppendSession: prepareScopeAppendSession, Retry: retry), progress, cancellationToken);
     }
 
