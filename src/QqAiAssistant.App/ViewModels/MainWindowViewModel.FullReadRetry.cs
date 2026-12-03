@@ -58,7 +58,7 @@ public sealed partial class MainWindowViewModel
         };
         if (code is not ("full_read_timeout" or "full_read_cli_signature_probe_timeout" or "full_read_cli_login_probe_timeout"
             or "full_read_provider_transport_failed" or "full_read_provider_unavailable" or "full_read_connection_failed"
-            or "full_read_rate_limited" or "full_read_incomplete_stream"))
+            or "full_read_rate_limited" or "full_read_incomplete_stream" or "full_read_invalid_findings"))
             return false;
 
         if (!attempt.Checkpoint.RetainForRetry()) return false;

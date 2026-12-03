@@ -52,13 +52,16 @@ public sealed class FullReadRetryTests
         Assert.Contains("周三开会", result.Completion.Answer);
     }
 
-    [Fact]
-    public async Task StreamingRetryAttemptsAnUnconfirmedSiblingAndRejectsAChangedEarlierBatch()
+    [Theory]
+    [InlineData("full_read_timeout", false)]
+    [InlineData("full_read_invalid_findings", true)]
+    public async Task StreamingRetryAttemptsAnUnconfirmedSiblingAndRejectsAChangedEarlierBatch(
+        string failureCode, bool rejectDuplicateCitations)
     {
         var (generation, planner, store) = TestArchive();
         using var retry = new FullReadAiService.RetryCheckpoint(generation, AskedAt);
         var client = new CodexCliAiClient();
-        await AddConfirmedBatchesAsync(planner, client, retry, includeSecond: false);
+        await AddConfirmedBatchesAsync(planner, client, retry, includeSecond: false, rejectDuplicateCitations);
         Assert.True(retry.RetainForRetry());
         Assert.True(retry.TryBeginRetry(generation));
         var connecting = new List<int>();
@@ -67,11 +70,12 @@ public sealed class FullReadRetryTests
             if (update.Stage == "connecting") connecting.Add(update.BatchIndex);
         });
         var service = new FullReadAiService(client, planner, _ =>
-            throw new LocalAiException("full_read_timeout", "Synthetic transport failure before dispatch."));
+            throw new LocalAiException(failureCode, "Synthetic failure before external model access."));
 
-        await Assert.ThrowsAsync<AiQuestionBudgetException>(() =>
+        var failure = await Assert.ThrowsAsync<AiQuestionBudgetException>(() =>
             service.AnswerStreamingAsync(generation, TestModel, TestQuestion, progress, CancellationToken.None,
-                budgetSettings: TestBudget, reasoningEffort: "medium", retry: retry));
+                budgetSettings: TestBudget, reasoningEffort: "medium", retry: retry, rejectDuplicateCitations: rejectDuplicateCitations));
+        Assert.Equal(failureCode, failure.Code);
         Assert.Equal(2, Assert.Single(connecting));
 
         store.Messages = [Message("group-1", "周四开会"), Message("group-2", "暂无其他事项")];
@@ -80,7 +84,7 @@ public sealed class FullReadRetryTests
         Assert.True(retry.TryBeginRetry(generation));
         await Assert.ThrowsAsync<AiQuestionBudgetException>(() =>
             service.AnswerStreamingAsync(generation, TestModel, TestQuestion, progress, CancellationToken.None,
-                budgetSettings: TestBudget, reasoningEffort: "medium", retry: retry));
+                budgetSettings: TestBudget, reasoningEffort: "medium", retry: retry, rejectDuplicateCitations: rejectDuplicateCitations));
         Assert.Equal(1, Assert.Single(connecting));
     }
 
@@ -187,7 +191,7 @@ public sealed class FullReadRetryTests
     }
 
     private static async Task AddConfirmedBatchesAsync(FullReadPlanner planner, CodexCliAiClient client,
-        FullReadAiService.RetryCheckpoint retry, bool includeSecond)
+        FullReadAiService.RetryCheckpoint retry, bool includeSecond, bool rejectDuplicateCitations = false)
     {
         var plan = await planner.WithTokenBudget(client, TestModel).BuildStreamingAsync(retry.ScopeGeneration, TestQuestion,
             (_, _) => AsyncEnumerable.Empty<AiEvidence>(), AddBatch, questionTime: AskedAt);
@@ -214,8 +218,8 @@ public sealed class FullReadRetryTests
                     { text = "周三开会", sources = new[] { new { message_id = source.MessageId, quote = "周三开会" } } } } })
                 : """{"findings":[]}""";
             var number = 0;
-            var draft = FullReadFindings.Parse(reply, batch.Evidence, new HashSet<string>(), ref number);
-            retry.Save(FullReadAiService.ComputeRetryIdentity(request, TestBudget, [], token), draft, 0, []);
+            var draft = FullReadFindings.Parse(reply, batch.Evidence, new HashSet<string>(), ref number, rejectDuplicateCitations);
+            retry.Save(FullReadAiService.ComputeRetryIdentity(request, TestBudget, [], token, rejectDuplicateCitations), draft, 0, []);
             return ValueTask.CompletedTask;
         }
     }

@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Reflection;
 using System.Text.Json;
+using System.Windows.Input;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.Tests.Services;
@@ -105,6 +107,56 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.False(progress.ArrangementStarted);
         Assert.Contains(progress.Batches, batch => batch.Index == 1 && batch.State == ChatHistoryFullReadBatchState.Completed);
         Assert.Contains(progress.Batches, batch => batch.Index == 2 && batch.State == ChatHistoryFullReadBatchState.Failed);
+    }
+
+    [Fact]
+    public async Task EvidenceConflictRetainsConfirmedReadsUntilExplicitRetry()
+    {
+        using var test = new Fixture();
+        await PrepareAsync(test);
+        var vm = test.ViewModel;
+        var question = vm.AiQuestion;
+        test.Client.CompletionHandler = (_, _) => Task.FromResult(new AiCompletion(
+            """{"findings":[{"text":"虚构的事实","sources":[{"message_id":"outside-scope","quote":"课程安排"}]}]}""",
+            AiCompletionStatus.Completed, "stop"));
+        await RunAsync(vm, vm.AskAiCommand);
+        Assert.True(vm.HasLastAiFailure);
+        Assert.Contains("未知 source", vm.LastAiFailureMessage);
+        Assert.Empty(vm.ChatTurns);
+        var firstRequest = Assert.Single(test.Client.Requests);
+
+        // The fake provider cannot own a direct Codex checkpoint. Seed one validated read and
+        // exercise the same retention boundary called by the normal question failure handler.
+        using var checkpoint = new FullReadAiService.RetryCheckpoint(test.Session.ScopeManager.GetCurrent()!.Generation,
+            DateTimeOffset.UtcNow);
+        var nextId = 0;
+        var confirmed = FullReadFindings.Parse(CompletionFor(firstRequest).Answer, firstRequest.Evidence,
+            new HashSet<string>(), ref nextId);
+        const string confirmedKey = "confirmed-read";
+        checkpoint.Save(confirmedKey, confirmed, 0, []);
+        const BindingFlags instancePrivate = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(MainWindowViewModel);
+        var settings = type.GetMethod("FullReadRetrySettings", instancePrivate)!.Invoke(vm, null);
+        var attempt = Activator.CreateInstance(type.GetNestedType("FullReadRetryAttempt", BindingFlags.NonPublic)!,
+            question, settings, false, checkpoint);
+        var failure = new LocalAiException("full_read_invalid_findings", vm.LastAiFailureMessage);
+        Assert.True(Assert.IsType<bool>(type.GetMethod("RetainFullReadRetry", instancePrivate)!
+            .Invoke(vm, [attempt, failure, CancellationToken.None])));
+        Assert.Null(checkpoint.Find(confirmedKey));
+        Assert.Single(test.Client.Requests);
+
+        var resumed = false;
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            resumed = ReferenceEquals(confirmed, checkpoint.Find(confirmedKey)?.Draft);
+            return Task.FromResult(CompletionFor(request));
+        };
+        await RunAsync(vm, vm.RetryLastAiFailureCommand);
+
+        Assert.True(resumed);
+        Assert.Equal(2, test.Client.CompletionCalls);
+        Assert.Single(vm.ChatTurns);
+        Assert.False(vm.HasLastAiFailure);
     }
 
     private sealed class BudgetHistoryStore : IChatHistoryStore
@@ -1016,7 +1068,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Equal(0, test.Store.UnscopedReads);
     }
 
-    private static async Task RunAsync(MainWindowViewModel model, AsyncRelayCommand command)
+    private static async Task RunAsync(MainWindowViewModel model, ICommand command)
     {
         if (ReferenceEquals(command, model.ConnectAiModelCommand))
         {
