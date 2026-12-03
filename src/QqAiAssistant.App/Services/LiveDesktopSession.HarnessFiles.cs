@@ -139,18 +139,22 @@ public sealed partial class LiveDesktopSession
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
             // The bounded parser records all successfully parsed text, but PDF pages also need the
             // original page numbers and scan flags. Keep the native per-page PDF path for those.
-            if (selected is null && originalFingerprint is not null && !isPdf &&
-                workspace.TryReadCompleteQqTextCache(item.SourceMessageId, item.ElementPosition, item.DisplayName,
-                    originalFingerprint, generation, token) is { } cached)
+            if (selected is null && originalFingerprint is not null && !isPdf)
             {
-                return new HarnessFileReadLease((unit, offset, maxBytes, readToken) =>
+                var snapshot = workspace.TryReadCompleteQqTextCache(item.SourceMessageId, item.ElementPosition,
+                    item.DisplayName, originalFingerprint, generation, token);
+                _ = CheckSource(token);
+                if (snapshot is { } cached)
                 {
-                    _ = CheckSource(readToken);
-                    if (unit < 1 || unit > cached.UnitCount) throw new HarnessMaterialReadException("invalid_file_page");
-                    var text = workspace.ReadUnit(cached.Id, unit);
-                    _ = CheckSource(readToken);
-                    return Task.FromResult(HarnessFileMaterialPageBuilder.Build(item, cached, text, offset, maxBytes));
-                }, (_, _) => throw new HarnessMaterialReadException("file_page_image_unsupported"), unitCount: cached.UnitCount);
+                    return new HarnessFileReadLease((unit, offset, maxBytes, readToken) =>
+                    {
+                        _ = CheckSource(readToken);
+                        if (unit < 1 || unit > cached.Info.UnitCount) throw new HarnessMaterialReadException("invalid_file_page");
+                        var page = HarnessFileMaterialPageBuilder.Build(item, cached.Info, cached.Units[unit - 1], offset, maxBytes);
+                        _ = CheckSource(readToken);
+                        return Task.FromResult(page);
+                    }, (_, _) => throw new HarnessMaterialReadException("file_page_image_unsupported"), unitCount: cached.Info.UnitCount);
+                }
             }
             if (FullReadPlainTextFile.Supports(item.DisplayName))
             {

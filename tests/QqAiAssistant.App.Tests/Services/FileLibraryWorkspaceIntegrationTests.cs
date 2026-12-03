@@ -4,6 +4,7 @@ using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
+using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
@@ -30,6 +31,59 @@ public sealed class FileLibraryWorkspaceIntegrationTests
     {
         var parser = new FixedParser(new("txt", [new(1, "第1段", Text)], []));
         using var fixture = new Fixture(parser);
+        var (sourceId, generation) = CreateScopedQqFile(fixture);
+        using var bytes = new MemoryStream(Encoding.UTF8.GetBytes(Text));
+        var info = await fixture.Workspace.ImportQqSnapshotAsync(bytes, "说明.txt", sourceId, generation, default, 0);
+        var original = fixture.Archive.ReadLibraryAsset("10001", info.Id)!.BlobId!;
+        var cache = fixture.Workspace.TryReadCompleteQqTextCache(sourceId, 0, info.DisplayName, original, generation, default)
+            ?? throw new InvalidOperationException("Expected a complete parsed cache.");
+        Assert.Equal(info, cache.Info);
+        Assert.Null(fixture.Workspace.TryReadCompleteQqTextCache(sourceId, 1, info.DisplayName, original, generation, default));
+        Assert.Null(fixture.Workspace.TryReadCompleteQqTextCache(sourceId, 0, info.DisplayName, new string('0', 64), generation, default));
+        await fixture.Library.ClearParsedCacheAsync(info.Id);
+        Assert.Equal(Text, Assert.Single(cache.Units).Text);
+        Assert.Null(fixture.Workspace.TryReadCompleteQqTextCache(sourceId, 0, info.DisplayName, original, generation, default));
+        Assert.Null(fixture.Archive.ReadRetainedQqAttachment("10001", sourceId, 0));
+        parser.OnParse = () => fixture.Scopes.Revoke();
+
+        await Assert.ThrowsAsync<NoActiveScopeException>(() =>
+            fixture.Workspace.TryReadPreparedQqAsync(sourceId, 0, generation, default));
+        Assert.Equal(0, fixture.Archive.ReadLibraryAsset("10001", info.Id)!.ParsedUnits);
+        Assert.Throws<NoActiveScopeException>(() => fixture.Workspace.TryReadCompleteQqTextCache(sourceId, 0,
+            info.DisplayName, original, generation, default));
+    }
+
+    [Fact]
+    public async Task CorruptSecondCachedUnitLeavesTheWholeOriginalAvailableToFullRead()
+    {
+        using var fixture = new Fixture();
+        var (sourceId, generation) = CreateScopedQqFile(fixture);
+        var input = Encoding.UTF8.GetBytes(Text);
+        using var bytes = new MemoryStream(input);
+        var info = await fixture.Workspace.ImportQqSnapshotAsync(bytes, "说明.txt", sourceId, generation, default, 0);
+        var original = fixture.Archive.ReadLibraryAsset("10001", info.Id)!.BlobId!;
+        await fixture.Library.ClearParsedCacheAsync(info.Id);
+        var first = new AttachmentTextUnit(1, "synthetic cache only", "WRONG");
+        fixture.Archive.SaveAttachment("10001", info.Id, sourceId, JsonSerializer.Serialize(info with { UnitCount = 2 }),
+            [new(1, JsonSerializer.Serialize(first), 0, first.Text.Length),
+             new(2, "{", first.Text.Length, Text.Length - first.Text.Length)]);
+
+        Assert.Equal(first, fixture.Workspace.ReadUnit(info.Id, 1));
+        Assert.ThrowsAny<JsonException>(() => fixture.Workspace.ReadUnit(info.Id, 2));
+        Assert.Null(fixture.Workspace.TryReadCompleteQqTextCache(sourceId, 0, info.DisplayName, original, generation, default));
+
+        using var raw = fixture.Originals.OpenOriginal(original, default);
+        var item = new HarnessFileMaterialDescriptor(info.Id, sourceId, info.DisplayName, "synthetic QQ file",
+            DateTimeOffset.UtcNow, 0);
+        using var lease = await FullReadPlainTextFile.OpenAsync(raw, item, _ => fixture.Scopes.GetActive(generation), default);
+        var result = await lease.ReadAsync(1, 0, HarnessFileMaterialSource.MaximumPageBytes, default);
+        Assert.Equal(Text, result.Text);
+        Assert.Null(result.NextOffset);
+        Assert.Null(result.NextUnitNumber);
+    }
+
+    private static (string SourceId, Guid Generation) CreateScopedQqFile(Fixture fixture)
+    {
         var now = DateTimeOffset.UtcNow;
         var group = new ConversationRef("10001", ConversationKind.Group, "20001");
         var source = MessageIdentity.CreateStableNative(group.ScopeKey, "37");
@@ -42,22 +96,7 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         fixture.Archive.Ingest([new SourceMessageEnvelope(file, observation)]);
         var proposal = fixture.Scopes.Propose(new QueryScope([group.ScopeKey], now, now.AddMinutes(1)));
         var active = fixture.Scopes.Apply(proposal, fixture.Scopes.Confirm(proposal));
-        using var bytes = new MemoryStream(Encoding.UTF8.GetBytes(Text));
-        var info = await fixture.Workspace.ImportQqSnapshotAsync(bytes, "说明.txt", source.MessageId, active.Generation, default, 0);
-        var original = fixture.Archive.ReadLibraryAsset("10001", info.Id)!.BlobId!;
-        Assert.Equal(info, fixture.Workspace.TryReadCompleteQqTextCache(source.MessageId, 0, info.DisplayName, original, active.Generation, default));
-        Assert.Null(fixture.Workspace.TryReadCompleteQqTextCache(source.MessageId, 1, info.DisplayName, original, active.Generation, default));
-        Assert.Null(fixture.Workspace.TryReadCompleteQqTextCache(source.MessageId, 0, info.DisplayName, new string('0', 64), active.Generation, default));
-        await fixture.Library.ClearParsedCacheAsync(info.Id);
-        Assert.Null(fixture.Workspace.TryReadCompleteQqTextCache(source.MessageId, 0, info.DisplayName, original, active.Generation, default));
-        Assert.Null(fixture.Archive.ReadRetainedQqAttachment("10001", source.MessageId, 0));
-        parser.OnParse = () => fixture.Scopes.Revoke();
-
-        await Assert.ThrowsAsync<NoActiveScopeException>(() =>
-            fixture.Workspace.TryReadPreparedQqAsync(source.MessageId, 0, active.Generation, default));
-        Assert.Equal(0, fixture.Archive.ReadLibraryAsset("10001", info.Id)!.ParsedUnits);
-        Assert.Throws<NoActiveScopeException>(() => fixture.Workspace.TryReadCompleteQqTextCache(source.MessageId, 0,
-            info.DisplayName, original, active.Generation, default));
+        return (source.MessageId, active.Generation);
     }
 
     [Fact]

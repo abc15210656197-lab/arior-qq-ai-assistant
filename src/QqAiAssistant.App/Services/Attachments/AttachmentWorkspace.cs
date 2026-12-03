@@ -16,6 +16,8 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
 {
     public const string ParserVersion = "local-reader-v1";
     public const int MaximumSelected = 16;
+    // A prefetched file can hold one decoded cache snapshot. Larger files use the original reader.
+    private const int MaximumFullReadCacheCharacters = 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private readonly SemaphoreSlim _imports = new(1, 1);
     private int _activeImports;
@@ -320,26 +322,63 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
     internal static bool IsImageFormat(string format) => format is "png" or "jpg" or "jpeg" or "bmp" or "webp" or "gif" or "tif" or "tiff";
     private static bool IsVisualDocumentFormat(string format) => format is "pdf" or "docx" or "pptx" or "xlsx";
 
-    internal AttachmentDocumentInfo? TryReadCompleteQqTextCache(string sourceId, int sourcePosition, string displayName,
+    internal (AttachmentDocumentInfo Info, IReadOnlyList<AttachmentTextUnit> Units)? TryReadCompleteQqTextCache(
+        string sourceId, int sourcePosition, string displayName,
         string originalFingerprint, Guid generation, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var scope = CheckSource(sourceId, generation);
         var account = Account();
-        var asset = archive.ReadRetainedQqAttachment(account, sourceId, sourcePosition);
-        if (asset is null || asset.BlobId != originalFingerprint || asset.ParsedUnits == 0)
-            asset = archive.ReadScopedPreparedQqAttachment(account, scope, sourceId, sourcePosition);
-        if (asset is null || asset.BlobId != originalFingerprint || asset.SourcePosition != sourcePosition || asset.ParsedUnits == 0)
+        AttachmentDocumentInfo info;
+        AttachmentTextUnit[] units;
+        try
+        {
+            var asset = archive.ReadRetainedQqAttachment(account, sourceId, sourcePosition);
+            if (asset is null || asset.BlobId != originalFingerprint || asset.ParsedUnits == 0)
+                asset = archive.ReadScopedPreparedQqAttachment(account, scope, sourceId, sourcePosition);
+            if (asset is null || asset.BlobId != originalFingerprint || asset.SourcePosition != sourcePosition || asset.ParsedUnits == 0)
+                return null;
+            var cached = archive.ReadAttachmentInfo(account, asset.Id);
+            if (cached is null || cached.UnitCount != asset.ParsedUnits) return null;
+            info = DecodeManifest(cached);
+            if (info.IsStatusOnly || info.IsStreamingText || info.Format is null || IsImageFormat(info.Format) ||
+                info.Notice is null || info.SourceMessageId != sourceId ||
+                !string.Equals(info.DisplayName, displayName, StringComparison.Ordinal) ||
+                info.TextCharacters > MaximumFullReadCacheCharacters) return null;
+
+            // Validate every unit before yielding any. The file library can clear this optional cache
+            // after a file is prefetched, so the lease uses this bounded snapshot instead of re-querying it.
+            units = new AttachmentTextUnit[info.UnitCount];
+            var textCharacters = 0;
+            var snapshotCharacters = info.Notice.Length;
+            for (var next = 0; next < units.Length;)
+            {
+                token.ThrowIfCancellationRequested();
+                var page = archive.ReadAttachmentUnits(account, info.Id, next, Math.Min(50, units.Length - next));
+                if (page.Count == 0) return null;
+                foreach (var row in page)
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (row.Number != next + 1 || row.StartOffset != textCharacters || row.IsStatusOnly) return null;
+                    var unit = DecodeUnit(row);
+                    textCharacters += unit.Text.Length;
+                    snapshotCharacters += unit.Text.Length + unit.Locator.Length;
+                    if (textCharacters > info.TextCharacters || snapshotCharacters > MaximumFullReadCacheCharacters)
+                        return null;
+                    units[next++] = unit;
+                }
+            }
+            if (textCharacters != info.TextCharacters) return null;
+        }
+        catch (Exception error) when (error is JsonException or InvalidDataException or FormatException or OverflowException)
+        {
             return null;
-        var cached = archive.ReadAttachmentInfo(account, asset.Id);
-        if (cached is null || cached.UnitCount != asset.ParsedUnits) return null;
-        var info = DecodeManifest(cached);
-        if (info.IsStatusOnly || info.IsStreamingText || IsImageFormat(info.Format) || info.SourceMessageId != sourceId ||
-            !string.Equals(info.DisplayName, displayName, StringComparison.Ordinal)) return null;
+        }
+
         token.ThrowIfCancellationRequested();
         CheckSource(sourceId, generation);
         if (Account() != account) throw Error("outside_scope", "当前归档账号已切换。");
-        return info;
+        return (info, units);
     }
 
     internal async Task<AttachmentDocumentInfo?> TryReadPreparedQqAsync(string sourceId, int sourcePosition, Guid generation,
@@ -435,7 +474,8 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
     private static AttachmentTextUnit DecodeUnit(ArchiveAttachmentUnit row)
     {
         var unit = JsonSerializer.Deserialize<AttachmentTextUnit>(row.Payload) ?? throw new InvalidDataException();
-        if (unit.Number != row.Number || unit.Text.Length > BoundedAttachmentReader.MaximumCharacters || unit.Locator.Length > 256 ||
+        if (unit.Number != row.Number || unit.Text is null || unit.Locator is null ||
+            unit.Text.Length > BoundedAttachmentReader.MaximumCharacters || unit.Locator.Length > 256 ||
             unit.IsStatusOnly != row.IsStatusOnly || row.TextLength != unit.Text.Length ||
             (unit.IsStatusOnly ? unit.Number != 1 || unit.Text.Length != 0 || unit.HasUnreadVisuals == unit.IsStreamingText || unit.IsOcr
                 : unit.Text.Length < 1 || unit.IsStreamingText))
