@@ -304,7 +304,6 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
         var selected = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>();
         try
         {
-            long total = 0;
             foreach (var id in explicitlySelectedIds)
             {
                 token.ThrowIfCancellationRequested();
@@ -313,8 +312,6 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
                 using var raw = OpenOriginal(id, token);
                 var image = await AttachmentImageReader.PrepareAsync(info, raw, token).ConfigureAwait(false);
                 selected.Add(image);
-                total += image.EncodedBytes.Length;
-                if (total > 5 * 1024 * 1024) throw new AttachmentReadException("image_size", "本次模型请求的图片总量过大，请分批提问；没有发送给模型。");
                 _ = authorizedWorkspace.RequireInfo(id);
             }
             token.ThrowIfCancellationRequested();

@@ -33,7 +33,7 @@ public sealed class AttachmentPdfPageReaderTests
         Assert.NotEqual(firstImage.Sha256, secondImage.Sha256);
         Assert.Equal("image/jpeg", firstImage.MimeType);
         Assert.Equal(Convert.ToHexString(SHA256.HashData(firstImage.EncodedBytes.Span)), firstImage.Sha256);
-        Assert.InRange(firstImage.EncodedBytes.Length, 1, 2 * 1024 * 1024);
+        Assert.False(firstImage.EncodedBytes.IsEmpty);
         Assert.Contains("1 / 2", firstImage.Notice, StringComparison.Ordinal);
         using var input = new MemoryStream(firstImage.EncodedBytes.ToArray());
         var frame = BitmapDecoder.Create(input, BitmapCreateOptions.None, BitmapCacheOption.OnLoad).Frames[0];

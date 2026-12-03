@@ -1519,7 +1519,7 @@ public sealed class FullReadAiServiceTests
     }
 
     [Fact]
-    public async Task ImageAwarePackingKeepsAllTextTogetherAndSkipsPureVisualTextOnlyReview()
+    public async Task ImageAwarePackingKeepsTextAndPicturesTogetherPastFormerFiveMiBCeiling()
     {
         var messages = Enumerable.Range(0, 10).Select(index => Message($"t{index:D2}", $"正文消息 {index:D2}：周五交作业。", index)).ToArray();
         var imageAttachments = Enumerable.Range(0, 6).Select(index =>
@@ -1534,36 +1534,33 @@ public sealed class FullReadAiServiceTests
         var service = new FullReadAiService(client, fixture.Planner);
         var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结",
             attachmentEvidence: imageAttachments);
-        // Decoupled visual packing: Batch 1 = all 10 pure texts (0 images); Batches 2..4 = 2 images each (4.8 MB).
-        Assert.Equal(4, prepared.Preview.OriginalBatchCount);
+        Assert.Equal(1, prepared.Preview.OriginalBatchCount);
+        Assert.Equal(14_400_000L, Assert.Single(prepared.Plan.Batches).ImageBytes);
 
         var result = await service.ExecutePreparedAsync(prepared);
-        Assert.Equal(4, result.PlannedBatchCount);
-        Assert.Equal(4, result.OriginalReadParts);
+        Assert.Equal(1, result.PlannedBatchCount);
+        Assert.Equal(1, result.OriginalReadParts);
         Assert.Equal(0, result.ReviewRequestCount);
         Assert.NotNull(result.StageTimings);
-        Assert.True(result.StageTimings!.UsedParallelBatches);
-        Assert.Equal(4, result.StageTimings.ExtractionRequests);
+        Assert.False(result.StageTimings!.UsedParallelBatches);
+        Assert.Equal(1, result.StageTimings.ExtractionRequests);
         Assert.Equal(0, result.StageTimings.ReviewRequests);
-        Assert.Equal(1, result.StageTimings.ArrangementRequests);
-        var extractions = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
-        Assert.Equal(4, extractions.Length);
-        var textIds = messages.Select(m => m.MessageId).ToHashSet(StringComparer.Ordinal);
-        var textBatch = Assert.Single(extractions, req => req.Evidence.Any(e => textIds.Contains(e.MessageId)));
-        Assert.Equal(10, textBatch.Evidence.Count);
-        Assert.All(textBatch.Evidence, e => Assert.Contains(e.MessageId, textIds));
+        Assert.Equal(0, result.StageTimings.ArrangementRequests);
+        var extraction = Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Equal(messages.Select(item => item.MessageId).Concat(imageAttachments.Select(item => item.MessageId)),
+            extraction.Evidence.Select(item => item.MessageId));
         Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
         Assert.All(messages, message => Assert.Contains($"文字结论-{message.MessageId}", result.Completion.Answer, StringComparison.Ordinal));
         Assert.NotNull(result.ReviewSnapshot);
         var reviewed = await result.ReviewSnapshot.ReviewAsync();
         var reviewRequest = Assert.Single(client.Requests, request => request.IsEvidenceReview);
-        Assert.Equal(textBatch.Evidence.Select(item => item.MessageId), reviewRequest.Evidence.Select(item => item.MessageId));
+        Assert.Equal(extraction.Evidence.Select(item => item.MessageId), reviewRequest.Evidence.Select(item => item.MessageId));
         Assert.Equal(1, reviewed.ReviewRequestCount);
         Assert.Equal(1, reviewed.StageTimings!.ReviewRequests);
     }
 
     [Fact]
-    public async Task MultiGroupTextStaysSingleBatchWhenFittingAndDecouplesVisuals()
+    public async Task EachConversationKeepsItsOwnTextAndPicturesEvenWhenGroupsFitTogether()
     {
         var groups = new[] { "group-a", "group-b", "group-c", "group-d", "group-e", "group-f" };
         var messages = groups.SelectMany((group, groupIndex) =>
@@ -1577,7 +1574,8 @@ public sealed class FullReadAiServiceTests
         var imageAttachments = Enumerable.Range(0, 2).Select(index =>
         {
             var id = $"attachment_{new string((char)('a' + index), 64)}_1";
-            return new AiEvidence(id, "[此 QQ 图片以画面提供；请从附带图像读取内容。]", $"11-23 · 群1 · QQ 图片 {index + 1}");
+            return new AiEvidence(id, "[此 QQ 图片以画面提供；请从附带图像读取内容。]", $"11-23 · 群1 · QQ 图片 {index + 1}")
+                { FullReadAnchorMessageId = messages[index].MessageId };
         }).ToArray();
 
         var manager = new ActiveQueryScopeManager();
@@ -1589,40 +1587,32 @@ public sealed class FullReadAiServiceTests
 
         var service = new FullReadAiService(client, planner);
         var prepared = await service.PrepareAsync(active.Generation, Model, "总结", attachmentEvidence: imageAttachments);
-        // Single-batch-first: all 6 groups (~38 KB total text) stay in 1 pure-text batch + 1 decoupled pure-visual batch.
-        Assert.Equal(2, prepared.Preview.OriginalBatchCount);
+        Assert.Equal(groups.Length, prepared.Preview.OriginalBatchCount);
 
         var result = await service.ExecutePreparedAsync(prepared);
-        Assert.Equal(2, result.PlannedBatchCount);
-        Assert.Equal(2, result.OriginalReadParts);
+        Assert.Equal(groups.Length, result.PlannedBatchCount);
+        Assert.Equal(groups.Length, result.OriginalReadParts);
         Assert.Equal(0, result.ReviewRequestCount);
         Assert.NotNull(result.StageTimings);
         Assert.True(result.StageTimings!.UsedParallelBatches);
-        Assert.Equal(2, result.StageTimings.ExtractionRequests);
+        Assert.Equal(groups.Length, result.StageTimings.ExtractionRequests);
         Assert.Equal(0, result.StageTimings.ReviewRequests);
         Assert.Equal(1, result.StageTimings.ArrangementRequests);
 
         var visualIds = imageAttachments.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
-        var messageGroupById = messages.ToDictionary(item => item.MessageId, item => item.GroupId, StringComparer.Ordinal);
         var extractions = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
-        var textExtractions = extractions.Where(req => req.Evidence.Any(e => !visualIds.Contains(e.MessageId))).ToArray();
-        var visualExtractions = extractions.Where(req => req.Evidence.All(e => visualIds.Contains(e.MessageId))).ToArray();
-        Assert.Single(textExtractions);
-        Assert.Single(visualExtractions);
-        // Pure-text batch carries zero visuals.
-        Assert.All(textExtractions, req => Assert.DoesNotContain(req.Evidence, e => visualIds.Contains(e.MessageId)));
-        // Every single group remains intact inside the single text batch.
+        Assert.Equal(groups.Length, extractions.Length);
         foreach (var group in groups)
         {
-            var batchesContainingGroup = textExtractions.Count(req =>
-                req.Evidence.Any(e => messageGroupById.TryGetValue(e.MessageId, out var g) && g == group));
-            Assert.Equal(1, batchesContainingGroup);
+            var extraction = Assert.Single(extractions, request => request.Evidence.Any(item => item.Metadata?.GroupId == group));
+            Assert.All(extraction.Evidence, item => Assert.Equal(group, item.Metadata?.GroupId));
+            if (group == groups[0]) Assert.Equal(visualIds.Count, extraction.Evidence.Count(item => visualIds.Contains(item.MessageId)));
         }
         Assert.All(messages, message => Assert.Contains($"文字结论-{message.MessageId}", result.Completion.Answer, StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task SmallOrHeavilySkewedMultiGroupScopeStaysInSingleBatch()
+    public async Task SmallConversationKeepsItsOwnBatchAfterMuchLargerConversation()
     {
         var groups = new[] { "group-big", "group-tiny" };
         var skewed = Enumerable.Range(0, 30).Select(index =>
@@ -1643,8 +1633,9 @@ public sealed class FullReadAiServiceTests
 
         var service = new FullReadAiService(client, planner);
         var prepared = await service.PrepareAsync(active.Generation, Model, "总结");
-        // Splitting group-big (~32 KB) vs group-tiny (~20 B) cuts critical path by <20%, so keep 1 batch.
-        Assert.Single(prepared.Plan.Batches);
+        Assert.Equal(2, prepared.Plan.Batches.Count);
+        Assert.Equal(30, prepared.Plan.Batches[0].MessageCount);
+        Assert.Single(prepared.Plan.Batches[1].Evidence);
     }
 
     [Theory]
@@ -1737,7 +1728,7 @@ public sealed class FullReadAiServiceTests
             MaximumRequestImageBytes = maxRequestImageBytes;
         }
 
-        public bool TryGetVisualWeight(string evidenceId, out long encodedBytes, out long inputTokenUpperBound)
+        public bool TryGetVisualWeight(string evidenceId, out long encodedBytes, out long inputTokenUpperBound, string? modelId = null)
         {
             if (_visualIds.Contains(evidenceId))
             {

@@ -51,6 +51,8 @@ public sealed record AiEvidence(string MessageId, string Text, string? SourceLab
     internal bool AcademicLinkedMaterialUnread { get; init; }
     /// <summary>Recorded replies resolved only among this selection's sources; never inserted into quotation text.</summary>
     internal IReadOnlyList<string> ReplyToMessageIds { get; init; } = [];
+    /// <summary>Local ordering anchor for material staged from a QQ message.</summary>
+    internal string? FullReadAnchorMessageId { get; init; }
 }
 
 public sealed record AiLocalAttachmentSource(string DocumentId, string DisplayName, bool IsImage);
@@ -268,7 +270,7 @@ internal interface IConcurrentLocalAiClient
 internal interface ILocalAiVisualBudget
 {
     long MaximumRequestImageBytes { get; }
-    bool TryGetVisualWeight(string evidenceId, out long encodedBytes, out long inputTokenUpperBound);
+    bool TryGetVisualWeight(string evidenceId, out long encodedBytes, out long inputTokenUpperBound, string? modelId = null);
 }
 
 /// <summary>Contains only a closed error code and fixed safe wording, never a provider response.</summary>

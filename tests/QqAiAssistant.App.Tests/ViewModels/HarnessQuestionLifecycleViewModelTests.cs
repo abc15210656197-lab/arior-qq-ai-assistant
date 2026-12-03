@@ -154,10 +154,12 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task TheConversationIconDecidesWhetherSelectedConversationImagesAndFilesAreOffered(bool associated)
+    [InlineData(ConversationMediaMode.None)]
+    [InlineData(ConversationMediaMode.OnDemand)]
+    [InlineData(ConversationMediaMode.All)]
+    public async Task TheConversationIconDecidesHowSelectedConversationImagesAndFilesAreProvided(ConversationMediaMode mode)
     {
+        var associated = mode != ConversationMediaMode.None;
         using var test = new Fixture(harness: true);
         var imageGroups = new List<IReadOnlySet<string>>(); var fileGroups = new List<IReadOnlySet<string>>();
         test.ViewModel.ConfigureHarnessImageMaterials((generation, groups, _) =>
@@ -172,7 +174,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         });
         // The synthetic groups are not official, so they start off.
         Assert.All(test.ViewModel.Groups, group => Assert.False(group.IsMediaAssociated));
-        test.ViewModel.Groups[0].IsMediaAssociated = associated;
+        test.ViewModel.Groups[0].MediaMode = mode;
         await PrepareAsync(test);
         Assert.True(test.ViewModel.SelectedCount > 0);
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
@@ -185,8 +187,9 @@ public sealed partial class FullReadMainWindowViewModelTests
             Assert.Equal(new[] { test.ViewModel.Groups[0].GroupId }, Assert.Single(imageGroups));
             Assert.Equal(new[] { test.ViewModel.Groups[0].GroupId }, Assert.Single(fileGroups));
         }
-        Assert.Equal(associated, question.Options.ImageMaterials is not null);
-        Assert.Equal(associated, question.Options.FileMaterials is not null);
+        Assert.Equal(mode == ConversationMediaMode.OnDemand, question.Options.ImageMaterials is not null);
+        Assert.Equal(mode == ConversationMediaMode.OnDemand, question.Options.FileMaterials is not null);
+        Assert.Equal(mode == ConversationMediaMode.All, question.Options.FullReadImageLookup is not null);
     }
 
     private sealed class LocalMaterialWorkspace(AttachmentDocumentInfo? info = null) : IAttachmentWorkspace

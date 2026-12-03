@@ -70,6 +70,32 @@ public sealed class FullReadOverlapTests
     }
 
     [Fact]
+    public void DynamicSplitPreservesMediaAnchorAsReadOnlyAndLongTextRemainsVerbatim()
+    {
+        var origin = GroupMessage("origin", "原文是附件的说明", "same", minute: 1);
+        var media = GroupMessage("visual", "图片正文以画面提供", "same", minute: 1) with { FullReadAnchorMessageId = origin.MessageId };
+        var splitMedia = FullReadPlanner.SplitEvidence([origin, media], _ => true);
+        Assert.Equal(origin, Assert.Single(splitMedia.Left));
+        Assert.Equal(media, Assert.Single(splitMedia.Right, item => !item.IsReadOnlyOverlapContext));
+        var overlap = Assert.Single(splitMedia.Right, item => item.IsReadOnlyOverlapContext);
+        Assert.Equal(origin.MessageId, overlap.MessageId);
+        Assert.Equal(origin.Text, overlap.Text);
+
+        var originalText = new string('甲', 600) + "😀" + new string('乙', 600);
+        var longText = GroupMessage("long", originalText, "same", minute: 2) with { ReplyToMessageIds = [origin.MessageId] };
+        var parts = FullReadPlanner.SplitSingleTextEvidence([overlap, longText], _ => true);
+        Assert.NotNull(parts);
+        var left = Assert.Single(parts.Value.Left, item => !item.IsReadOnlyOverlapContext);
+        var right = Assert.Single(parts.Value.Right, item => !item.IsReadOnlyOverlapContext);
+        Assert.Equal(originalText, left.Text + right.Text);
+        Assert.False(char.IsHighSurrogate(left.Text[^1]));
+        Assert.False(char.IsLowSurrogate(right.Text[0]));
+        Assert.Equal(longText.ReplyToMessageIds, right.ReplyToMessageIds);
+        Assert.Contains(parts.Value.Right, item => item.IsReadOnlyOverlapContext && item.MessageId == origin.MessageId);
+        Assert.EndsWith(right.ReadOnlyOverlapPrefix!, left.Text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void WireUsesOneAliasForSliceAndMarksPriorRowsAndReplyLinks()
     {
         AiEvidence[] evidence =

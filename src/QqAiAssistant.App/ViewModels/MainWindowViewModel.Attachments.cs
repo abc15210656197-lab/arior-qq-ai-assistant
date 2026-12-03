@@ -224,7 +224,8 @@ public sealed partial class MainWindowViewModel
     {
         if (string.IsNullOrWhiteSpace(info.Id) || info.Id.Length > 160 || info.Id.Any(char.IsControl) ||
             string.IsNullOrWhiteSpace(info.DisplayName) || info.UnitCount < 1 ||
-            info.TextCharacters < 1 && !(info.IsStatusOnly && info.HasUnreadVisuals && info.TextCharacters == 0 && info.UnitCount == 1))
+            info.TextCharacters < 1 && !(info.IsStatusOnly && (info.HasUnreadVisuals || info.IsStreamingText) &&
+                info.TextCharacters == 0 && info.UnitCount == 1))
             throw new AttachmentReadException("invalid_result", "附件读取结果无效，请重新读取。");
         if (_attachedDocuments.Any(item => item.Id == info.Id)) return false;
         if (_attachedDocuments.Count >= MaximumAttachedDocuments)

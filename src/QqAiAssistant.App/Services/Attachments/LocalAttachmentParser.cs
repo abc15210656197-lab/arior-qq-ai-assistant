@@ -11,7 +11,7 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 namespace QqAiAssistant.App.Services.Attachments;
 
 /// <summary>Bounded local text extraction. It never resolves links, executes Office content, or interprets visual content as read.</summary>
-public sealed class LocalAttachmentParser : ILocalAttachmentParser
+public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
 {
     private const int MaximumLegacyOcrAdapterBytes = 100 * 1024 * 1024;
     public const int MaximumExtractedTextBytes = 32 * 1024 * 1024;
@@ -30,8 +30,16 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
     private static readonly XNamespace Relationship = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
     private static readonly UTF8Encoding Utf8 = new(false, true);
     private readonly IAttachmentOcr _ocr;
+    private readonly int _maximumTextBytes = MaximumExtractedTextBytes;
+    private readonly int _maximumUnits = MaximumUnits;
 
     public LocalAttachmentParser(IAttachmentOcr? ocr = null) => _ocr = ocr ?? new WindowsAttachmentOcr();
+
+    internal LocalAttachmentParser(int maximumTextBytes, int maximumUnits) : this()
+    {
+        _maximumTextBytes = maximumTextBytes;
+        _maximumUnits = maximumUnits;
+    }
 
     public Task<AttachmentParseResult> ParseAsync(Stream content, string displayName,
         CancellationToken cancellationToken = default)
@@ -46,7 +54,7 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
             try
             {
                 var extension = Path.GetExtension(displayName).ToLowerInvariant();
-                var output = new Output(cancellationToken);
+                var output = new Output(cancellationToken, maximumTextBytes: _maximumTextBytes, maximumUnits: _maximumUnits);
                 switch (extension)
                 {
                     case ".txt": case ".md": case ".csv": case ".json":
@@ -114,16 +122,14 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         var start = source.Position;
         using (var document = PdfDocument.Open(new AttachmentReadStream(source)))
         {
-            if (document.NumberOfPages > MaximumUnits) throw Limit();
+            if (document.NumberOfPages > _maximumUnits) throw Limit();
             for (var number = 1; number <= document.NumberOfPages; number++)
             {
                 token.ThrowIfCancellationRequested();
-                var page = document.GetPage(number);
-                var text = ContentOrderTextExtractor.GetText(page);
-                var visuals = page.NumberOfImages > 0 || page.Paths.Count > 0 || string.IsNullOrWhiteSpace(text);
+                var (text, visuals) = ReadPdfPage(document, number);
                 pages.Add((number, text, visuals));
                 pageTextBytes = checked(pageTextBytes + Utf8.GetByteCount(text));
-                if (pageTextBytes > MaximumExtractedTextBytes) throw Limit();
+                if (pageTextBytes > _maximumTextBytes) throw Limit();
             }
         }
         var scanned = pages.Where(page => string.IsNullOrWhiteSpace(page.Text)).Select(page => page.Number).ToArray();
@@ -160,12 +166,20 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         }
     }
 
+    private static (string Text, bool Visuals) ReadPdfPage(PdfDocument document, int number)
+    {
+        var page = document.GetPage(number);
+        var text = ContentOrderTextExtractor.GetText(page);
+        return (text, page.NumberOfImages > 0 || page.Paths.Count > 0 || string.IsNullOrWhiteSpace(text));
+    }
+
     private static void ParseWord(Stream source, Output output, CancellationToken token)
     {
         using var package = new Package(source, output, token);
-        var document = package.Xml("word/document.xml");
-        var body = document.Root?.Element(Word + "body") ?? throw Invalid();
-        ReadWordBlocks(body.Elements(), "正文", output, token);
+        const string main = "word/document.xml";
+        var bodyBlocks = package.IsStreaming ? package.ReadWordBodyBlocks(main) :
+            (package.Xml(main).Root?.Element(Word + "body") ?? throw Invalid()).Elements();
+        ReadWordBlocks(bodyBlocks, "正文", output, token);
         foreach (var relation in package.Relations("word/document.xml"))
         {
             if (relation.External || !(relation.Type.EndsWith("/header", StringComparison.Ordinal) ||
@@ -256,7 +270,8 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         foreach (var reference in slides)
         {
             token.ThrowIfCancellationRequested();
-            if (++number > MaximumUnits) throw Limit();
+            number = checked(number + 1);
+            if (!output.IsStreaming && number > MaximumUnits) throw Limit();
             var id = (string?)reference.Attribute(Relationship + "id") ?? throw Invalid();
             if (!relations.TryGetValue(id, out var relation) || relation.External) throw Invalid();
             var path = package.Resolve(main, relation.Target);
@@ -290,10 +305,23 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         foreach (var reference in workbook.Document.Root?.Element(Sheet + "sheets")?.Elements(Sheet + "sheet") ?? [])
         {
             token.ThrowIfCancellationRequested();
-            var worksheet = ReadWorksheet(package, reference, workbook.Relations);
-            foreach (var row in ReadWorksheetRows(worksheet.Document, token))
+            var (name, path) = ResolveWorksheet(package, reference, workbook.Relations);
+            var worksheet = output.IsStreaming ? null : package.Xml(path);
+            var rows = worksheet is null ? package.ReadSheetRows(path) : worksheet.Root?.Element(Sheet + "sheetData")?.Elements(Sheet + "row") ?? [];
+            foreach (var row in ReadWorksheetRows(rows, token))
             {
-                var cells = new List<string>();
+                var locator = $"工作表「{name}」第 {row.Number.ToString(CultureInfo.InvariantCulture)} 行";
+                var cells = ReadRowText(row);
+                if (output.IsStreaming) output.AddSequentialText(locator, cells);
+                else output.Add(locator, string.Concat(cells));
+            }
+            if (worksheet is not null && worksheet.Descendants().Any(element => element.Name.LocalName is "drawing" or "legacyDrawing" or "oleObject"))
+            { output.HasUnreadVisuals = true; output.Notice(OfficeVisualNotice); }
+            _ = package.Relations(path);
+
+            IEnumerable<string> ReadRowText(WorksheetRow row)
+            {
+                var previous = false;
                 foreach (var cell in ReadWorksheetCells(row.Element, row.Number, workbook.Strings, token))
                 {
                     var value = cell.Value;
@@ -303,13 +331,13 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
                         value = "公式：" + (formula.Value.Length != 0 ? formula.Value : "共享公式 " + (string?)formula.Attribute("si")) +
                             "\n缓存值：" + (value.Length != 0 ? value : "（没有缓存结果）");
                     }
-                    if (value.Length != 0) cells.Add(cell.Address + "：" + value);
+                    if (value.Length == 0) continue;
+                    if (previous) yield return "\t";
+                    yield return cell.Address + "：";
+                    yield return value;
+                    previous = true;
                 }
-                output.Add($"工作表「{worksheet.Name}」第 {row.Number.ToString(CultureInfo.InvariantCulture)} 行", string.Join("\t", cells));
             }
-            if (worksheet.Document.Descendants().Any(element => element.Name.LocalName is "drawing" or "legacyDrawing" or "oleObject"))
-            { output.HasUnreadVisuals = true; output.Notice(OfficeVisualNotice); }
-            _ = package.Relations(worksheet.Path);
         }
     }
 
@@ -365,25 +393,34 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
                 token.ThrowIfCancellationRequested();
                 return SpreadsheetText(element);
             }).ToArray() ?? [];
-            if (strings.Sum(text => (long)Utf8.GetByteCount(text)) > MaximumExtractedTextBytes) throw Limit();
+            if (!package.IsStreaming && strings.Sum(text => (long)Utf8.GetByteCount(text)) > MaximumExtractedTextBytes) throw Limit();
         }
         return new(document, relations, strings);
     }
 
     private static WorksheetPart ReadWorksheet(Package package, XElement reference, IReadOnlyDictionary<string, PartRelation> relations)
     {
+        var (name, path) = ResolveWorksheet(package, reference, relations);
+        return new(name, path, package.Xml(path));
+    }
+
+    private static (string Name, string Path) ResolveWorksheet(Package package, XElement reference,
+        IReadOnlyDictionary<string, PartRelation> relations)
+    {
         var name = (string?)reference.Attribute("name") ?? "未命名工作表";
         if (name.Length > 256 || name.Any(char.IsControl)) throw Invalid();
         var id = (string?)reference.Attribute(Relationship + "id") ?? throw Invalid();
         if (!relations.TryGetValue(id, out var relation) || relation.External) throw Invalid();
-        var path = package.Resolve("xl/workbook.xml", relation.Target);
-        return new(name, path, package.Xml(path));
+        return (name, package.Resolve("xl/workbook.xml", relation.Target));
     }
 
-    private static IEnumerable<WorksheetRow> ReadWorksheetRows(XDocument worksheet, CancellationToken token, int maximumRow = 1_048_576)
+    private static IEnumerable<WorksheetRow> ReadWorksheetRows(XDocument worksheet, CancellationToken token, int maximumRow = 1_048_576) =>
+        ReadWorksheetRows(worksheet.Root?.Element(Sheet + "sheetData")?.Elements(Sheet + "row") ?? [], token, maximumRow);
+
+    private static IEnumerable<WorksheetRow> ReadWorksheetRows(IEnumerable<XElement> rows, CancellationToken token, int maximumRow = 1_048_576)
     {
         var previousRow = 0;
-        foreach (var row in worksheet.Root?.Element(Sheet + "sheetData")?.Elements(Sheet + "row") ?? [])
+        foreach (var row in rows)
         {
             token.ThrowIfCancellationRequested();
             var rowName = (string?)row.Attribute("r") ?? checked(previousRow + 1).ToString(CultureInfo.InvariantCulture);
@@ -476,19 +513,32 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
     private static AttachmentReadException Limit() => new("attachment_resource_limit", "附件超过本机单次解析上限；请拆分文件后重试，未静默截断正文。");
     private static AttachmentReadException Invalid() => new("attachment_invalid_format", "附件内部结构无效或引用缺失，未将其标为完整读取。");
 
-    private sealed class Output(CancellationToken token)
+    private sealed class Output(CancellationToken token, Action<AttachmentTextUnit, string>? write = null,
+        int maximumTextBytes = MaximumExtractedTextBytes, int maximumUnits = MaximumUnits)
     {
         private long _textBytes;
+        private int _unitCount;
         private readonly List<string> _notices = [];
+        private readonly HashSet<string> _listedNotices = new(StringComparer.Ordinal);
         internal List<AttachmentTextUnit> Units { get; } = [];
+        internal bool IsStreaming => write is not null;
+        internal int UnitCount => _unitCount;
         internal bool HasUnreadVisuals { get; set; }
-        internal void Notice(string text) { if (!_notices.Contains(text, StringComparer.Ordinal)) _notices.Add(text); }
+        internal void Notice(string text) { if (_listedNotices.Add(text)) _notices.Add(text); }
+        internal string PendingNotice => string.Join("；", _notices);
+        internal void AppendRemainingNotice()
+        {
+            if (_notices.Count != 0) AddUnit("读取说明", "", false, HasUnreadVisuals);
+        }
         internal void Add(string locator, string text, bool isOcr = false, bool unreadVisuals = false)
         {
             token.ThrowIfCancellationRequested();
             if (text.Any(character => char.IsControl(character) && character is not '\r' and not '\n' and not '\t')) throw Invalid();
-            _textBytes = checked(_textBytes + Utf8.GetByteCount(text));
-            if (_textBytes > MaximumExtractedTextBytes) throw Limit();
+            if (!IsStreaming)
+            {
+                _textBytes = checked(_textBytes + Utf8.GetByteCount(text));
+                if (_textBytes > maximumTextBytes) throw Limit();
+            }
             HasUnreadVisuals |= unreadVisuals;
             if (text.Length == 0 && !unreadVisuals) return;
             if (text.Length == 0) { AddUnit(locator, string.Empty, isOcr, unreadVisuals); return; }
@@ -501,10 +551,42 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
                 offset += length;
             }
         }
+        internal void AddSequentialText(string locator, IEnumerable<string> fragments)
+        {
+            var buffer = new StringBuilder();
+            var continued = false;
+            foreach (var fragment in fragments)
+            {
+                for (var offset = 0; offset < fragment.Length;)
+                {
+                    token.ThrowIfCancellationRequested();
+                    var count = Math.Min(fragment.Length - offset, MaximumUnitCharacters - buffer.Length);
+                    if (count > 0 && offset + count < fragment.Length && char.IsHighSurrogate(fragment[offset + count - 1]))
+                        count--;
+                    buffer.Append(fragment, offset, count);
+                    offset += count;
+                    if (offset < fragment.Length) Flush();
+                }
+            }
+            if (buffer.Length != 0) Flush();
+
+            void Flush()
+            {
+                Add(continued ? locator + "（续）" : locator, buffer.ToString());
+                continued = true;
+                buffer.Clear();
+            }
+        }
         private void AddUnit(string locator, string text, bool isOcr, bool visuals)
         {
-            if (Units.Count >= MaximumUnits) throw Limit();
-            Units.Add(new(Units.Count + 1, locator, text, isOcr, visuals));
+            if (!IsStreaming && _unitCount >= maximumUnits) throw Limit();
+            var unit = new AttachmentTextUnit(checked(++_unitCount), locator, text, isOcr, visuals);
+            if (write is null) Units.Add(unit);
+            else
+            {
+                write(unit, PendingNotice);
+                _notices.Clear();
+            }
         }
         internal AttachmentParseResult Result(string format) => new(format, Units.AsReadOnly(), _notices.AsReadOnly(), HasUnreadVisuals);
     }
@@ -517,6 +599,8 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
         private readonly Output _output;
         private readonly CancellationToken _token;
         private long _expandedXml;
+        internal bool IsStreaming => _output.IsStreaming;
+        private readonly HashSet<string> _streamedParts = new(StringComparer.OrdinalIgnoreCase);
         internal Package(Stream source, Output output, CancellationToken token)
         {
             _output = output; _token = token;
@@ -534,6 +618,60 @@ public sealed class LocalAttachmentParser : ILocalAttachmentParser
             catch { _zip.Dispose(); throw; }
         }
         internal bool Contains(string path) => _entries.ContainsKey(path);
+        private OfficeXmlWindowStream OpenXmlWindows(string path)
+        {
+            // Follow a part once. Repeated relationships cannot trigger repeated inflation.
+            if (!_streamedParts.Add(path) || !_entries.TryGetValue(path, out var entry)) throw Invalid();
+            if (entry.Length < 1 || entry.CompressedLength < 1) throw Invalid();
+            if (entry.Length > MaximumZipEntryBytes && entry.Length / entry.CompressedLength > 1_000) throw Limit();
+            return new(entry.Open(), entry.Length, _token);
+        }
+        internal IEnumerable<XElement> ReadWordBodyBlocks(string path) =>
+            ReadXmlWindows(path, Word + "document", Word + "body");
+
+        internal IEnumerable<XElement> ReadSheetRows(string path) =>
+            ReadXmlWindows(path, Sheet + "worksheet", Sheet + "sheetData", Sheet + "row");
+
+        private IEnumerable<XElement> ReadXmlWindows(string path, XName root, XName container, XName? record = null)
+        {
+            using var input = OpenXmlWindows(path);
+            using var reader = XmlReader.Create(input, new XmlReaderSettings
+                { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersFromEntities = 0 });
+            if (reader.MoveToContent() != XmlNodeType.Element || reader.LocalName != root.LocalName ||
+                reader.NamespaceURI != root.NamespaceName) throw Invalid();
+            var inRows = false;
+            var sawContainer = false;
+            while (true)
+            {
+                _token.ThrowIfCancellationRequested();
+                input.StartWindow();
+                if (!reader.Read()) break;
+                if (reader.Depth > 128) throw Limit();
+                if (reader.Depth == 1)
+                {
+                    var isContainer = reader.NodeType == XmlNodeType.Element && reader.LocalName == container.LocalName &&
+                        reader.NamespaceURI == container.NamespaceName;
+                    if (isContainer && sawContainer) throw Invalid();
+                    sawContainer |= isContainer;
+                    inRows = isContainer && !reader.IsEmptyElement;
+                }
+                if (reader.NodeType != XmlNodeType.Element) continue;
+                if (inRows && reader.Depth == 2 && (record is null ||
+                    reader.LocalName == record.LocalName && reader.NamespaceURI == record.NamespaceName))
+                {
+                    using var subtree = reader.ReadSubtree();
+                    var row = XElement.Load(subtree, LoadOptions.PreserveWhitespace);
+                    if (row.Descendants().Any(element => element.Ancestors().Skip(125).Any())) throw Limit();
+                    yield return row;
+                }
+                else if (record is not null && reader.LocalName is ("drawing" or "legacyDrawing" or "oleObject"))
+                {
+                    _output.HasUnreadVisuals = true;
+                    _output.Notice(OfficeVisualNotice);
+                }
+            }
+            if (record is null && !sawContainer) throw Invalid();
+        }
         internal XDocument Xml(string path)
         {
             _token.ThrowIfCancellationRequested();

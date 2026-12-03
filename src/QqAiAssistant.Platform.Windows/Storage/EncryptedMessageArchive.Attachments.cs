@@ -46,7 +46,7 @@ public sealed partial class EncryptedMessageArchive
         foreach (var unit in units)
         {
             if (unit.StartOffset != expectedOffset) throw new ArgumentException("Attachment text offsets are incomplete.");
-            if (unit.IsStatusOnly) ValidateVisualStatusCache(manifest, unit);
+            if (unit.IsStatusOnly) ValidateAttachmentStatusCache(manifest, unit);
             expectedOffset = checked(expectedOffset + unit.TextLength);
         }
         var bytes = units.Sum(unit => (long)Encoding.UTF8.GetByteCount(unit.Payload));
@@ -174,7 +174,7 @@ public sealed partial class EncryptedMessageArchive
             try
             {
                 using var payload = JsonDocument.Parse(row[1]!);
-                if (number != 1 || start != 0 || !IsVisualStatusPayload(payload.RootElement))
+                if (number != 1 || start != 0 || !IsStatusPayload(payload.RootElement))
                     throw new InvalidDataException("Invalid attachment status cache.");
             }
             catch (JsonException) { throw new InvalidDataException("Invalid attachment status cache."); }
@@ -182,29 +182,37 @@ public sealed partial class EncryptedMessageArchive
         return new(number, row[1]!, start, length, statusOnly);
     }
 
-    private static void ValidateVisualStatusCache(string manifest, ArchiveAttachmentUnit unit)
+    private static void ValidateAttachmentStatusCache(string manifest, ArchiveAttachmentUnit unit)
     {
         try
         {
             using var metadata = JsonDocument.Parse(manifest);
             using var payload = JsonDocument.Parse(unit.Payload);
             var info = metadata.RootElement;
-            if (info.ValueKind != JsonValueKind.Object ||
-                !info.TryGetProperty("IsStatusOnly", out var only) || only.ValueKind != JsonValueKind.True ||
-                !info.TryGetProperty("HasUnreadVisuals", out var visuals) || visuals.ValueKind != JsonValueKind.True ||
+            if (info.ValueKind != JsonValueKind.Object || !IsStatusPayload(payload.RootElement))
+                throw new ArgumentException("Invalid attachment status cache.");
+            var streamText = IsStreamText(info);
+            if (!info.TryGetProperty("IsStatusOnly", out var only) || only.ValueKind != JsonValueKind.True ||
+                !info.TryGetProperty("HasUnreadVisuals", out var visuals) ||
+                visuals.ValueKind != (streamText ? JsonValueKind.False : JsonValueKind.True) ||
                 !info.TryGetProperty("UnitCount", out var count) || count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out var units) || units != 1 ||
                 !info.TryGetProperty("TextCharacters", out var characters) || characters.ValueKind != JsonValueKind.Number || !characters.TryGetInt64(out var text) || text != 0 ||
                 !info.TryGetProperty("Format", out var format) || format.ValueKind != JsonValueKind.String ||
-                format.GetString() is not ("pdf" or "docx" or "pptx" or "xlsx") ||
-                !IsVisualStatusPayload(payload.RootElement))
-                throw new ArgumentException("Invalid visual attachment status cache.");
+                (streamText ? format.GetString() is not ("txt" or "md" or "csv" or "json" or "pdf" or "docx" or "pptx" or "xlsx")
+                    : format.GetString() is not ("pdf" or "docx" or "pptx" or "xlsx")) ||
+                streamText != IsStreamText(payload.RootElement))
+                throw new ArgumentException("Invalid attachment status cache.");
         }
-        catch (JsonException) { throw new ArgumentException("Invalid visual attachment status cache."); }
+        catch (JsonException) { throw new ArgumentException("Invalid attachment status cache."); }
     }
 
-    private static bool IsVisualStatusPayload(JsonElement value) => value.ValueKind == JsonValueKind.Object &&
+    private static bool IsStreamText(JsonElement value) =>
+        value.TryGetProperty("IsStreamingText", out var streaming) && streaming.ValueKind == JsonValueKind.True;
+
+    private static bool IsStatusPayload(JsonElement value) => value.ValueKind == JsonValueKind.Object &&
         value.TryGetProperty("IsStatusOnly", out var only) && only.ValueKind == JsonValueKind.True &&
-        value.TryGetProperty("HasUnreadVisuals", out var visuals) && visuals.ValueKind == JsonValueKind.True &&
+        value.TryGetProperty("HasUnreadVisuals", out var visuals) &&
+        visuals.ValueKind == (IsStreamText(value) ? JsonValueKind.False : JsonValueKind.True) &&
         value.TryGetProperty("Number", out var number) && number.ValueKind == JsonValueKind.Number && number.TryGetInt32(out var unit) && unit == 1 &&
         value.TryGetProperty("Text", out var text) && text.ValueKind == JsonValueKind.String && text.GetString() == string.Empty &&
         (!value.TryGetProperty("IsOcr", out var ocr) || ocr.ValueKind == JsonValueKind.False);

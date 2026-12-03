@@ -1,8 +1,11 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using System.Text.RegularExpressions;
+using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.Platform.Windows.Storage;
+using QqAiAssistant.Search.Authorization;
 
 namespace QqAiAssistant.App.Services;
 
@@ -11,6 +14,8 @@ public sealed record FullReadProgress(int ProcessedMessages, int TotalMessages, 
 {
     public int ReceivedCharacters { get; init; }
     public string PreviewText { get; init; } = string.Empty;
+    internal int SealedBatchCount { get; init; }
+    internal FullReadPreparationPreview? Preparation { get; init; }
 }
 
 public sealed record FullReadStageTimings
@@ -50,6 +55,8 @@ public sealed record FullReadAiResult(AiCompletion Completion, string Notice, st
     public FullReadStageTimings? StageTimings { get; init; }
     public FullReadReviewSnapshot? ReviewSnapshot { get; init; }
     public FullReadAnswerDraft? AnswerDraft { get; init; }
+    internal FullReadPreparationPreview? StreamingPreparation { get; init; }
+    internal TimeSpan StreamingPlanningDuration { get; init; }
 }
 
 /// <summary>
@@ -79,8 +86,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         var fitted = client is ILocalAiRequestInputLimit limit
             ? planner.WithInputByteBudget(limit.GetPlanningInputByteBudget(planner.InputByteBudget)) : planner;
         return fitted.WithVisualBudget(client as ILocalAiVisualBudget)
-            .WithTokenBudget(client as ILocalAiTokenBudget)
-            .WithParallelSharding(1);
+            .WithTokenBudget(client as ILocalAiTokenBudget);
     }
 
     public FullReadAiService WithClient(ILocalAiClient questionClient) =>
@@ -120,9 +126,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         // Freeze the caller's material selection before the first asynchronous archive read.
         var capturedAttachments = FullReadPlanner.CaptureAttachmentEvidence(attachmentEvidence);
         var capturedConversation = LocalAiRequestSizer.CaptureConversationTurns(conversationTurns);
-        var activePlanner = _client is ILocalAiTokenBudget tokenBudget
-            ? _planner.WithTokenBudget(tokenBudget, model)
-            : _planner;
+        var activePlanner = _planner.WithTokenBudget(_client as ILocalAiTokenBudget, model);
         var plan = await Task.Run(() => activePlanner.Build(generation, question, cancellationToken, capturedConversation,
                 capturedAttachments, workspaceMemory, dynamicContextMemory, questionAfterMaterial),
             cancellationToken).ConfigureAwait(false);
@@ -159,25 +163,81 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
     private bool IsPureVisualEvidence(IReadOnlyList<AiEvidence> batchEvidence) =>
         _client is ILocalAiVisualBudget visual &&
         batchEvidence.Count > 0 &&
-        batchEvidence.All(item => visual.TryGetVisualWeight(item.MessageId, out _, out _));
+        batchEvidence.All(item => item.IsReadOnlyOverlapContext || visual.TryGetVisualWeight(item.MessageId, out _, out _));
 
     public async Task<FullReadAiResult> ExecutePreparedAsync(PreparedFullReadAnswer prepared,
         IProgress<FullReadProgress>? progress = null, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(prepared);
         prepared.BeginExecution(this);
-        try { return await ExecutePreparedCoreAsync(prepared, progress, cancellationToken).ConfigureAwait(false); }
-        catch (OperationCanceledException exception) when (prepared.Budget is { } budget)
+        return await ExecuteWithBudgetAsync(new(prepared.ModelId, prepared.Plan.Question, prepared.Budget,
+            prepared.ReasoningEffort, prepared.ReviewBudgetSettings, Prepared: prepared), progress,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    internal Task<FullReadAiResult> AnswerStreamingAsync(Guid generation, string model, string question,
+        IProgress<FullReadProgress>? progress, CancellationToken cancellationToken,
+        IReadOnlyList<AiConversationTurn>? conversationTurns = null, AiQuestionBudgetSettings? budgetSettings = null,
+        string? reasoningEffort = null, IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null,
+        string? dynamicContextMemory = null, AiQuestionBudgetLedger? questionBudget = null, bool questionAfterMaterial = false,
+        bool meteredByHarness = false,
+        Func<AiEvidence, CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareForMessage = null,
+        Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null,
+        Func<FullReadPlan, bool, CancellationToken, AiAppendSession?>? prepareScopeAppendSession = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(model);
+        cancellationToken.ThrowIfCancellationRequested();
+        var capturedAttachments = FullReadPlanner.CaptureAttachmentEvidence(attachmentEvidence);
+        var capturedConversation = LocalAiRequestSizer.CaptureConversationTurns(conversationTurns);
+        var activePlanner = _planner.WithTokenBudget(_client as ILocalAiTokenBudget, model);
+        var budget = questionBudget ?? (budgetSettings is null ? null : new AiQuestionBudgetLedger(budgetSettings, InputByteUpperBound));
+        var reviewBudgetSettings = budgetSettings ?? (questionBudget?.Settings.TokenLimit > 0 ? questionBudget.Settings : null);
+        return ExecuteWithBudgetAsync(new(model, question.Trim(), meteredByHarness ? null : budget,
+            reasoningEffort, reviewBudgetSettings,
+            Produce: (emit, token) => activePlanner.BuildStreamingAsync(generation, question,
+                prepareForMessage ?? ((_, _) => AsyncEnumerable.Empty<AiEvidence>()), emit, token, capturedConversation,
+                capturedAttachments, workspaceMemory, dynamicContextMemory, questionAfterMaterial, prepareIndependentAttachments),
+            PrepareScopeAppendSession: prepareScopeAppendSession), progress, cancellationToken);
+    }
+
+    private sealed record ReadExecution(string Model, string Question, AiQuestionBudgetLedger? Budget,
+        string? ReasoningEffort, AiQuestionBudgetSettings? ReviewBudgetSettings,
+        PreparedFullReadAnswer? Prepared = null,
+        Func<Func<FullReadPlan, FullReadBatch, CancellationToken, ValueTask>, CancellationToken, Task<FullReadPlan>>? Produce = null,
+        Func<FullReadPlan, bool, CancellationToken, AiAppendSession?>? PrepareScopeAppendSession = null);
+
+    private async Task<FullReadAiResult> ExecuteWithBudgetAsync(ReadExecution execution,
+        IProgress<FullReadProgress>? progress, CancellationToken cancellationToken)
+    {
+        var budget = execution.Budget;
+        try { return await ExecuteCoreAsync(execution, progress, cancellationToken).ConfigureAwait(false); }
+        catch (OperationCanceledException exception) when (budget is not null)
         {
             budget.MarkInterrupted();
             throw new AiQuestionBudgetCanceledException(budget.Snapshot, exception, cancellationToken);
         }
-        catch (AiQuestionBudgetException) { throw; }
-        catch (Exception exception) when (prepared.Budget is { } budget)
+        catch (AiQuestionBudgetException exception) when (budget is not null)
+        {
+            // A parallel reservation error may have been captured while a sibling was still
+            // running. The producer has joined its readers by the time the error surfaces.
+            budget.MarkInterrupted();
+            var status = budget.Snapshot;
+            if (status == exception.BudgetStatus) throw;
+            throw new AiQuestionBudgetException(exception.Code,
+                exception.Message.Replace(exception.BudgetStatus.Summary, "", StringComparison.Ordinal).TrimEnd() +
+                " " + status.Summary, status, exception);
+        }
+        catch (Exception exception) when (budget is not null)
         {
             budget.MarkInterrupted();
             var code = exception is LocalAiException local ? local.Code : "full_read_request_failed";
-            var message = exception is LocalAiException safe ? safe.Message : Error("request_failed").Message;
+            var message = exception switch
+            {
+                NoActiveScopeException or StaleScopeException => "授权范围已变化，全量阅读已停止。",
+                AttachmentReadException attachment => attachment.Message,
+                LocalAiException safe => safe.Message,
+                _ => Error("request_failed").Message
+            };
             throw new AiQuestionBudgetException(code, message + " " + budget.Snapshot.Summary,
                 budget.Snapshot, exception);
         }
@@ -210,9 +270,18 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         var scopedDynamicMemory = batchGroupIds.Count > 0
             ? DynamicContextMemoryFilter.FilterForGroups(plan.DynamicContextMemory, batchGroupIds)
             : plan.DynamicContextMemory;
+        var batchMedia = _client switch
+        {
+            CodexCliAiClient codex => codex.FullReadMaterialOffer(evidence),
+            IHarnessQuestionSession harness => harness.FullReadMaterialOffer(evidence),
+            _ => default
+        };
+        var hasAttachedMaterial = _client is CodexCliAiClient && !batchMedia.Any ||
+            evidence.Any(item => item.FullReadAnchorMessageId is not null || item.LocalAttachment is not null ||
+                _client is ILocalAiVisualBudget visuals && visuals.TryGetVisualWeight(item.MessageId, out _, out _, model));
         return LocalAiRequestSizer.FitConversationTurns(new AiRequest(model,
-            FullReadPrompt.ExtractionQuestion(plan.Background, plan.Question, index + 1, count, Media,
-                directMaterial: _client is CodexCliAiClient && !Media.Any), evidence)
+            FullReadPrompt.ExtractionQuestion(plan.Background, plan.Question, index + 1, count, batchMedia,
+                directMaterial: hasAttachedMaterial), evidence)
             {
                 ConversationTurns = plan.ConversationTurns,
                 ReasoningEffort = reasoningEffort,
@@ -226,14 +295,20 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             }, ConversationFitByteBudget(model));
     }
 
-    private async Task<FullReadAiResult> ExecutePreparedCoreAsync(PreparedFullReadAnswer prepared,
+    private async Task<FullReadAiResult> ExecuteCoreAsync(ReadExecution execution,
         IProgress<FullReadProgress>? progress, CancellationToken cancellationToken)
     {
-        var plan = prepared.Plan;
-        var model = prepared.ModelId;
-        var budget = prepared.Budget;
-        var totalUnits = plan.EvidenceUnitCount;
-        EnsureCurrent(plan, cancellationToken);
+        var prepared = execution.Prepared;
+        FullReadPlan plan = prepared is null ? null! : prepared.Plan;
+        var model = execution.Model;
+        var budget = execution.Budget;
+        var totalUnits = prepared?.Plan.EvidenceUnitCount ?? 0;
+        var plannedCount = prepared?.Plan.Batches.Count ?? 0;
+        var sealedCount = 0;
+        var locallyCheckedBatches = 0;
+        var scopeAppendSession = prepared?.ScopeAppendSession;
+        var planningElapsed = TimeSpan.Zero;
+        FullReadPreparationPreview? streamingPreparation = null;
         var stateGate = new Lock();
         var requestCount = 0;
         var processedMessages = 0;
@@ -242,85 +317,82 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         var correctedQuotes = 0;
         var usage = new AiTokenUsageAccumulator();
         var droppedCitations = 0;
-        var examDates = ExamScheduleEvidence.ForQuestion(plan.Question);
-        var isStandaloneSummary = ChatQuestionRouting.IsStandaloneSummary(plan.Question);
+        var examDates = ExamScheduleEvidence.ForQuestion(execution.Question);
+        var isStandaloneSummary = ChatQuestionRouting.IsStandaloneSummary(execution.Question);
         string? previousUserQuestion = null;
         string? noFindingsAnswer = null;
         var noFindingsAnswerNotice = string.Empty;
         var maxConcurrency = _client is IConcurrentLocalAiClient concurrent && _beforeModelRequest is null
             ? Math.Clamp(concurrent.MaxConcurrentTurns, 1, 4) : 1;
 
-        if (totalUnits == 0)
-            return FinishLocal("当前所选会话和时间内没有已归档消息；不是模型故障。请改变参考时间，或先同步该区段。不会自动扩大范围。",
-                "local_empty_scope");
-        if (plan.TextMessageCount == 0 && plan.AttachmentUnitCount == 0 && !Media.Any)
-            return FinishLocal($"所选范围已归档 {plan.MessageCount} 条消息，但只有图片、附件或其他非文字占位，没有可供总结的文字正文。" +
-                "本题没有可读取的QQ图片或文件（可能是提问时未勾选关联、范围内没有，或当前模型不支持看图），不能据此推测其内容。",
-                "local_no_text");
-        if (plan.Batches.Count == 0 || plan.Batches.Count > MaximumModelRequests)
-            throw Error("resource_limit");
-
         // A long original message may span several batches. Count it as processed only
         // after all of its fragments have completed, not once per fragment or at first sight.
-        var remainingFragments = plan.Batches.SelectMany(batch => batch.Evidence)
-            .Where(evidence => !evidence.IsReadOnlyOverlapContext)
-            .GroupBy(evidence => evidence.MessageId, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+        var remainingFragments = new Dictionary<string, int>(StringComparer.Ordinal);
+        string? openSourceId = null;
         var findings = new List<FullReadFinding>();
         var sections = new List<FullReadFindingSection>();
         var originalBatches = new List<ReviewBatch>();
         var readTiming = default(BatchTiming);
-        var usedParallelBatches = maxConcurrency > 1 && plan.Batches.Count > 1;
+        var usedParallelBatches = false;
         var readPhaseSw = Stopwatch.StartNew();
-        if (usedParallelBatches)
+        if (execution.Produce is { } produce)
         {
-            var batchResults = new BatchReadResult[plan.Batches.Count];
-            await Parallel.ForEachAsync(Enumerable.Range(0, plan.Batches.Count),
-                new ParallelOptions
-                {
-                    MaxDegreeOfParallelism = Math.Min(plan.Batches.Count, maxConcurrency),
-                    CancellationToken = cancellationToken
-                },
-                async (index, batchToken) =>
-                {
-                    EnsureCurrent(plan, batchToken);
-                    var batch = plan.Batches[index];
-                    int currentProcessed;
-                    lock (stateGate) currentProcessed = processedMessages;
-                    progress?.Report(new FullReadProgress(currentProcessed, totalUnits, index + 1,
-                        plan.Batches.Count, "reading"));
-                    var read = await ReadOriginalAsync(index, batch.Evidence, 0, wholeRange: false, batchToken).ConfigureAwait(false);
-                    lock (stateGate)
-                    {
-                        MarkProcessed(batch);
-                        currentProcessed = processedMessages;
-                    }
-                    EnsureCurrent(plan, batchToken);
-                    progress?.Report(new FullReadProgress(currentProcessed, totalUnits, index + 1,
-                        plan.Batches.Count, "reading"));
-                    EnsureCurrent(plan, batchToken);
-                    batchResults[index] = read;
-                }).ConfigureAwait(false);
-            foreach (var read in batchResults)
-                AddRead(read, parallel: true);
+            var streamed = await ReadAsProducedAsync(produce).ConfigureAwait(false);
+            plan = streamed.Plan;
+            EnsureCurrent(plan, cancellationToken);
+            totalUnits = plan.EvidenceUnitCount;
+            if (FinishIfNoMaterial() is { } local) return local;
+            if (streamed.Results.Count != plan.Batches.Count) throw Error("invalid_plan");
+            foreach (var read in streamed.Results)
+                AddRead(read.Value, usedParallelBatches);
         }
         else
         {
-            for (var index = 0; index < plan.Batches.Count; index++)
-            {
-                EnsureCurrent(plan, cancellationToken);
-                var batch = plan.Batches[index];
-                progress?.Report(new FullReadProgress(processedMessages, totalUnits, index + 1,
-                    plan.Batches.Count, "reading"));
-                var read = await ReadOriginalAsync(index, batch.Evidence, 0, wholeRange: plan.Batches.Count == 1,
-                    cancellationToken).ConfigureAwait(false);
-                MarkProcessed(batch);
-                EnsureCurrent(plan, cancellationToken);
-                progress?.Report(new FullReadProgress(processedMessages, totalUnits, index + 1,
-                    plan.Batches.Count, "reading"));
-                EnsureCurrent(plan, cancellationToken);
+            EnsureCurrent(plan, cancellationToken);
+            if (FinishIfNoMaterial() is { } local) return local;
+            if (plannedCount == 0 || plannedCount > MaximumModelRequests)
+                throw Error("resource_limit");
+            foreach (var batch in plan.Batches)
+                foreach (var evidence in batch.Evidence.Where(item => !item.IsReadOnlyOverlapContext))
+                    remainingFragments[evidence.MessageId] = remainingFragments.GetValueOrDefault(evidence.MessageId) + 1;
 
-                AddRead(read, parallel: false);
+            usedParallelBatches = maxConcurrency > 1 && plannedCount > 1;
+            var batchResults = new BatchReadResult[plannedCount];
+            if (usedParallelBatches)
+            {
+                await Parallel.ForEachAsync(Enumerable.Range(0, plannedCount),
+                    new ParallelOptions
+                    {
+                        MaxDegreeOfParallelism = Math.Min(plannedCount, maxConcurrency),
+                        CancellationToken = cancellationToken
+                    }, ReadPreparedBatchAsync).ConfigureAwait(false);
+            }
+            else
+            {
+                for (var index = 0; index < plannedCount; index++)
+                    await ReadPreparedBatchAsync(index, cancellationToken).ConfigureAwait(false);
+            }
+            foreach (var read in batchResults)
+                AddRead(read, usedParallelBatches);
+
+            async ValueTask ReadPreparedBatchAsync(int index, CancellationToken token)
+            {
+                EnsureCurrent(plan, token);
+                var batch = plan.Batches[index];
+                int currentProcessed;
+                lock (stateGate) currentProcessed = processedMessages;
+                progress?.Report(new(currentProcessed, totalUnits, index + 1, plannedCount, "reading"));
+                var read = await ReadOriginalAsync(index, batch.Evidence, 0, plannedCount,
+                    wholeRange: plannedCount == 1, token).ConfigureAwait(false);
+                lock (stateGate)
+                {
+                    MarkProcessed(batch);
+                    currentProcessed = processedMessages;
+                }
+                EnsureCurrent(plan, token);
+                progress?.Report(new(currentProcessed, totalUnits, index + 1, plannedCount, "reading"));
+                EnsureCurrent(plan, token);
+                batchResults[index] = read;
             }
         }
         readPhaseSw.Stop();
@@ -339,7 +411,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             throw Error("invalid_plan");
 
         var arrangement = await ArrangeAsync(model, plan, findings, sections, originalReadParts,
-            prepared.ReasoningEffort, maxConcurrency, CompleteCheckedAsync,
+            execution.ReasoningEffort, maxConcurrency, CompleteCheckedAsync,
             (index, count) => progress?.Report(new FullReadProgress(processedMessages, totalUnits, index, count, "reducing")),
             cancellationToken).ConfigureAwait(false);
         var noFindingsAnswerMs = 0L;
@@ -370,13 +442,184 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         var result = Finish(findings, arrangement, stageTimings);
         return result with
         {
-            ReviewSnapshot = CreateReviewSnapshot(prepared, result, originalBatches, ReadMediaSourceIds())
+            ReviewSnapshot = CreateReviewSnapshot(plan, execution.ReviewBudgetSettings, result, originalBatches, ReadMediaSourceIds()),
+            StreamingPreparation = streamingPreparation,
+            StreamingPlanningDuration = planningElapsed
         };
+
+        FullReadAiResult? FinishIfNoMaterial()
+        {
+            if (totalUnits == 0)
+                return FinishLocal("当前所选会话和时间内没有已归档消息；不是模型故障。请改变参考时间，或先同步该区段。不会自动扩大范围。",
+                    "local_empty_scope");
+            if (plan.TextMessageCount == 0 && plan.AttachmentUnitCount == 0 && !Media.Any)
+                return FinishLocal($"所选范围已归档 {plan.MessageCount} 条消息，但只有图片、附件或其他非文字占位，没有可供总结的文字正文。" +
+                    "本题没有可读取的QQ图片或文件（可能是提问时未勾选关联、范围内没有，或当前模型不支持看图），不能据此推测其内容。",
+                    "local_no_text");
+            return null;
+        }
+
+        async Task<(FullReadPlan Plan, SortedDictionary<int, BatchReadResult> Results)> ReadAsProducedAsync(
+            Func<Func<FullReadPlan, FullReadBatch, CancellationToken, ValueTask>, CancellationToken, Task<FullReadPlan>> produce)
+        {
+            using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            var active = new List<Task<(int Index, BatchReadResult Read)>>(maxConcurrency);
+            var ordered = new SortedDictionary<int, BatchReadResult>();
+            ExceptionDispatchInfo? firstFailure = null;
+            var plannedRequests = 0;
+            long inputs = 0;
+            long outputs = 0;
+            var planningSw = Stopwatch.StartNew();
+            progress?.Report(new(0, 0, 0, 0, "loading"));
+
+            try
+            {
+                // Keeping the producer off the UI thread also permits synchronous archive enumeration.
+                var finalPlan = await Task.Run(() => produce(EmitAsync, stop.Token), stop.Token).ConfigureAwait(false);
+                EnsureCurrent(finalPlan, stop.Token);
+                if (finalPlan.Batches.Count != sealedCount) throw Error("invalid_plan");
+                planningElapsed = planningSw.Elapsed;
+                Volatile.Write(ref plannedCount, sealedCount);
+                lock (stateGate)
+                {
+                    totalUnits = finalPlan.EvidenceUnitCount;
+                    CloseOpenSource();
+                }
+                var settings = budget?.Settings ?? execution.ReviewBudgetSettings;
+                streamingPreparation = new FullReadPreparationPreview(totalUnits, plannedCount, plannedRequests,
+                    inputs, outputs, plannedRequests > 1, settings?.TokenLimit, settings?.MaximumOutputTokens)
+                {
+                    MayComposeNoFindingsAnswer = plannedRequests != 0 && !isStandaloneSummary
+                };
+                ReportStreamProgress(0, "planned", streamingPreparation);
+                while (active.Count > 0)
+                    await CollectOneAsync().ConfigureAwait(false);
+                EnsureCurrent(finalPlan, stop.Token);
+                return (finalPlan, ordered);
+            }
+            catch (Exception exception)
+            {
+                RecordFailure(exception);
+                // A producer error also shuts down reads already in flight. Drain them before the
+                // view model disposes its scoped media and provider session.
+                try { await Task.WhenAll(active).ConfigureAwait(false); }
+                catch { }
+                firstFailure!.Throw();
+                throw;
+            }
+
+            async ValueTask EmitAsync(FullReadPlan stagePlan, FullReadBatch batch, CancellationToken token)
+            {
+                EnsureCurrent(stagePlan, token);
+                if (batch.Index != sealedCount + 1) throw Error("invalid_plan");
+                if (batch.Index > MaximumModelRequests) throw Error("resource_limit");
+                plan ??= stagePlan;
+                var final = batch.CutReason == FullReadCutReason.EndOfMaterials;
+                if (final) Volatile.Write(ref plannedCount, batch.Index);
+                lock (stateGate)
+                {
+                    totalUnits = Math.Max(totalUnits, stagePlan.EvidenceUnitCount);
+                    sealedCount = batch.Index;
+                    foreach (var evidence in batch.Evidence.Where(item => !item.IsReadOnlyOverlapContext))
+                    {
+                        if (!string.Equals(openSourceId, evidence.MessageId, StringComparison.Ordinal))
+                        {
+                            CloseOpenSource();
+                            if (remainingFragments.ContainsKey(evidence.MessageId)) throw Error("invalid_plan");
+                            openSourceId = evidence.MessageId;
+                        }
+                        remainingFragments[evidence.MessageId] = remainingFragments.GetValueOrDefault(evidence.MessageId) + 1;
+                    }
+                }
+                ReportStreamProgress(batch.Index, "prepared_segment");
+                var wholeRange = final && batch.Index == 1;
+                if (batch.Index == 1)
+                    scopeAppendSession = execution.PrepareScopeAppendSession?.Invoke(stagePlan, wholeRange, token);
+                if (stagePlan.TextMessageCount == 0 && !batch.HasAttachedMaterial && !Media.Any)
+                {
+                    locallyCheckedBatches++;
+                    lock (stateGate) MarkProcessed(batch);
+                    ordered.Add(batch.Index, new([], 0, default));
+                    return;
+                }
+
+                // At most one sealed batch can wait on active readers. A worker slot is held only
+                // by a fully prepared batch, never by a task waiting on the media producer.
+                if (active.Count == maxConcurrency)
+                    await CollectOneAsync().ConfigureAwait(false);
+                EnsureCurrent(stagePlan, token);
+                var countForPrompt = wholeRange ? 1 : Volatile.Read(ref plannedCount);
+                var request = OriginalRequest(stagePlan, model, batch.Index - 1, batch.Evidence,
+                    countForPrompt, execution.ReasoningEffort);
+                if (budget is not null) request = request with { MaximumOutputTokens = budget.Settings.MaximumOutputTokens };
+                inputs = checked(inputs + (budget?.InputReservation(request) ??
+                    checked(InputByteUpperBound(request) + AiQuestionBudgetSettings.InputFramingReserve)));
+                if ((budget?.Settings ?? execution.ReviewBudgetSettings) is { } settings)
+                    outputs = checked(outputs + settings.MaximumOutputTokens);
+                plannedRequests++;
+                usedParallelBatches |= active.Any(task => !task.IsCompleted);
+                active.Add(ReadBatchAsync(batch, countForPrompt, wholeRange, token));
+            }
+
+            async Task<(int Index, BatchReadResult Read)> ReadBatchAsync(FullReadBatch batch,
+                int countForPrompt, bool wholeRange, CancellationToken token)
+            {
+                try
+                {
+                    ReportStreamProgress(batch.Index, "reading");
+                    var result = await ReadOriginalAsync(batch.Index - 1, batch.Evidence, 0,
+                        countForPrompt, wholeRange, token).ConfigureAwait(false);
+                    lock (stateGate) MarkProcessed(batch);
+                    EnsureCurrent(plan, token);
+                    ReportStreamProgress(batch.Index, "reading");
+                    return (batch.Index, result);
+                }
+                catch (Exception exception)
+                {
+                    RecordFailure(exception);
+                    throw;
+                }
+            }
+
+            async Task CollectOneAsync()
+            {
+                var finished = await Task.WhenAny(active).ConfigureAwait(false);
+                var result = await finished.ConfigureAwait(false);
+                active.Remove(finished);
+                ordered.Add(result.Index, result.Read);
+            }
+
+            void RecordFailure(Exception exception)
+            {
+                if (Interlocked.CompareExchange(ref firstFailure, ExceptionDispatchInfo.Capture(exception), null) is null)
+                    stop.Cancel();
+            }
+
+            void CloseOpenSource()
+            {
+                if (openSourceId is { } source && remainingFragments[source] == 0)
+                    processedMessages++;
+                openSourceId = null;
+            }
+        }
+
+        void ReportStreamProgress(int index, string stage, FullReadPreparationPreview? preview = null)
+        {
+            FullReadProgress update;
+            lock (stateGate)
+                update = new(processedMessages, totalUnits, index, Volatile.Read(ref plannedCount), stage)
+                {
+                    SealedBatchCount = sealedCount,
+                    Preparation = preview
+                };
+            progress?.Report(update);
+        }
 
         void MarkProcessed(FullReadBatch batch)
         {
             foreach (var evidence in batch.Evidence)
-                if (!evidence.IsReadOnlyOverlapContext && --remainingFragments[evidence.MessageId] == 0)
+                if (!evidence.IsReadOnlyOverlapContext && --remainingFragments[evidence.MessageId] == 0 &&
+                    !string.Equals(evidence.MessageId, openSourceId, StringComparison.Ordinal))
                     processedMessages++;
         }
 
@@ -497,10 +740,9 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         }
 
         async Task<BatchReadResult> ReadOriginalAsync(int index, IReadOnlyList<AiEvidence> evidence,
-            int depth, bool wholeRange, CancellationToken localToken)
+            int depth, int count, bool wholeRange, CancellationToken localToken)
         {
-            var count = wholeRange ? plan.Batches.Count : Math.Max(2, plan.Batches.Count);
-            var scopeSession = wholeRange && depth == 0 ? prepared.ScopeAppendSession : null;
+            var scopeSession = wholeRange && depth == 0 ? scopeAppendSession : null;
             // The CLI pool bounds retained threads. Media-equipped clients and question-bound
             // harness clients are released after answering and review reopens their text-only base.
             var keepBatchSession = _client is CodexCliAiClient && ReferenceEquals(_client, ReviewClient);
@@ -508,37 +750,47 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             var retainSession = false;
             try
             {
-                var request = OriginalRequest(plan, model, index, evidence, count, prepared.ReasoningEffort, batchSession);
+                var request = OriginalRequest(plan, model, index, evidence, count, execution.ReasoningEffort, batchSession);
                 AiCompletion response;
                 long extractionMs;
                 int extractionAttempts;
                 try
                 {
-                    (response, extractionMs, extractionAttempts) = await CompleteExtractionTimedAsync(request, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
+                    (response, extractionMs, extractionAttempts) = await CompleteExtractionTimedAsync(request, index + 1, Volatile.Read(ref plannedCount), localToken).ConfigureAwait(false);
                 }
                 catch (LocalAiException exception) when (exception.Code is "full_read_output_limit" or "full_read_input_too_large" &&
-                    depth < MaximumOutputSplitDepth && evidence.Count(item => !item.IsReadOnlyOverlapContext) >= 2)
+                    depth < MaximumOutputSplitDepth)
                 {
-                    var (leftEvidence, rightEvidence) = FullReadPlanner.SplitEvidence(evidence,
-                        items => Fits(ApplyBudget(OriginalRequest(plan, model, index, items, Math.Max(2, plan.Batches.Count),
-                            prepared.ReasoningEffort), budget)), plan.Sources);
+                    var partialCount = count == 1 ? 0 : count;
+                    bool FitsPart(IReadOnlyList<AiEvidence> items) => Fits(ApplyBudget(
+                        OriginalRequest(plan, model, index, items, partialCount, execution.ReasoningEffort), budget));
+                    var split = evidence.Count(item => !item.IsReadOnlyOverlapContext) >= 2
+                        ? FullReadPlanner.SplitEvidence(evidence, FitsPart, plan.Sources)
+                        : exception.Code == "full_read_input_too_large" && !IsPureVisualEvidence(evidence)
+                            ? FullReadPlanner.SplitSingleTextEvidence(evidence, FitsPart)
+                            : null;
+                    if (split is not { } parts) throw;
+                    var (leftEvidence, rightEvidence) = parts;
                     BatchReadResult left;
                     BatchReadResult right;
-                    if (maxConcurrency > 1)
+                    // A live batch owns one reader slot through retries. Its child reads run in
+                    // order so recursive fallback cannot multiply concurrent model calls.
+                    var splitInParallel = execution.Produce is null && maxConcurrency > 1;
+                    if (splitInParallel)
                     {
                         var halves = await Task.WhenAll(
-                            ReadOriginalAsync(index, leftEvidence, depth + 1, wholeRange: false, localToken),
-                            ReadOriginalAsync(index, rightEvidence, depth + 1, wholeRange: false, localToken)).ConfigureAwait(false);
+                            ReadOriginalAsync(index, leftEvidence, depth + 1, partialCount, wholeRange: false, localToken),
+                            ReadOriginalAsync(index, rightEvidence, depth + 1, partialCount, wholeRange: false, localToken)).ConfigureAwait(false);
                         left = halves[0];
                         right = halves[1];
                     }
                     else
                     {
-                        left = await ReadOriginalAsync(index, leftEvidence, depth + 1, wholeRange: false, localToken).ConfigureAwait(false);
-                        right = await ReadOriginalAsync(index, rightEvidence, depth + 1, wholeRange: false, localToken).ConfigureAwait(false);
+                        left = await ReadOriginalAsync(index, leftEvidence, depth + 1, partialCount, wholeRange: false, localToken).ConfigureAwait(false);
+                        right = await ReadOriginalAsync(index, rightEvidence, depth + 1, partialCount, wholeRange: false, localToken).ConfigureAwait(false);
                     }
                     return new([.. left.Batches, .. right.Batches], left.CorrectedQuotes + right.CorrectedQuotes,
-                        maxConcurrency > 1 ? BatchTiming.CombineParallel(left.Timing, right.Timing)
+                        splitInParallel ? BatchTiming.CombineParallel(left.Timing, right.Timing)
                             : BatchTiming.CombineSequential(left.Timing, right.Timing));
                 }
 
@@ -560,7 +812,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                     if (repair is null) throw;
                     EnsureCurrent(plan, localToken);
                     var repairRequest = repair.CreateRequest(request);
-                    var (correction, repairElapsedMs) = await CompleteTimedAsync(repairRequest, index + 1, plan.Batches.Count, localToken).ConfigureAwait(false);
+                    var (correction, repairElapsedMs) = await CompleteTimedAsync(repairRequest, index + 1, Volatile.Read(ref plannedCount), localToken).ConfigureAwait(false);
                     quoteRepairMs += repairElapsedMs;
                     quoteRepairRequests++;
                     quoteRepairTokens += correction.Usage?.TotalTokens ?? 0;
@@ -595,7 +847,13 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             EnsureCurrent(plan, cancellationToken);
             return new FullReadAiResult(new AiCompletion(answer, AiCompletionStatus.Completed, reason),
                 plan.Notice + "本次仅在本机检查范围，没有调用模型或发送原文。", string.Empty,
-                totalUnits, processedMessages, 0) { BudgetStatus = budget?.Snapshot };
+                totalUnits, processedMessages, 0)
+            {
+                BudgetStatus = budget?.Snapshot,
+                PlannedBatchCount = plan.Batches.Count,
+                StreamingPreparation = streamingPreparation,
+                StreamingPlanningDuration = planningElapsed
+            };
         }
 
         HashSet<string> ReadMediaSourceIds()
@@ -642,11 +900,12 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 plan.Sources[id].SourceLabel ?? $"[message_id:{id}]"));
             var notice = CoverageNotice(plan, processedMessages, originalReadParts) +
                 $"，共 {requestCount} 次模型请求。" +
+                (locallyCheckedBatches == 0 ? "" : $"其中 {locallyCheckedBatches} 段只有占位消息，由本机检查。") +
                 $"已提取 {completeFindings.Count} 项并列入回答。模型仍可能遗漏或误解信息。" +
                 noFindingsAnswerNotice +
                 (hasUnverifiedDate ? ExamScheduleEvidence.UnverifiedDateNotice : "") +
                 (correctedQuotes == 0 ? "" : $"其中 {correctedQuotes} 处摘录经一次原文核对后通过逐字校验；这不等于整条结论已经过人工核实。") +
-                "使用保守输入字节预算分段，不表示已验证服务的百万 token 上限。" + DroppedCitationNotice(droppedCitations);
+                DroppedCitationNotice(droppedCitations);
             progress?.Report(new FullReadProgress(processedMessages, totalUnits,
                 plan.Batches.Count, plan.Batches.Count, "complete"));
             EnsureCurrent(plan, cancellationToken);
@@ -669,7 +928,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         async Task<AiCompletion> CompleteCheckedAsync(AiRequest request, int batchIndex, int batchCount, CancellationToken localToken)
         {
             EnsureCurrent(plan, localToken);
-            request = ApplyBudget(request with { ReasoningEffort = prepared.ReasoningEffort }, budget);
+            request = ApplyBudget(request with { ReasoningEffort = execution.ReasoningEffort }, budget);
             if (!Fits(request)) throw Error("input_too_large");
             int currentProcessed;
             lock (stateGate)
@@ -690,7 +949,8 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 (_, FullReadResponseKind.NoFindingsAnswer) => ("no_findings_answer", "no_findings_answer"),
                 _ => ("waiting_model", "streaming")
             };
-            progress?.Report(new(currentProcessed, totalUnits, batchIndex, batchCount, waitingStage));
+            progress?.Report(new(currentProcessed, totalUnits, batchIndex, batchCount, waitingStage)
+                { SealedBatchCount = Volatile.Read(ref sealedCount) });
             EnsureCurrent(plan, localToken);
             // This measures the full uncached request. Provider cache discounts
             // never reduce the per-question allowance or its input reservation.
@@ -702,8 +962,11 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 requestCount++;
             }
             AiCompletion completion;
+            var dispatched = false;
             try
             {
+                EnsureCurrent(plan, localToken);
+                dispatched = true;
                 if (_client is IStreamingLocalAiClient streaming)
                 {
                     var accepting = 1;
@@ -720,6 +983,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                         progress?.Report(new(snapshotProcessed, totalUnits, batchIndex, batchCount, streamingStage)
                         {
                             ReceivedCharacters = update.ReceivedCharacters,
+                            SealedBatchCount = Volatile.Read(ref sealedCount),
                             // The response is an unvalidated JSON contract, never a user-facing draft.
                             PreviewText = string.Empty
                         });
@@ -732,19 +996,28 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             }
             catch (OperationCanceledException)
             {
-                if (budgetHandle is { } canceledHandle) budget?.MarkInterrupted(canceledHandle);
+                if (!dispatched)
+                    ReleaseUndispatched();
+                else if (budgetHandle is { } canceledHandle)
+                    budget?.MarkInterrupted(canceledHandle);
                 throw;
             }
             catch (LocalAiException exception)
             {
-                if (budgetHandle is { } failedHandle) budget?.MarkInterrupted(failedHandle);
+                if (exception.RejectedBeforeDispatch)
+                    ReleaseUndispatched();
+                else if (budgetHandle is { } failedHandle)
+                    budget?.MarkInterrupted(failedHandle);
                 EnsureCurrent(plan, localToken);
                 if (exception.Code is "full_read_invalid_findings" or "full_read_invalid_arrangement") throw;
                 throw Error(ClientFailure(exception.Code));
             }
             catch
             {
-                if (budgetHandle is { } failedHandle) budget?.MarkInterrupted(failedHandle);
+                if (!dispatched)
+                    ReleaseUndispatched();
+                else if (budgetHandle is { } failedHandle)
+                    budget?.MarkInterrupted(failedHandle);
                 EnsureCurrent(plan, localToken);
                 throw Error("request_failed");
             }
@@ -753,6 +1026,15 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             lock (stateGate) usage.Add(completion?.Usage);
             if (budgetHandle is { } completedHandle) budget?.Complete(completedHandle, completion?.Usage);
             return EnsureCompleted(completion);
+
+            void ReleaseUndispatched()
+            {
+                lock (stateGate)
+                {
+                    if (budgetHandle is { } undispatched) budget?.ReleaseUndispatched(undispatched);
+                    requestCount--;
+                }
+            }
         }
     }
 
@@ -816,8 +1098,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             {
                 if (tokenBudget.GetInputTokenUpperBound(request) > tokenBudget.GetInputTokenLimit(request))
                     return false;
-                return _client is not ILocalAiRequestInputSizer tokenSizer ||
-                    tokenSizer.GetInputUtf8ByteUpperBound(request) <= tokenBudget.GetMaxWireUtf8Bytes(request.ModelId);
+                return tokenBudget.GetWireInputUtf8Bytes(request) <= tokenBudget.GetMaxWireUtf8Bytes(request.ModelId);
             }
             // Explicit review can use space above the extraction planning target.
             var genericLimit = request.IsEvidenceReview ? LocalAiRequestSizer.MaximumInputUtf8Bytes

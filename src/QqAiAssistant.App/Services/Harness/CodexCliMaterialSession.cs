@@ -12,6 +12,11 @@ public sealed class CodexCliMaterialSession : IDisposable
     private readonly HarnessMaterialSetHandle _handle;
     private readonly HarnessQuestionImageMaterials _images;
     private readonly HarnessFileMaterialSource? _files;
+    private readonly HashSet<string> _imageGroups;
+    private readonly HashSet<string> _fileGroups;
+    private readonly bool _hasExplicitFiles;
+    private readonly Lock _scopeGate = new();
+    private readonly HashSet<HarnessMaterialSetHandle> _activeScopes = [];
     private bool _disposed;
 
     private CodexCliMaterialSession(HarnessMaterialMcpServer server, HarnessMaterialSetHandle handle,
@@ -21,14 +26,47 @@ public sealed class CodexCliMaterialSession : IDisposable
         _handle = handle;
         _images = images;
         _files = files;
+        _imageGroups = images.Items.Select(item => item.GroupId).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        _fileGroups = files?.Items.Select(item => item.GroupId).OfType<string>().ToHashSet(StringComparer.Ordinal) ?? [];
+        _hasExplicitFiles = files?.Items.Any(item => item.IsExplicitAttachment) == true;
         Tools = new CodexCliMaterialTools(handle.Url, token, mediaOffer,
             () => _images.Status.DeliveredSourceIds,
-            files is null ? null : () => files.ReturnedSourceMessageIds);
+            files is null ? null : () => files.ReturnedSourceMessageIds)
+        {
+            DescribeScope = ScopedOffer,
+            OpenScope = OpenScoped
+        };
     }
 
     public CodexCliMaterialTools Tools { get; }
     public HarnessFileReadStatus FileStatus => _files?.ReadStatus ?? HarnessFileReadStatus.Empty;
     public HarnessImageReadStatus ImageStatus => _images.Status;
+
+    private HarnessMediaOffer ScopedOffer(IReadOnlySet<string> groupIds)
+    {
+        var files = _hasExplicitFiles || groupIds.Overlaps(_fileGroups);
+        return new(groupIds.Overlaps(_imageGroups), files, files && _files?.SupportsPageImages == true);
+    }
+
+    private ScopedCodexCliMaterialTools? OpenScoped(IReadOnlySet<string> groupIds)
+    {
+        lock (_scopeGate)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            var offer = ScopedOffer(groupIds);
+            if (!offer.Any) return null;
+            var imageView = offer.Images || offer.PageImages
+                ? new HarnessImageMaterialView(_images, id => id, allowedGroupIds: groupIds)
+                : null;
+            var fileView = offer.Files && _files is { } files
+                ? new HarnessFileMaterialView(files, id => id, offer.PageImages ? imageView : null, allowedGroupIds: groupIds)
+                : null;
+            var handle = _server.RegisterInlineImageSet(_handle.ScopeGeneration, offer.Images ? imageView : null, fileView);
+            _activeScopes.Add(handle);
+            return new ScopedCodexCliMaterialTools(new CodexCliMaterialTools(handle.Url, Tools.BearerToken, offer),
+                () => CloseScope(handle));
+        }
+    }
 
     internal static async Task<CodexCliMaterialSession> OpenAsync(HarnessMaterialMcpServer server, string token, Guid generation,
         HarnessImageMaterialSource? images, HarnessFileMaterialSource? files, Func<bool> isActive, CancellationToken cancellation)
@@ -59,9 +97,29 @@ public sealed class CodexCliMaterialSession : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        try { _server.Revoke(_handle); } catch (Exception error) when (error is ObjectDisposedException or ArgumentException or HarnessMaterialReadException) { }
+        HarnessMaterialSetHandle[] active;
+        lock (_scopeGate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            active = _activeScopes.ToArray();
+            _activeScopes.Clear();
+        }
+        foreach (var handle in active) Revoke(handle);
+        Revoke(_handle);
         _images.Dispose();
+    }
+
+    private void CloseScope(HarnessMaterialSetHandle handle)
+    {
+        lock (_scopeGate)
+            if (!_activeScopes.Remove(handle)) return;
+        Revoke(handle);
+    }
+
+    private void Revoke(HarnessMaterialSetHandle handle)
+    {
+        try { _server.Revoke(handle); }
+        catch (Exception error) when (error is ObjectDisposedException or ArgumentException or HarnessMaterialReadException) { }
     }
 }

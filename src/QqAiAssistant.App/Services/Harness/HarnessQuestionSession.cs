@@ -8,6 +8,8 @@ public sealed record HarnessQuestionOptions(Guid ScopeGeneration, string ModelId
 {
     public HarnessImageMaterialSource? ImageMaterials { get; init; }
     public HarnessFileMaterialSource? FileMaterials { get; init; }
+    internal bool FullReadArchive { get; init; }
+    internal Func<string, HarnessImageAsset?>? FullReadImageLookup { get; init; }
     // Empty for routing. Otherwise only explicitly captured attachments or mentioned cards are eligible.
     internal IReadOnlySet<string>? ExplicitInputIds { get; init; }
     public bool EnablePublicWeb { get; init; }
@@ -40,6 +42,7 @@ public interface IHarnessQuestionSession : IStreamingLocalAiClient, ILocalAiRequ
     HarnessFileReadStatus FileReadStatus => HarnessFileReadStatus.Empty;
     IReadOnlySet<string> ReadFileSourceIds => new HashSet<string>(StringComparer.Ordinal);
     HarnessMediaOffer MediaOffer => new(ImageReadStatus.CandidateImages > 0, FileReadStatus.CandidateFiles > 0, false);
+    HarnessMediaOffer FullReadMaterialOffer(IReadOnlyList<AiEvidence> evidence) => MediaOffer;
     Task<string?> CompactHistoryAsync(IReadOnlyList<AiConversationTurn> olderHistory,
         CancellationToken cancellationToken = default);
 }

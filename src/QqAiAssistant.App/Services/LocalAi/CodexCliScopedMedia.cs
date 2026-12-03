@@ -9,7 +9,7 @@ using QqAiAssistant.App.Services;
 namespace QqAiAssistant.App.Services.LocalAi;
 
 /// <summary>Stages every authorized QQ image and file of this question for the direct CLI, which has no reading tools.</summary>
-internal sealed class CodexCliScopedMedia : IDisposable
+internal sealed partial class CodexCliScopedMedia : IDisposable
 {
     private const int ReadPageBytes = 5000;
     private static readonly Regex Citation = new(@"\[message_id:([^\[\]\r\n]+)\]",
@@ -259,7 +259,8 @@ internal sealed class CodexCliScopedMedia : IDisposable
         var origin = QqOrigin(file.SourceMessageId, file.SourceLabel, file.SentAtUtc, file.DisplayName, "file", file.ElementPosition);
         var label = CleanLabel(file.SourceLabel + " · " + file.DisplayName + " · " + page.Locator);
         var detail = $"\n[本段来自 QQ 文件「{file.DisplayName}」第 {page.UnitNumber}/{page.TotalUnits} 段。]";
-        _evidence.Add(new(id, text.Replace('\0', '�') + detail, label, origin.Metadata));
+        _evidence.Add(new(id, text.Replace('\0', '�') + detail, label, origin.Metadata)
+            { FullReadAnchorMessageId = origin.MessageId });
         _qqOrigins.Add(id, origin);
         FileUnits++;
     }
@@ -270,10 +271,12 @@ internal sealed class CodexCliScopedMedia : IDisposable
         var id = "attachment_" + imageId + "_1";
         if (!_ids.Add(id) || _images.Any(image => image.SourceEvidenceId == id)) return null;
         var asset = new HarnessImageAsset(imageId, id, captured.MimeType, captured.EncodedBytes,
-            captured.InputTokenUpperBound, captured.Notice) { QqSource = captured.QqSource };
+            captured.InputTokenUpperBound, captured.Notice)
+        { QqSource = captured.QqSource, PixelWidth = captured.PixelWidth, PixelHeight = captured.PixelHeight };
         _ownedImages.Add(asset);
         _images.Add(asset);
-        _evidence.Add(new(id, text, label, origin?.Metadata) { LocalAttachment = local });
+        _evidence.Add(new(id, text, label, origin?.Metadata)
+            { LocalAttachment = local, FullReadAnchorMessageId = origin?.MessageId });
         if (origin is { } value) _qqOrigins.Add(id, value);
         return id;
     }
@@ -311,10 +314,13 @@ internal sealed class CodexCliScopedMedia : IDisposable
         return pdfPages == 0 ? notice : $"{notice}另发送了 {pdfPages} 页扫描版 PDF 的页面画面。";
     }
 
-    internal string FileNotice => CandidateFiles == 0 && _fileCatalogComplete && _fileFailures == 0 ? string.Empty :
+    internal string FileNotice => (CandidateFiles == 0 && _fileCatalogComplete && _fileFailures == 0 ? string.Empty :
         $"所选范围共 {CandidateFiles} 个 QQ 文件，逐段读取后提供了 {FileUnits} 个文字分段。" +
         (_fileCatalogComplete ? "" : "文件目录未完整列出。") +
-        (_fileFailures == 0 ? "" : $"有 {_fileFailures} 个文件读取未完成，其内容模型没有看到。");
+        (_fileFailures == 0 ? "" : $"有 {_fileFailures} 个文件读取未完成，缺失的内容未提供给模型。")) +
+        (_streamFailedFileDescriptions.Count == 0 ? "" :
+            "未完整读取的文件包括" + string.Join("、", _streamFailedFileDescriptions) + "。") +
+        (_unmatchedCatalogItems == 0 ? "" : $"有 {_unmatchedCatalogItems} 项未与本轮归档原文对齐，已按目录记录单独检查。");
 
     internal AnswerSourceMap? CaptureAnswerSourceMap() => _qqOrigins.Count == 0 ? null : new(_qqOrigins);
 
@@ -361,7 +367,9 @@ internal sealed class CodexCliScopedMedia : IDisposable
 
     public void Dispose()
     {
+        _streamImages.Clear();
         foreach (var image in _ownedImages) image.Dispose();
         _ownedImages.Clear();
+        _streamSpool?.Dispose();
     }
 }

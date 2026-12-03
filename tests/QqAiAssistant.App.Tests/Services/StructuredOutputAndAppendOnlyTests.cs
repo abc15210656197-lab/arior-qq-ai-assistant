@@ -272,15 +272,14 @@ public sealed class StructuredOutputAndAppendOnlyTests
     }
 
     // -------------------------------------------------------------------------
-    // Upgrade 3: 600K planning input budget cap without hard per-group isolation
+    // Planning target depends on the effective model window.
     // -------------------------------------------------------------------------
 
     [Fact]
-    public void OneMillionWindowPlanningBudgetIsCappedAt600KWithoutPerGroupHardIsolation()
+    public void PlanningTargetFitsTheEffectiveWindowAndStopsAtSixHundredThousand()
     {
-        Assert.Equal(600_000, RequestTokenEstimator.PlanningInputTokenBudget1M);
-        Assert.Equal(600_000, RequestTokenEstimator.PlanningInputTokenBudgetForCodex(CodexCliAiClient.ModelId));
-        Assert.Equal(600_000, RequestTokenEstimator.PlanningInputTokenBudgetForCodex("gpt-6-luna"));
+        Assert.Equal(600_000, RequestTokenEstimator.PlanningInputTokenBudgetForWindow(1_000_000));
+        Assert.InRange(RequestTokenEstimator.PlanningInputTokenBudgetForWindow(475_000), 1, 474_999);
     }
 
     // -------------------------------------------------------------------------

@@ -141,12 +141,15 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
 
     internal Task<HarnessBudgetCall> BeginCallWithImagesAsync(HarnessQuestionLease lease, string callId,
         HarnessProviderRequestKind kind, ReadOnlyMemory<byte> utf8Json, IReadOnlyList<HarnessScopedImageInjection> images,
-        CancellationToken cancellationToken, bool textOnly = false, int? maximumOutputTokens = null) =>
-        BeginCallCoreAsync(lease, callId, kind, utf8Json, images, cancellationToken, textOnly, maximumOutputTokens);
+        CancellationToken cancellationToken, bool textOnly = false, int? maximumOutputTokens = null,
+        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, bool estimateTextTokens = false) =>
+        BeginCallCoreAsync(lease, callId, kind, utf8Json, images, cancellationToken, textOnly, maximumOutputTokens,
+            fullReadImages, estimateTextTokens);
 
     private async Task<HarnessBudgetCall> BeginCallCoreAsync(HarnessQuestionLease lease, string callId,
         HarnessProviderRequestKind kind, ReadOnlyMemory<byte> utf8Json, IReadOnlyList<HarnessScopedImageInjection> images,
-        CancellationToken cancellationToken, bool textOnly, int? maximumOutputTokens = null)
+        CancellationToken cancellationToken, bool textOnly, int? maximumOutputTokens = null,
+        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, bool estimateTextTokens = false)
     {
         Own(lease);
         if (!HarnessQuestionBinding.Identifier(callId)) throw new ArgumentException("Invalid model call identifier.", nameof(callId));
@@ -165,7 +168,9 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
             if (textOnly)
                 binding = new(binding.SessionId, binding.UserMessageId, binding.ScopeGeneration, binding.Provider,
                     binding.Model, binding.ReasoningEffort, [], binding.TokenLimit, maximumOutputTokens ?? binding.MaximumOutputTokens);
-            var request = HarnessScopedImageRequest.Capture(binding, kind, captured, textOnly ? [] : images);
+            var request = HarnessScopedImageRequest.Capture(binding, kind, captured, textOnly ? [] : images, estimateTextTokens);
+            if (!textOnly && fullReadImages is { Count: > 0 })
+                request = HarnessProviderRequestPolicy.AddFullReadImages(binding, request, fullReadImages);
             lock (lease.Sync)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -281,6 +286,20 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
         call.ReleaseGate();
     }
 
+    internal void RejectedByProvider(HarnessBudgetCall call)
+    {
+        var lease = call.Lease;
+        lock (lease.Sync)
+        {
+            if (call.Finished || !ReferenceEquals(lease.Active, call) || !call.Sent)
+                throw Error(lease, "harness_question_closed");
+            // An explicit input-size rejection admitted no inference and reported no usage.
+            call.Finished = true;
+            lease.Active = null;
+        }
+        call.ReleaseGate();
+    }
+
     private static bool ValidUsage(AiTokenUsage? usage) => usage is not null && usage.InputTokens >= 0 &&
         usage.OutputTokens >= 0 && usage.InputTokens <= long.MaxValue - usage.OutputTokens &&
         usage.InputTokens + usage.OutputTokens == usage.TotalTokens &&
@@ -340,6 +359,7 @@ public sealed class HarnessBudgetCall : IDisposable, IAsyncDisposable
     internal bool Finished;
     public void MarkSent() => _owner.MarkSent(this);
     public void Complete(AiTokenUsage? usage) => _owner.Complete(this, usage);
+    internal void RejectedByProvider() => _owner.RejectedByProvider(this);
     public void Dispose() => _owner.Abandon(this);
     public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
     internal void RegisterCancellation()

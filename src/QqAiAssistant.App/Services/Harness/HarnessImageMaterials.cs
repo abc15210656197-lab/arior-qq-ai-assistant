@@ -3,24 +3,26 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using QqAiAssistant.App.Services.Attachments;
+using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services.Harness;
 
 public sealed record HarnessImageMaterialDescriptor(string Id, string SourceMessageId, string SourceLabel,
-    DateTimeOffset SentAtUtc, int ElementPosition);
+    DateTimeOffset SentAtUtc, int ElementPosition)
+{
+    internal string? GroupId { get; init; }
+}
 
 /// <summary>Only metadata is captured up front. The loader is an account/scope-bound parent capability.</summary>
 public sealed class HarnessImageMaterialSource
 {
-    // The whole scope; the list tool pages through it. Only the full-read storage guard bounds it.
-    internal const int MaximumCatalogItems = 100_000;
     private readonly Func<HarnessImageMaterialDescriptor, CancellationToken, Task<HarnessImageAsset>> _load;
     private readonly IReadOnlyDictionary<string, HarnessImageMaterialDescriptor> _byId;
     public HarnessImageMaterialSource(Guid scopeGeneration, IReadOnlyList<HarnessImageMaterialDescriptor> items,
         bool listingIsComplete, Func<HarnessImageMaterialDescriptor, CancellationToken, Task<HarnessImageAsset>> load)
     {
         ArgumentNullException.ThrowIfNull(items);
-        if (scopeGeneration == Guid.Empty || items.Count > MaximumCatalogItems || items.Any(item => item is null ||
+        if (scopeGeneration == Guid.Empty || items.Any(item => item is null ||
             item.Id is not { Length: 64 } || !item.Id.All(char.IsAsciiHexDigit) || !HarnessQuestionBinding.Identifier(item.SourceMessageId) ||
             item.SourceMessageId.Length > 160 || item.SourceMessageId.Any(c => c is '[' or ']') ||
             item.SourceLabel is not { Length: <= 1024 } || item.ElementPosition < 0 || item.SentAtUtc == default))
@@ -34,6 +36,8 @@ public sealed class HarnessImageMaterialSource
     public Guid ScopeGeneration { get; }
     public IReadOnlyList<HarnessImageMaterialDescriptor> Items { get; }
     public bool ListingIsComplete { get; }
+    internal Func<ProtectedReadMediaSpool>? OpenMediaSpool { get; init; }
+    internal bool Contains(string id) => _byId.ContainsKey(id);
     internal Task<HarnessImageAsset> ReadAsync(string id, CancellationToken token) =>
         _byId.TryGetValue(id, out var item) ? _load(item, token) : throw new HarnessMaterialReadException("image_not_in_selected_scope");
     public override string ToString() => "Authorized QQ image metadata";
@@ -61,12 +65,15 @@ internal sealed record HarnessScopedImageInjection(string ImageId, string Source
     HarnessImageAsset Asset, string? VisualNotice = null);
 
 internal sealed class HarnessImageMaterialView(HarnessQuestionImageMaterials owner, Func<string, string> alias,
-    IReadOnlySet<string>? excludedSourceIds = null)
+    IReadOnlySet<string>? excludedSourceIds = null, IReadOnlySet<string>? allowedGroupIds = null)
 {
     private readonly Lock _sync = new();
     private readonly HashSet<string> _requested = new(StringComparer.Ordinal);
-    internal IReadOnlyList<HarnessImageMaterialDescriptor> Items { get; } = excludedSourceIds is { Count: > 0 } excluded
-        ? owner.Items.Where(item => !excluded.Contains(item.SourceMessageId)).ToArray() : owner.Items;
+    internal IReadOnlyList<HarnessImageMaterialDescriptor> Items { get; } = allowedGroupIds is null && excludedSourceIds is not { Count: > 0 }
+        ? owner.Items : owner.Items.Where(item => IsInGroup(item, allowedGroupIds) &&
+            excludedSourceIds?.Contains(item.SourceMessageId) != true).ToArray();
+    internal static bool IsInGroup(HarnessImageMaterialDescriptor item, IReadOnlySet<string>? allowedGroupIds) =>
+        allowedGroupIds is null || item.GroupId is { } group && allowedGroupIds.Contains(group);
     internal HarnessImageReadStatus Status => owner.Status;
     internal string SourceAlias(string id) => alias(id);
     internal async Task ReadAsync(string id, CancellationToken token)
@@ -103,8 +110,7 @@ internal sealed class HarnessImageMaterialView(HarnessQuestionImageMaterials own
     internal void MarkDelivered(IEnumerable<string> ids) => owner.MarkDelivered(ids);
     private void EnsureVisible(string id)
     {
-        if (excludedSourceIds is { Count: > 0 } excluded &&
-            owner.Items.Any(item => item.Id == id && excluded.Contains(item.SourceMessageId)))
+        if ((allowedGroupIds is not null || excludedSourceIds is { Count: > 0 }) && !Items.Any(item => item.Id == id))
             throw new HarnessMaterialReadException("image_not_in_selected_scope");
     }
 }
@@ -154,7 +160,7 @@ internal sealed class HarnessQuestionImageMaterials : IDisposable
     internal Task<HarnessImageAsset> ReadAsync(string id, CancellationToken token)
     {
         EnsureActive(); token.ThrowIfCancellationRequested();
-        if (!_source.Items.Any(item => item.Id == id)) throw new HarnessMaterialReadException("image_not_in_selected_scope");
+        if (!_source.Contains(id)) throw new HarnessMaterialReadException("image_not_in_selected_scope");
         return ReadCoreAsync(id, cancellation => _source.ReadAsync(id, cancellation), token);
     }
     internal async Task<(string Key, HarnessImageAsset Image)> ReadFilePageAsync(HarnessFileMaterialSource source,

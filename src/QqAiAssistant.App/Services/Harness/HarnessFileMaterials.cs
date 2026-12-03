@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Text;
 using QqAiAssistant.App.Services.Attachments;
+using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services.Harness;
 
@@ -8,9 +9,29 @@ public sealed record HarnessFileMaterialDescriptor(string Id, string SourceMessa
     string SourceLabel, DateTimeOffset SentAtUtc, int ElementPosition, long? DeclaredBytes = null)
 {
     public bool IsExplicitAttachment { get; init; }
+    internal string? GroupId { get; init; }
+    internal bool IsStreamingText { get; init; }
 }
 public sealed record HarnessFileMaterialPage(string FileId, string SourceMessageId, int UnitNumber, string Locator,
-    string Text, int? NextOffset, int? NextUnitNumber, int TotalUnits, bool HasUnreadVisuals, string Notice);
+    string Text, int? NextOffset, int? NextUnitNumber, int TotalUnits, bool HasUnreadVisuals, string Notice)
+{
+    internal int? VisualPageNumber { get; init; }
+}
+
+internal sealed class HarnessFileReadLease(
+    Func<int, int, int, CancellationToken, Task<HarnessFileMaterialPage>> read,
+    Func<int, CancellationToken, Task<HarnessImageAsset>> readPageImage,
+    IDisposable? owner = null, int unitCount = 1) : IDisposable
+{
+    internal int UnitCount { get; } = unitCount;
+    internal int? PdfPageCount { get; init; }
+    internal Task<HarnessFileMaterialPage> ReadAsync(int unit, int offset, int maxBytes, CancellationToken token) =>
+        read(unit, offset, maxBytes, token);
+
+    internal Task<HarnessImageAsset> ReadPageImageAsync(int page, CancellationToken token) => readPageImage(page, token);
+
+    public void Dispose() => owner?.Dispose();
+}
 public sealed record HarnessFileReadStatus(int CandidateFiles, bool ListingIsComplete, int PreparedFiles, int ReturnedPages, int FailedFiles)
 {
     public static HarnessFileReadStatus Empty { get; } = new(0, true, 0, 0, 0);
@@ -34,14 +55,12 @@ public sealed class HarnessFileMaterialSource
     private readonly Dictionary<string, string> _terminalFailures = new(StringComparer.Ordinal);
     private readonly HashSet<string> _returnedSources = new(StringComparer.Ordinal);
     private int _returnedPages;
-    // The whole scope; the list tool pages through it. Only the full-read storage guard bounds it.
-    internal const int MaximumCatalogItems = 100_000;
     public HarnessFileMaterialSource(Guid scopeGeneration, IReadOnlyList<HarnessFileMaterialDescriptor> items,
         bool listingIsComplete, Func<HarnessFileMaterialDescriptor, int, int, int, CancellationToken, Task<HarnessFileMaterialPage>> read,
         Func<HarnessFileMaterialDescriptor, int, CancellationToken, Task<HarnessImageAsset>>? readPageImage = null)
     {
         ArgumentNullException.ThrowIfNull(items);
-        if (scopeGeneration == Guid.Empty || items.Count > MaximumCatalogItems || items.Any(item => item is null ||
+        if (scopeGeneration == Guid.Empty || items.Any(item => item is null ||
             item.Id is not { Length: 64 } || !item.Id.All(char.IsAsciiHexDigit) || !HarnessQuestionBinding.Identifier(item.SourceMessageId) ||
             item.SourceMessageId.Length > 160 || item.SourceMessageId.Any(c => c is '[' or ']') ||
             string.IsNullOrWhiteSpace(item.DisplayName) || item.DisplayName.Length > 256 || item.DisplayName.Any(char.IsControl) ||
@@ -58,6 +77,17 @@ public sealed class HarnessFileMaterialSource
     public IReadOnlyList<HarnessFileMaterialDescriptor> Items { get; }
     public bool ListingIsComplete { get; }
     public bool SupportsPageImages => _readPageImage is not null;
+    internal Func<ProtectedReadMediaSpool>? OpenMediaSpool { get; init; }
+    internal Func<HarnessFileMaterialDescriptor, CancellationToken, Task<HarnessFileReadLease>>? OpenFullReadFile { get; init; }
+
+    internal Task<HarnessFileReadLease> OpenFullReadAsync(string id, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (!_byId.TryGetValue(id, out var item)) throw new HarnessMaterialReadException("file_not_in_selected_scope");
+        return OpenFullReadFile?.Invoke(item, token) ?? Task.FromResult(new HarnessFileReadLease(
+            (unit, offset, maxBytes, cancellation) => ReadAsync(id, unit, offset, maxBytes, cancellation),
+            (page, cancellation) => ReadPageImageAsync(id, page, cancellation)));
+    }
     public HarnessFileReadStatus ReadStatus
     { get { lock (_sync) return new(Items.Count, ListingIsComplete, _prepared.Count, _returnedPages, _failed.Count); } }
 

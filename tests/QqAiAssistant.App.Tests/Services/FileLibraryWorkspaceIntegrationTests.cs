@@ -1,10 +1,12 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Attachments;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.Contracts.Messages;
@@ -329,6 +331,135 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         Assert.Equal(Text, Assert.Single(fixture.Workspace.ReadEvidence([second.Id])).Text);
         Assert.True((await fixture.Library.DeleteManagedCopyAsync(second.Id)).RemovedFileBytes > 0);
         Assert.Equal(0, fixture.Originals.TotalStoredBytes());
+    }
+
+    [Fact]
+    public async Task SelectedImagesAboveFormerRequestByteLimitsArePreparedWithTheirEvidenceIds()
+    {
+        using var fixture = new Fixture(new LocalAttachmentParser(new NoTextOcr()));
+        var image = AttachmentImageReaderTests.CreateDetailedPng();
+        Assert.True(image.Length > 5 * 1024 * 1024);
+        var first = await fixture.Workspace.ImportLocalAsync(fixture.Input("first.png", image));
+        var second = await fixture.Workspace.ImportLocalAsync(fixture.Input("second.png", image));
+        var third = await fixture.Workspace.ImportLocalAsync(fixture.Input("third.png", image));
+        string[] ids = [first.Id, second.Id, third.Id];
+
+        var prepared = await fixture.Library.PrepareImageAssetsAsync(ids);
+        try
+        {
+            Assert.Equal(ids, prepared.Select(asset => asset.Id));
+            Assert.Equal(fixture.Workspace.ReadEvidence(ids).Select(evidence => evidence.MessageId),
+                prepared.Select(asset => asset.SourceEvidenceId));
+            Assert.Contains(prepared, asset => asset.EncodedBytes.Length > 2 * 1024 * 1024);
+            Assert.True(prepared.Sum(asset => (long)asset.EncodedBytes.Length) > 5 * 1024 * 1024);
+        }
+        finally
+        {
+            foreach (var asset in prepared) asset.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task LargeSelectedPlainTextKeepsAnOriginalAndReadsEveryByteThroughTheFullReadLease()
+    {
+        using var fixture = new Fixture(new LocalAttachmentParser(new NoTextOcr()));
+        var text = new byte[32 * 1024 * 1024 + 17];
+        Array.Fill(text, (byte)'x');
+        "start"u8.CopyTo(text);
+        "end"u8.CopyTo(text.AsSpan(text.Length - 3));
+        var info = await fixture.Workspace.ImportLocalAsync(fixture.Input("large.txt", text));
+        Assert.True(info.IsStreamingText);
+        Assert.True(info.IsStatusOnly);
+        Assert.False(info.HasUnreadVisuals);
+        var marker = Assert.Single(fixture.Workspace.ReadEvidence([info.Id]));
+        Assert.Contains("逐段读取", marker.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("start", marker.Text, StringComparison.Ordinal);
+
+        var file = new HarnessFileMaterialDescriptor(LiveDesktopSession.SelectedFullReadFileId(info), marker.MessageId,
+            info.DisplayName, marker.SourceLabel!, DateTimeOffset.UtcNow, 0)
+        { IsStreamingText = true, IsExplicitAttachment = true };
+        using var original = fixture.Library.OpenOriginal(info.Id, default);
+        using var lease = await FullReadPlainTextFile.OpenAsync(original, file, _ => { }, default);
+        using var actual = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        var processed = 0L;
+        for (var unit = 1; unit <= lease.UnitCount; unit++)
+        {
+            var page = await lease.ReadAsync(unit, 0, 7000, default);
+            while (true)
+            {
+                var bytes = Encoding.UTF8.GetBytes(page.Text);
+                actual.AppendData(bytes);
+                processed += bytes.Length;
+                if (page.NextOffset is not { } offset) break;
+                page = await lease.ReadAsync(unit, offset, 7000, default);
+            }
+        }
+        Assert.Equal(text.LongLength, processed);
+        Assert.Equal(SHA256.HashData(text), actual.GetHashAndReset());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SelectedWordDocumentBeyondTheLegacyCacheLimitRetainsItsOriginalForFullRead(bool fromQq)
+    {
+        const string word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+        const string body = "<w:p><w:r><w:t>第一段</w:t></w:r></w:p><w:p><w:r><w:t>末尾</w:t></w:r></w:p>";
+        using var bytes = new MemoryStream();
+        using (var zip = new ZipArchive(bytes, ZipArchiveMode.Create, leaveOpen: true))
+        {
+            using var document = new StreamWriter(zip.CreateEntry("word/document.xml").Open(), new UTF8Encoding(false));
+            document.Write($"<w:document xmlns:w='{word}'><w:body>{body}</w:body></w:document>");
+        }
+        using var fixture = new Fixture(new LocalAttachmentParser(maximumTextBytes: 1000, maximumUnits: 1));
+        AttachmentDocumentInfo info;
+        if (fromQq)
+        {
+            var now = DateTimeOffset.UtcNow;
+            var group = new ConversationRef("10001", ConversationKind.Group, "20001");
+            var source = MessageIdentity.CreateStableNative(group.ScopeKey, "37");
+            var message = new CanonicalMessage(source, group.ScopeKey, "合成群", "sender", "合成成员", now, now, now,
+                [new(0, MessageElementKind.File, "[文件 无关.docx]"), new(1, MessageElementKind.File, "[文件 large.docx]")], group);
+            var observation = new MessageObservation("obs-word", source.MessageId, MessageSourceType.NapCatRealtime, "batch", "37",
+                new string('a', 64), "synthetic/v1", "synthetic/1",
+                new(now.ToString("O"), SourceTimestampKind.Iso8601, SourceTimeZoneStatus.ExplicitOffset,
+                    originalUtcOffsetMinutes: 0, fractionalSecondDigits: 7), [], now);
+            fixture.Archive.Ingest([new SourceMessageEnvelope(message, observation)]);
+            var proposal = fixture.Scopes.Propose(new QueryScope([group.ScopeKey], now, now.AddMinutes(1)));
+            var active = fixture.Scopes.Apply(proposal, fixture.Scopes.Confirm(proposal));
+            var bounded = await Assert.ThrowsAsync<AttachmentReadException>(() => fixture.Workspace.ImportQqSnapshotAsync(
+                bytes, "large.docx", source.MessageId, active.Generation, default, 1));
+            Assert.Equal("attachment_resource_limit", bounded.Code);
+            info = await fixture.Workspace.ImportQqSnapshotAsync(bytes, "large.docx", source.MessageId, active.Generation,
+                default, 1, allowDeferredDocument: true);
+        }
+        else
+        {
+            info = await fixture.Workspace.ImportLocalAsync(fixture.Input("large.docx", bytes.ToArray()));
+        }
+        Assert.True(info.IsStreamingText);
+        Assert.True(info.IsStatusOnly);
+        Assert.Equal(0, info.TextCharacters);
+        var marker = Assert.Single(fixture.Workspace.ReadEvidence([info.Id]));
+        Assert.DoesNotContain("第一段", marker.Text, StringComparison.Ordinal);
+        if (fromQq)
+        {
+            Assert.Equal(info.SourceMessageId, marker.FullReadAnchorMessageId);
+            Assert.Equal(1, Assert.Single(marker.Metadata!.Resources).ElementPosition);
+        }
+
+        var file = new HarnessFileMaterialDescriptor(LiveDesktopSession.SelectedFullReadFileId(info), marker.MessageId,
+            info.DisplayName, marker.SourceLabel!, DateTimeOffset.UtcNow, 0)
+        { IsStreamingText = true, IsExplicitAttachment = true };
+        using var original = fixture.Library.OpenOriginal(info.Id, default);
+        using var lease = LocalAttachmentParser.OpenFullReadDocument(original, file, _ => { },
+            (_, _) => throw new InvalidOperationException("Word has no native PDF pages."), default);
+        var first = await lease.ReadAsync(1, 0, 7000, default);
+        Assert.Equal("第一段", first.Text);
+        Assert.Equal(2, first.NextUnitNumber);
+        var last = await lease.ReadAsync(2, 0, 7000, default);
+        Assert.Equal("末尾", last.Text);
+        Assert.Null(last.NextUnitNumber);
     }
 
     [Fact]

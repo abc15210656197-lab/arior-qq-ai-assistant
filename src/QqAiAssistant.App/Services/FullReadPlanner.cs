@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Text;
 using QqAiAssistant.App.Services.LocalAi;
@@ -8,7 +9,24 @@ using QqAiAssistant.Search.Query;
 
 namespace QqAiAssistant.App.Services;
 
-public sealed record FullReadBatch(int Index, IReadOnlyList<AiEvidence> Evidence, int MessageCount);
+public sealed record FullReadBatch(int Index, IReadOnlyList<AiEvidence> Evidence, int MessageCount)
+{
+    internal long? EstimatedInputTokens { get; init; }
+    internal long EstimatedWireUtf8Bytes { get; init; }
+    internal long ImageBytes { get; init; }
+    internal FullReadCutReason CutReason { get; init; }
+    internal bool HasAttachedMaterial { get; init; }
+}
+
+[Flags]
+internal enum FullReadCutReason
+{
+    EndOfMaterials = 0,
+    TextWireBytes = 1,
+    InputTokens = 2,
+    GroupBoundary = 4,
+    EvidenceFragment = 8
+}
 
 public sealed class FullReadPlan
 {
@@ -62,8 +80,6 @@ public sealed class FullReadPlanner
     public const int DefaultInputByteBudget = 860_000;
     public const int MaximumFullReadMessages = 100_000;
     public const long MaximumFullReadTextBytes = 64L * 1024 * 1024;
-    /// <summary>Minimum text payload size before parallel group-boundary sharding or text/visual decoupling activates.</summary>
-    public const int ParallelShardMinimumTextBytes = 16 * 1024;
     internal const int SliceOverlapCharacters = 500;
     private const int RecentOverlapMessages = 12;
     private const int RecentOverlapCharacters = 3_000;
@@ -73,22 +89,27 @@ public sealed class FullReadPlanner
     private readonly bool _stableMaterialPacking;
     private readonly TimeProvider _timeProvider;
     private readonly ILocalAiVisualBudget? _visualBudget;
-    private readonly int _parallelTextShards;
     private readonly ILocalAiTokenBudget? _tokenBudget;
     private readonly string? _tokenBudgetModelId;
     public const int StableMaterialFramingReserveBytes = 64 * 1024;
+    private readonly record struct PackingEntry(AiEvidence Evidence, long ImageBytes, long ImageTokens)
+    {
+        // Direct picture inputs have a short source-number mapping row in the text prompt.
+        public int ImageMappingBytes => ImageBytes > 0 ? 64 : 0;
+        public int ImageMappingTokens => ImageBytes > 0 ? 32 : 0;
+    }
 
     public FullReadPlanner(ActiveQueryScopeManager scopeManager, IMessageQueryStore store,
         int inputByteBudget = DefaultInputByteBudget, string recipient = "OpenAI", bool stableMaterialPacking = false,
         TimeProvider? timeProvider = null)
         : this(scopeManager, store, inputByteBudget, recipient, stableMaterialPacking, timeProvider, visualBudget: null,
-            parallelTextShards: 1, tokenBudget: null, tokenBudgetModelId: null)
+            tokenBudget: null, tokenBudgetModelId: null)
     {
     }
 
     private FullReadPlanner(ActiveQueryScopeManager scopeManager, IMessageQueryStore store,
         int inputByteBudget, string recipient, bool stableMaterialPacking, TimeProvider? timeProvider,
-        ILocalAiVisualBudget? visualBudget, int parallelTextShards,
+        ILocalAiVisualBudget? visualBudget,
         ILocalAiTokenBudget? tokenBudget, string? tokenBudgetModelId)
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -101,7 +122,6 @@ public sealed class FullReadPlanner
             throw new ArgumentOutOfRangeException(nameof(inputByteBudget));
         _stableMaterialPacking = stableMaterialPacking;
         _visualBudget = visualBudget;
-        _parallelTextShards = Math.Clamp(parallelTextShards, 1, 4);
         _tokenBudget = tokenBudget;
         _tokenBudgetModelId = tokenBudgetModelId;
         _recipient = recipient is "OpenAI" or "阿里云千问" ? recipient : throw new ArgumentException("Unknown data recipient.", nameof(recipient));
@@ -114,7 +134,7 @@ public sealed class FullReadPlanner
 
     public FullReadPlanner ForProvider(int inputByteBudget, string recipient, bool stableMaterialPacking = false) =>
         new(_scopeManager, _store, inputByteBudget, recipient, stableMaterialPacking, _timeProvider, visualBudget: null,
-            parallelTextShards: 1, tokenBudget: null, tokenBudgetModelId: null);
+            tokenBudget: null, tokenBudgetModelId: null);
 
     /// <summary>
     /// The same planner packing to a smaller whole-request budget, for a client whose request carries
@@ -125,34 +145,48 @@ public sealed class FullReadPlanner
         var minimum = InstructionReserveBytes + 1 + (_stableMaterialPacking ? StableMaterialFramingReserveBytes + 1024 : 0);
         var budget = Math.Max(minimum, inputByteBudget);
         return budget >= InputByteBudget ? this :
-            new(_scopeManager, _store, budget, _recipient, _stableMaterialPacking, _timeProvider, _visualBudget, _parallelTextShards,
+            new(_scopeManager, _store, budget, _recipient, _stableMaterialPacking, _timeProvider, _visualBudget,
                 _tokenBudget, _tokenBudgetModelId) { ObserveWorkForTests = ObserveWorkForTests };
     }
 
     internal FullReadPlanner WithVisualBudget(ILocalAiVisualBudget? visualBudget) =>
         ReferenceEquals(_visualBudget, visualBudget) ? this :
-            new(_scopeManager, _store, InputByteBudget, _recipient, _stableMaterialPacking, _timeProvider, visualBudget, _parallelTextShards,
+            new(_scopeManager, _store, InputByteBudget, _recipient, _stableMaterialPacking, _timeProvider, visualBudget,
                 _tokenBudget, _tokenBudgetModelId) { ObserveWorkForTests = ObserveWorkForTests };
-
-    internal FullReadPlanner WithParallelSharding(int maxParallelTextShards)
-    {
-        var clamped = Math.Clamp(maxParallelTextShards, 1, 4);
-        return clamped == _parallelTextShards ? this :
-            new(_scopeManager, _store, InputByteBudget, _recipient, _stableMaterialPacking, _timeProvider, _visualBudget, clamped,
-                _tokenBudget, _tokenBudgetModelId) { ObserveWorkForTests = ObserveWorkForTests };
-    }
 
     internal FullReadPlanner WithTokenBudget(ILocalAiTokenBudget? tokenBudget, string? modelId = null) =>
         ReferenceEquals(_tokenBudget, tokenBudget) &&
         string.Equals(_tokenBudgetModelId, modelId, StringComparison.Ordinal)
             ? this
-            : new(_scopeManager, _store, InputByteBudget, _recipient, _stableMaterialPacking, _timeProvider, _visualBudget, _parallelTextShards,
+            : new(_scopeManager, _store, InputByteBudget, _recipient, _stableMaterialPacking, _timeProvider, _visualBudget,
                 tokenBudget, modelId) { ObserveWorkForTests = ObserveWorkForTests };
 
     public FullReadPlan Build(Guid generation, string question, CancellationToken token = default,
         IReadOnlyList<AiConversationTurn>? conversationTurns = null,
         IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
-        bool questionAfterMaterial = false)
+        bool questionAfterMaterial = false) => BuildCoreAsync(generation, question, token, conversationTurns,
+            attachmentEvidence, workspaceMemory, dynamicContextMemory, questionAfterMaterial).GetAwaiter().GetResult();
+
+    internal Task<FullReadPlan> BuildStreamingAsync(Guid generation, string question,
+        Func<AiEvidence, CancellationToken, IAsyncEnumerable<AiEvidence>> prepareForMessage,
+        Func<FullReadPlan, FullReadBatch, CancellationToken, ValueTask> emitBatch,
+        CancellationToken token = default, IReadOnlyList<AiConversationTurn>? conversationTurns = null,
+        IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
+        bool questionAfterMaterial = false, Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null)
+    {
+        ArgumentNullException.ThrowIfNull(prepareForMessage);
+        ArgumentNullException.ThrowIfNull(emitBatch);
+        return BuildCoreAsync(generation, question, token, conversationTurns,
+            attachmentEvidence, workspaceMemory, dynamicContextMemory, questionAfterMaterial,
+            prepareForMessage, emitBatch, prepareIndependentAttachments);
+    }
+
+    private async Task<FullReadPlan> BuildCoreAsync(Guid generation, string question, CancellationToken token,
+        IReadOnlyList<AiConversationTurn>? conversationTurns, IReadOnlyList<AiEvidence>? attachmentEvidence,
+        string? workspaceMemory, string? dynamicContextMemory, bool questionAfterMaterial,
+        Func<AiEvidence, CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareForMessage = null,
+        Func<FullReadPlan, FullReadBatch, CancellationToken, ValueTask>? emitBatch = null,
+        Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
@@ -193,10 +227,7 @@ public sealed class FullReadPlanner
         foreach (var attachment in attachments)
         {
             Check(generation, token);
-            bytes += Encoding.UTF8.GetByteCount(attachment.Text) + Encoding.UTF8.GetByteCount(attachment.SourceLabel!);
             if (unique.ContainsKey(attachment.MessageId)) throw InvalidAttachment();
-            if ((long)unique.Count + attachments.Length > MaximumFullReadMessages || bytes > MaximumFullReadTextBytes)
-                throw ResourceLimit();
         }
 
         Check(generation, token);
@@ -212,7 +243,11 @@ public sealed class FullReadPlanner
         Check(generation, token);
         var unavailableCount = unique.Keys.Count(unavailableSourceIds.Contains);
         var replyTargets = ScopedReplyEvidence.Resolve(unique, scope, _store, () => Check(generation, token));
-        var sources = new Dictionary<string, AiEvidence>(StringComparer.Ordinal);
+        IDictionary<string, AiEvidence> sources = emitBatch is null
+            ? new Dictionary<string, AiEvidence>(StringComparer.Ordinal)
+            : new ConcurrentDictionary<string, AiEvidence>(StringComparer.Ordinal);
+        var readOnlySources = new ReadOnlyDictionary<string, AiEvidence>(sources);
+        var attachmentUnitCount = attachments.Length;
         var batches = new List<FullReadBatch>();
         var current = new List<AiEvidence>();
         var currentIds = new HashSet<string>(StringComparer.Ordinal);
@@ -224,11 +259,14 @@ public sealed class FullReadPlanner
         var textCount = 0;
         var trimmedQuestion = question.Trim();
         var background = QuestionBackground.Build(_timeProvider.GetUtcNow(), scope, unique.Values);
+        var backgroundScope = activeGroupIds.ToDictionary(id => id, _ => "", StringComparer.Ordinal);
+        foreach (var message in unique.Values.DistinctBy(message => message.GroupId, StringComparer.Ordinal))
+            backgroundScope[message.GroupId] = message.GroupDisplayName;
         var activeTokenBudget = _tokenBudget is not null && !string.IsNullOrWhiteSpace(_tokenBudgetModelId)
             ? _tokenBudget.GetPlanningInputTokenBudget(_tokenBudgetModelId)
             : 0;
         var activeByteBudget = activeTokenBudget > 0
-            ? Math.Max((long)InputByteBudget, _tokenBudget!.GetMaxWireUtf8Bytes(_tokenBudgetModelId!))
+            ? _tokenBudget!.GetMaxWireUtf8Bytes(_tokenBudgetModelId!)
             : (long)InputByteBudget;
         var conversationFitBudget = (int)Math.Min(int.MaxValue, Math.Max(0L, activeByteBudget - InstructionReserveBytes - 1024));
         // Plan with the exact retained dialogue framing. A small evidence reserve
@@ -266,8 +304,7 @@ public sealed class FullReadPlanner
         var includeBackgroundBindings = BackgroundGroupBindingTransport.NeedsBindings(dynamicContextMemory);
         var packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
         var overlapSizer = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
-        var messageEntries = new List<(string GroupId, AiEvidence Evidence, int TextBytes)>(unique.Count);
-        long totalTextPayloadBytes = 0;
+        var messageEntries = new List<AiEvidence>(unique.Count);
         foreach (var message in ReadingOrder(unique.Values))
         {
             Check(generation, token);
@@ -282,96 +319,126 @@ public sealed class FullReadPlanner
             var original = new AiEvidence(message.MessageId, text, citation, AiSourceMetadataFactory.Create(message))
             { ReplyToMessageIds = replyTargets.GetValueOrDefault(message.MessageId) ?? [] };
             sources.Add(message.MessageId, original);
-            var textBytes = Encoding.UTF8.GetByteCount(text);
-            totalTextPayloadBytes += textBytes;
-            messageEntries.Add((message.GroupId, original, textBytes));
+            messageEntries.Add(original);
         }
 
-        var nonVisualAttachments = new List<AiEvidence>();
-        var visualAttachments = new List<AiEvidence>();
-        long totalVisualBytes = 0;
-        foreach (var attachment in attachments)
+        var attachmentsByMessage = new Dictionary<string, List<PackingEntry>>(StringComparer.Ordinal);
+        var unmatchedQqAttachments = new List<PackingEntry>();
+        var independentAttachments = new List<PackingEntry>();
+        foreach (var captured in attachments)
         {
             Check(generation, token);
+            var attachment = captured;
+            var anchorId = attachment.FullReadAnchorMessageId;
+            if (anchorId is not null && unique.ContainsKey(anchorId)) attachment = AttachToMessage(attachment, sources[anchorId]);
             sources.Add(attachment.MessageId, attachment);
-            long visualBytes = 0;
-            long visualTokens = 0;
-            if (_visualBudget is not null && _visualBudget.TryGetVisualWeight(attachment.MessageId, out visualBytes, out visualTokens))
+            var entry = CreateEntry(attachment);
+            if (anchorId is not null && unique.ContainsKey(anchorId))
             {
-                visualAttachments.Add(attachment);
-                totalVisualBytes += visualBytes;
+                if (!attachmentsByMessage.TryGetValue(anchorId, out var related))
+                    attachmentsByMessage.Add(anchorId, related = []);
+                related.Add(entry);
             }
-            else
-            {
-                nonVisualAttachments.Add(attachment);
-                totalTextPayloadBytes += Encoding.UTF8.GetByteCount(attachment.Text);
-            }
+            else if (anchorId is not null) unmatchedQqAttachments.Add(entry);
+            else independentAttachments.Add(entry);
         }
 
-        // Balance large multi-group scopes along strict group boundaries so concurrent turns split
-        // the text critical path without ever breaking intra-group context or ReadingOrder.
-        var shardCuts = ComputeGroupShardCuts(messageEntries, totalTextPayloadBytes, _parallelTextShards);
-        // Decouple visuals into dedicated pure-visual batches whenever visuals or text already require
-        // multiple batches (or text is substantial), keeping pure-text Extraction/Review prefix-cacheable
-        // and letting visuals execute concurrently without slowing the text critical path.
-        var hasTextSide = messageEntries.Count > 0 || nonVisualAttachments.Count > 0;
-        var decoupleVisuals = _visualBudget is not null && hasTextSide && visualAttachments.Count > 0 &&
-            (totalVisualBytes > _visualBudget.MaximumRequestImageBytes ||
-             shardCuts.Count > 0 ||
-             (activeTokenBudget == 0 && totalTextPayloadBytes >= ParallelShardMinimumTextBytes));
-
-        var nextCutCursor = 0;
-        for (var index = 0; index < messageEntries.Count; index++)
+        static string ConversationKey(AiEvidence item) => item.Metadata?.GroupId is { Length: > 0 } groupId
+            ? groupId : "\0" + item.FullReadAnchorMessageId;
+        static int? ElementPosition(AiEvidence item) => item.Metadata?.Resources.FirstOrDefault()?.ElementPosition;
+        IEnumerable<PackingEntry> orderedEntries = messageEntries.Select(CreateEntry);
+        if (unmatchedQqAttachments.Count > 0)
+        {
+            orderedEntries = orderedEntries.Concat(unmatchedQqAttachments)
+                .OrderBy(item => ConversationKey(item.Evidence), StringComparer.Ordinal)
+                .ThenBy(item => item.Evidence.Metadata?.ServerTimestampUtc)
+                .ThenBy(item => item.Evidence.FullReadAnchorMessageId ?? item.Evidence.MessageId, StringComparer.Ordinal)
+                .ThenBy(item => ElementPosition(item.Evidence));
+        }
+        string? currentConversation = null;
+        foreach (var entry in orderedEntries)
         {
             Check(generation, token);
-            if (nextCutCursor < shardCuts.Count && index == shardCuts[nextCutCursor])
+            var conversation = ConversationKey(entry.Evidence);
+            await SwitchConversationAsync(conversation).ConfigureAwait(false);
+            await AddOriginalAsync(entry).ConfigureAwait(false);
+            if (attachmentsByMessage.TryGetValue(entry.Evidence.MessageId, out var related))
+                foreach (var media in related.OrderBy(item => ElementPosition(item.Evidence)))
+                    await AddOriginalAsync(media).ConfigureAwait(false);
+            if (prepareForMessage is not null && unique.ContainsKey(entry.Evidence.MessageId))
+                await foreach (var media in prepareForMessage(entry.Evidence, token).WithCancellation(token).ConfigureAwait(false))
+                    await AddPreparedAttachmentAsync(media, entry.Evidence).ConfigureAwait(false);
+        }
+        foreach (var attachment in independentAttachments)
+        {
+            Check(generation, token);
+            await AddOriginalAsync(attachment).ConfigureAwait(false);
+        }
+        if (prepareIndependentAttachments is not null)
+        {
+            await foreach (var attachment in prepareIndependentAttachments(token).WithCancellation(token).ConfigureAwait(false))
             {
-                Flush();
-                nextCutCursor++;
+                if (attachment.FullReadAnchorMessageId is not null)
+                    await SwitchConversationAsync(ConversationKey(attachment)).ConfigureAwait(false);
+                await AddPreparedAttachmentAsync(attachment, parent: null).ConfigureAwait(false);
             }
-            AddOriginal(messageEntries[index].Evidence);
         }
-        foreach (var attachment in nonVisualAttachments)
-        {
-            Check(generation, token);
-            AddOriginal(attachment);
-        }
-        if (decoupleVisuals && current.Count > 0) Flush();
-        foreach (var attachment in visualAttachments)
-        {
-            Check(generation, token);
-            AddOriginal(attachment);
-        }
-        Flush();
+        await FlushAsync(FullReadCutReason.EndOfMaterials).ConfigureAwait(false);
         ObserveWorkForTests?.Invoke(membershipProbes, sizingOperations);
         Check(generation, token);
         var notice = $"全量模式：所选会话和时间内共{unique.Count}条去重本机归档消息，含可读文字{textCount}条；" +
-            (attachments.Length > 0 ? $"本次另含{attachments.Length}个附加材料单元；" : "") +
+            (attachmentUnitCount > 0 ? $"本次另含{attachmentUnitCount}个附加材料单元；" : "") +
             $"所选材料分{batches.Count}批处理，不按关键词筛选、不抽样、不截断。" +
-            (textCount < unique.Count ? attachments.Length == 0
+            (textCount < unique.Count ? attachmentUnitCount == 0
                 ? $"其中{unique.Count - textCount}条仅含图片、文件等非文本占位；其内容只在提问时勾选关联、且模型实际读取后才会用到。"
                 : $"其中{unique.Count - textCount}条QQ消息仅含图片、文件等非文本占位；其内容只在提问时勾选关联、且模型实际读取后才会用到。" : "") +
             (unavailableCount > 0 ? $"其中{unavailableCount}条使用较早历史留存：后来来源未返回可用内容，最新状态未知，不能据此认定未撤回或仍有效。" : "") +
             $"范围内全部已归档可见文本将发送至{_recipient}；这不代表完整QQ历史，未收录的历史和网页正文不可见。" +
-            (attachments.Length > 0 ? "附加材料中的可用正文也将发送至同一服务，媒体发送情况见“本轮材料”回执。" : "") +
-            "批次使用UTF-8字节保守预算，不是精确token计数，也不保证服务的最大上下文。";
-        var backgroundScope = activeGroupIds.ToDictionary(id => id, _ => "", StringComparer.Ordinal);
-        foreach (var message in unique.Values.DistinctBy(message => message.GroupId, StringComparer.Ordinal))
-            backgroundScope[message.GroupId] = message.GroupDisplayName;
-        return new FullReadPlan(_scopeManager, generation, trimmedQuestion, unique.Count, textCount,
-            batches.AsReadOnly(), new ReadOnlyDictionary<string, AiEvidence>(sources), notice, retainedContext,
-            attachments.Length, background, workspaceMemory, dynamicContextMemory)
+            (attachmentUnitCount > 0 ? "附加材料中的可用正文也将发送至同一服务，媒体发送情况见“本轮材料”回执。" : "") +
+            (activeTokenBudget > 0 ? "分段按模型的估算 token 预算及传输限制决定。" : "分段按 UTF-8 字节预算及传输限制决定。");
+        return CreatePlan(batches.AsReadOnly(), notice);
+
+        FullReadPlan CreatePlan(IReadOnlyList<FullReadBatch> planBatches, string planNotice) =>
+            new(_scopeManager, generation, trimmedQuestion, unique.Count, textCount, planBatches, readOnlySources,
+                planNotice, retainedContext, attachmentUnitCount, background, workspaceMemory, dynamicContextMemory)
         {
             QuestionAfterMaterial = questionAfterMaterial,
             GroupBackgroundScope = backgroundScope
         };
 
-        void AddOriginal(AiEvidence original)
+        async ValueTask SwitchConversationAsync(string? next)
         {
-            long imageBytes = 0;
-            long imageTokens = 0;
-            var hasVisual = _visualBudget is not null &&
-                _visualBudget.TryGetVisualWeight(original.MessageId, out imageBytes, out imageTokens);
+            if (currentConversation == next) return;
+            await FlushAsync(FullReadCutReason.GroupBoundary).ConfigureAwait(false);
+            previousBatch = [];
+            currentConversation = next;
+        }
+
+        async ValueTask AddPreparedAttachmentAsync(AiEvidence item, AiEvidence? parent)
+        {
+            Check(generation, token);
+            ValidateAttachment(item);
+            if (parent is not null)
+            {
+                if (item.FullReadAnchorMessageId is { } anchorId && anchorId != parent.MessageId) throw InvalidAttachment();
+                item = AttachToMessage(item, parent);
+            }
+            if (!sources.TryAdd(item.MessageId, item)) throw InvalidAttachment();
+            attachmentUnitCount = checked(attachmentUnitCount + 1);
+            await AddOriginalAsync(CreateEntry(item)).ConfigureAwait(false);
+        }
+
+        PackingEntry CreateEntry(AiEvidence evidence)
+        {
+            return _visualBudget is not null && _visualBudget.TryGetVisualWeight(evidence.MessageId,
+                out var imageBytes, out var imageTokens, _tokenBudgetModelId)
+                ? new(evidence, imageBytes, imageTokens)
+                : new(evidence, 0, 0);
+        }
+
+        async ValueTask AddOriginalAsync(PackingEntry entry)
+        {
+            var original = entry.Evidence;
             var text = original.Text;
             var offset = 0;
             while (offset < text.Length)
@@ -379,7 +446,6 @@ public sealed class FullReadPlanner
                 Check(generation, token);
                 // Fragments from one evidence unit must not share a request: its original ID remains stable.
                 membershipProbes++;
-                if (currentIds.Contains(original.MessageId)) Flush();
                 var remaining = original with
                 {
                     Text = text[offset..],
@@ -388,58 +454,51 @@ public sealed class FullReadPlanner
                         : null
                 };
                 if (remaining.ReadOnlyOverlapPrefix is not null &&
-                    !FitsNext(remaining with { Text = FirstScalar(remaining.Text) }))
+                    FitEntry(remaining with { Text = FirstScalar(remaining.Text) }, entry) != FullReadCutReason.EndOfMaterials)
                     remaining = remaining with { ReadOnlyOverlapPrefix = null };
                 var entryBytes = EntrySize(remaining);
                 var entryTokens = EntryTokens(remaining);
-                var visualFits = !hasVisual ||
-                    (currentImageBytes + imageBytes <= _visualBudget!.MaximumRequestImageBytes &&
-                     (current.Count == 0 ||
-                      (activeTokenBudget > 0
-                          ? currentTokensUpper + entryTokens + currentImageTokens + imageTokens <= activeTokenBudget &&
-                            currentSize + entryBytes + 1 <= activeByteBudget - InstructionReserveBytes
-                          : currentSize + entryBytes + 1 + currentImageTokens + imageTokens <= activeByteBudget - InstructionReserveBytes)));
-                var completeFits = remaining.Text.Length <= LocalAiClient.MaximumEvidenceCharacters &&
-                    visualFits && FitsNextSize(entryBytes, entryTokens);
+                var cut = FitReason(entryBytes, entryTokens, entry);
+                if (remaining.Text.Length > LocalAiClient.MaximumEvidenceCharacters) cut |= FullReadCutReason.EvidenceFragment;
+                if (cut != FullReadCutReason.EndOfMaterials && current.Count > 0)
+                {
+                    await FlushAsync(cut).ConfigureAwait(false);
+                    continue;
+                }
+                if (cut != FullReadCutReason.EndOfMaterials)
+                {
+                    var length = MaximumPrefixLength(remaining, entry);
+                    if (length == 0)
+                        throw new LocalAiException("full_read_budget_too_small",
+                            "本次全量读取预算不足以容纳单条材料及其画面；没有抽样或上传部分消息，请缩短问题或明确缩小时间范围。");
+                    remaining = remaining with { Text = remaining.Text[..length] };
+                    entryBytes = EntrySize(remaining);
+                    entryTokens = EntryTokens(remaining);
+                }
+                if (remaining.FullReadAnchorMessageId is not null)
+                    foreach (var anchor in AnchorOverlap([remaining], FindEarlierSource))
+                        TryAddOverlap(anchor, entryBytes, entryTokens, entry);
                 if (current.Count == 0 && previousBatch.Count > 0 && offset == 0 && SameGroup(previousBatch[^1], remaining))
                 {
-                    var required = completeFits ? remaining : remaining with { Text = FirstScalar(remaining.Text) };
-                    var requiredBytes = completeFits ? entryBytes : EntrySize(required);
-                    var requiredTokens = completeFits ? entryTokens : EntryTokens(required);
-                    foreach (var context in ReplyOverlap([required], FindEarlierSource)
-                                 .Concat(RecentOverlap(previousBatch, required)))
-                        TryAddOverlap(context, requiredBytes, requiredTokens);
+                    foreach (var context in ReplyOverlap([remaining], FindEarlierSource)
+                                 .Concat(RecentOverlap(previousBatch, remaining)))
+                        TryAddOverlap(context, entryBytes, entryTokens, entry);
                 }
-                else if (completeFits && current.Count > 0 && previousBatch.Count > 0 &&
+                else if (current.Count > 0 && previousBatch.Count > 0 &&
                          SameGroup(previousBatch[^1], current[0]) && SameGroup(current[0], remaining))
                 {
                     foreach (var context in ReplyOverlap([remaining], FindEarlierSource))
-                        TryAddOverlap(context, entryBytes, entryTokens);
+                        TryAddOverlap(context, entryBytes, entryTokens, entry);
                 }
-                if (completeFits && FitsNextSize(entryBytes, entryTokens))
-                {
-                    currentSize += entryBytes + (current.Count == 0 ? 0 : 1);
-                    currentTokensUpper += entryTokens;
-                    if (hasVisual)
-                    {
-                        currentImageBytes += imageBytes;
-                        currentImageTokens += imageTokens;
-                    }
-                    current.Add(remaining);
-                    packing.Accept(remaining);
-                    currentIds.Add(remaining.MessageId);
-                    offset = text.Length;
-                    continue;
-                }
-                if (current.Count != 0) { Flush(); continue; }
-                var length = MaximumPrefixLength(remaining);
-                if (length == 0)
-                    throw new LocalAiException("full_read_budget_too_small",
-                        "本次全量读取预算不足以容纳单条消息的元数据和一个字符；没有抽样或上传部分消息，请缩短问题或明确缩小时间范围。");
-                current.Add(remaining with { Text = remaining.Text[..length] });
+                currentSize += entryBytes + entry.ImageMappingBytes + (current.Count == 0 ? 0 : 1);
+                currentTokensUpper += entryTokens + entry.ImageMappingTokens;
+                currentImageBytes += entry.ImageBytes;
+                currentImageTokens += entry.ImageTokens;
+                current.Add(remaining);
+                packing.Accept(remaining);
                 currentIds.Add(remaining.MessageId);
-                offset += length;
-                Flush();
+                offset += remaining.Text.Length;
+                if (offset < text.Length) await FlushAsync(cut | FullReadCutReason.EvidenceFragment).ConfigureAwait(false);
             }
         }
 
@@ -455,7 +514,7 @@ public sealed class FullReadPlanner
 
         AiEvidence? FindEarlierSource(string id) => earlierIds.Contains(id) ? sources[id] : null;
 
-        void TryAddOverlap(AiEvidence context, int requiredBytes, long requiredTokens)
+        void TryAddOverlap(AiEvidence context, int requiredBytes, long requiredTokens, PackingEntry required)
         {
             if (currentIds.Contains(context.MessageId)) return;
             // Size each context row with its own group header. This upper bound stays valid
@@ -468,7 +527,7 @@ public sealed class FullReadPlanner
                 bytes -= OverlapBytes(prior);
                 tokens -= OverlapTokens(prior);
             }
-            if (!FitsNextSize(requiredBytes + bytes, requiredTokens + tokens)) return;
+            if (FitReason(requiredBytes + bytes, requiredTokens + tokens, required) != FullReadCutReason.EndOfMaterials) return;
             overlap[context.MessageId] = context;
             currentSize += bytes;
             currentTokensUpper += tokens;
@@ -480,17 +539,22 @@ public sealed class FullReadPlanner
             ? overlapSizer.MeasureTokensUpperBound(context, useShortCitationAlias: true) + FullReadPrompt.ReadOnlyOverlapTokens(context)
             : 0;
 
-        bool FitsNextSize(int entryBytes, long entryTokens)
+        FullReadCutReason FitReason(int entryBytes, long entryTokens, PackingEntry entry)
         {
-            if (activeTokenBudget > 0)
-                return currentTokensUpper + entryTokens + currentImageTokens <= activeTokenBudget &&
-                    currentSize + entryBytes + (current.Count == 0 ? 0 : 1) <= activeByteBudget - InstructionReserveBytes;
-            return currentSize + entryBytes + (current.Count == 0 ? 0 : 1) + currentImageTokens <= activeByteBudget - InstructionReserveBytes;
+            var cut = FullReadCutReason.EndOfMaterials;
+            var images = currentImageTokens + entry.ImageTokens;
+            var byteOnlyVisionAllowance = activeTokenBudget == 0 ? images : 0;
+            if (currentSize + entryBytes + entry.ImageMappingBytes + byteOnlyVisionAllowance +
+                (current.Count == 0 ? 0 : 1) > activeByteBudget - InstructionReserveBytes)
+                cut |= FullReadCutReason.TextWireBytes;
+            if (activeTokenBudget > 0 && currentTokensUpper + entryTokens + entry.ImageMappingTokens + images > activeTokenBudget)
+                cut |= FullReadCutReason.InputTokens;
+            return cut;
         }
 
-        bool FitsNext(AiEvidence evidence) => FitsNextSize(EntrySize(evidence), EntryTokens(evidence));
+        FullReadCutReason FitEntry(AiEvidence evidence, PackingEntry entry) => FitReason(EntrySize(evidence), EntryTokens(evidence), entry);
 
-        int MaximumPrefixLength(AiEvidence evidence)
+        int MaximumPrefixLength(AiEvidence evidence, PackingEntry entry)
         {
             var low = 0;
             var high = Math.Min(evidence.Text.Length, LocalAiClient.MaximumEvidenceCharacters);
@@ -501,7 +565,7 @@ public sealed class FullReadPlanner
                 var length = candidate;
                 if (length < evidence.Text.Length && char.IsHighSurrogate(evidence.Text[length - 1]) &&
                     char.IsLowSurrogate(evidence.Text[length])) length--;
-                if (FitsNext(evidence with { Text = evidence.Text[..length] })) low = candidate;
+                if (FitEntry(evidence with { Text = evidence.Text[..length] }, entry) == FullReadCutReason.EndOfMaterials) low = candidate;
                 else high = candidate - 1;
             }
             if (low < evidence.Text.Length && low > 0 && char.IsHighSurrogate(evidence.Text[low - 1]) &&
@@ -509,12 +573,20 @@ public sealed class FullReadPlanner
             return low;
         }
 
-        void Flush()
+        async ValueTask FlushAsync(FullReadCutReason cutReason)
         {
             if (current.Count == 0) return;
             previousBatch = current.AsReadOnly();
             var evidence = overlap.Count == 0 ? previousBatch : OrderOverlap(overlap.Values).Concat(previousBatch).ToArray();
-            batches.Add(new FullReadBatch(batches.Count + 1, evidence, current.Count));
+            var batch = new FullReadBatch(batches.Count + 1, evidence, current.Count)
+            {
+                CutReason = cutReason,
+                EstimatedInputTokens = activeTokenBudget > 0 ? currentTokensUpper + currentImageTokens : null,
+                EstimatedWireUtf8Bytes = currentSize + (activeTokenBudget == 0 ? currentImageTokens : 0),
+                ImageBytes = currentImageBytes,
+                HasAttachedMaterial = current.Any(item => !unique.ContainsKey(item.MessageId))
+            };
+            batches.Add(batch);
             earlierIds.UnionWith(currentIds);
             current = [];
             currentIds.Clear();
@@ -524,8 +596,21 @@ public sealed class FullReadPlanner
             currentImageBytes = 0;
             currentImageTokens = 0;
             packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
+            if (emitBatch is not null)
+            {
+                Check(generation, token);
+                // The source map is safe for concurrent reads, and the worker never needs a guessed total batch count.
+                await emitBatch(CreatePlan([], string.Empty), batch, token).ConfigureAwait(false);
+                Check(generation, token);
+            }
         }
     }
+
+    private static AiEvidence AttachToMessage(AiEvidence attachment, AiEvidence parent) => attachment with
+    {
+        FullReadAnchorMessageId = parent.MessageId,
+        Metadata = attachment.Metadata is { } data ? data with { GroupId = parent.Metadata?.GroupId } : parent.Metadata
+    };
 
     /// <summary>Bisects responsibility rows and rebuilds read-only context across the new cut.</summary>
     internal static (IReadOnlyList<AiEvidence> Left, IReadOnlyList<AiEvidence> Right) SplitEvidence(
@@ -550,30 +635,61 @@ public sealed class FullReadPlanner
             return priorById.GetValueOrDefault(id);
         }
 
-        var leftCandidates = ReplyOverlap(left.TakeWhile(item => SameGroup(item, left[0])),
-                id => FindEarlierSource(id, left[0]))
+        AiEvidence? FindAnchor(string id) => sources?.GetValueOrDefault(id) ?? priorById.GetValueOrDefault(id);
+        var leftCandidates = AnchorOverlap(left, FindAnchor)
+            .Concat(ReplyOverlap(left.TakeWhile(item => SameGroup(item, left[0])), id => FindEarlierSource(id, left[0])))
             .Concat(priorContext);
-        var rightCandidates = SameGroup(left[^1], right[0])
-            ? ReplyOverlap(right.TakeWhile(item => SameGroup(item, right[0])), id => FindEarlierSource(id, right[0]))
-                .Concat(RecentOverlap(left, right[0]))
-            : Enumerable.Empty<AiEvidence>();
-        return (WithContext(left, leftCandidates), WithContext(right, rightCandidates));
+        var rightCandidates = AnchorOverlap(right, FindAnchor);
+        if (SameGroup(left[^1], right[0]))
+            rightCandidates = rightCandidates
+                .Concat(ReplyOverlap(right.TakeWhile(item => SameGroup(item, right[0])), id => FindEarlierSource(id, right[0])))
+                .Concat(RecentOverlap(left, right[0]));
+        return (WithFittingOverlap(left, leftCandidates, fits), WithFittingOverlap(right, rightCandidates, fits));
+    }
 
-        IReadOnlyList<AiEvidence> WithContext(AiEvidence[] own, IEnumerable<AiEvidence> candidates)
+    /// <summary>Retries an oversized single text row without cutting a Unicode scalar or changing its source ID.</summary>
+    internal static (IReadOnlyList<AiEvidence> Left, IReadOnlyList<AiEvidence> Right)? SplitSingleTextEvidence(
+        IReadOnlyList<AiEvidence> batch, Func<IReadOnlyList<AiEvidence>, bool> fits)
+    {
+        var source = batch.SingleOrDefault(item => !item.IsReadOnlyOverlapContext);
+        if (source is null || source.Text.Length <= 2 * SliceOverlapCharacters) return null;
+        var split = source.Text.Length / 2;
+        if (char.IsSurrogatePair(source.Text, split - 1)) split--;
+        var left = source with { Text = source.Text[..split] };
+        var right = source with { Text = source.Text[split..] };
+        var withTail = right with { ReadOnlyOverlapPrefix = Suffix(left.Text, SliceOverlapCharacters) };
+        right = fits([withTail]) ? withTail : right with { ReadOnlyOverlapPrefix = null };
+        var context = batch.Where(item => item.IsReadOnlyOverlapContext && SameGroup(item, source));
+        return (WithFittingOverlap([left], context, fits), WithFittingOverlap([right], context, fits));
+    }
+
+    private static IReadOnlyList<AiEvidence> WithFittingOverlap(AiEvidence[] own, IEnumerable<AiEvidence> candidates,
+        Func<IReadOnlyList<AiEvidence>, bool> fits)
+    {
+        var added = new List<AiEvidence>();
+        var ids = own.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
+        foreach (var candidate in candidates)
         {
-            var added = new List<AiEvidence>();
-            var ids = own.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
-            foreach (var candidate in candidates)
+            if (!ids.Add(candidate.MessageId)) continue;
+            added.Add(candidate);
+            if (!fits(OrderOverlap(added).Concat(own).ToArray()))
             {
-                if (!ids.Add(candidate.MessageId)) continue;
-                added.Add(candidate);
-                if (!fits(OrderOverlap(added).Concat(own).ToArray()))
-                {
-                    added.RemoveAt(added.Count - 1);
-                    ids.Remove(candidate.MessageId);
-                }
+                added.RemoveAt(added.Count - 1);
+                ids.Remove(candidate.MessageId);
             }
-            return added.Count == 0 ? own : OrderOverlap(added).Concat(own).ToArray();
+        }
+        return added.Count == 0 ? own : OrderOverlap(added).Concat(own).ToArray();
+    }
+
+    private static IEnumerable<AiEvidence> AnchorOverlap(IEnumerable<AiEvidence> evidence, Func<string, AiEvidence?> getSource)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in evidence)
+        {
+            if (item.FullReadAnchorMessageId is not { } anchorId || !seen.Add(anchorId) ||
+                getSource(anchorId) is not { } source || !SameGroup(item, source) || source.Text.Length == 0)
+                continue;
+            yield return AsOverlap(source, Suffix(source.Text, RecentOverlapCharacters));
         }
     }
 
@@ -598,6 +714,7 @@ public sealed class FullReadPlanner
         {
             var item = previous[index];
             if (!SameGroup(item, first) || item.MessageId == first.MessageId) yield break;
+            if (item.FullReadAnchorMessageId is not null) continue;
             var tail = Suffix(item.Text, remainingCharacters);
             if (tail.Length == 0) yield break;
             remainingCharacters -= tail.Length;
@@ -611,6 +728,7 @@ public sealed class FullReadPlanner
         IsReadOnlyOverlapContext = true,
         ReadOnlyOverlapPrefix = null,
         LocalAttachment = null,
+        FullReadAnchorMessageId = null,
         ReplyToMessageIds = []
     };
 
@@ -632,116 +750,32 @@ public sealed class FullReadPlanner
     /// <summary>
     /// Each conversation in time order, conversations one after another: a chat reads as a whole (replies
     /// and corrections stay next to what they answer), the material groups into long conversation/date
-    /// runs, and a split falls between conversations rather than through them.
+    /// runs. A conversation starts its own segment and is split further when it reaches the request budget.
     /// </summary>
     internal static IOrderedEnumerable<CanonicalMessage> ReadingOrder(IEnumerable<CanonicalMessage> messages) =>
         messages.OrderBy(message => message.GroupId, StringComparer.Ordinal)
             .ThenBy(message => message.ServerTimestampUtc)
             .ThenBy(message => message.MessageId, StringComparer.Ordinal);
 
-    /// <summary>
-    /// Computes deterministic, question-independent cut indices strictly between distinct groups in
-    /// <see cref="ReadingOrder"/> using minimax contiguous partitioning (Painter's Partition).
-    /// Returns empty when fewer than 2 groups exist, text is below threshold, or splitting would not
-    /// shrink the heaviest group shard by at least 20%.
-    /// </summary>
-    private static List<int> ComputeGroupShardCuts(
-        IReadOnlyList<(string GroupId, AiEvidence Evidence, int TextBytes)> orderedEntries,
-        long totalTextPayloadBytes, int maxParallelTextShards)
-    {
-        if (maxParallelTextShards <= 1 || orderedEntries.Count < 2 || totalTextPayloadBytes < ParallelShardMinimumTextBytes)
-            return [];
-
-        var runs = new List<(int StartIndex, long Weight)>();
-        var runStart = 0;
-        long runWeight = 0;
-        var currentGroup = orderedEntries[0].GroupId;
-        for (var index = 0; index < orderedEntries.Count; index++)
-        {
-            var entry = orderedEntries[index];
-            if (!string.Equals(entry.GroupId, currentGroup, StringComparison.Ordinal))
-            {
-                runs.Add((runStart, runWeight));
-                currentGroup = entry.GroupId;
-                runStart = index;
-                runWeight = 0;
-            }
-            // Add small per-message framing weight so dense short-message chats balance fairly against long posts.
-            runWeight += entry.TextBytes + 64L;
-        }
-        runs.Add((runStart, runWeight));
-        if (runs.Count < 2) return [];
-
-        var shardCap = Math.Min(maxParallelTextShards, runs.Count);
-        long low = 0;
-        long totalWeight = 0;
-        foreach (var run in runs)
-        {
-            if (run.Weight > low) low = run.Weight;
-            totalWeight += run.Weight;
-        }
-        long high = totalWeight;
-        while (low < high)
-        {
-            var mid = low + (high - low) / 2;
-            var needed = 1;
-            long acc = 0;
-            foreach (var run in runs)
-            {
-                if (acc + run.Weight > mid)
-                {
-                    needed++;
-                    acc = run.Weight;
-                }
-                else
-                {
-                    acc += run.Weight;
-                }
-            }
-            if (needed <= shardCap) high = mid;
-            else low = mid + 1;
-        }
-
-        // Only pay for cross-batch arrangement when sharding reduces the critical-path shard by >= 20%.
-        if (low > totalWeight * 4 / 5) return [];
-
-        var cuts = new List<int>(shardCap - 1);
-        long currentWeight = 0;
-        for (var index = 0; index < runs.Count; index++)
-        {
-            var run = runs[index];
-            if (index > 0 && currentWeight + run.Weight > low)
-            {
-                cuts.Add(run.StartIndex);
-                currentWeight = run.Weight;
-            }
-            else
-            {
-                currentWeight += run.Weight;
-            }
-        }
-        return cuts;
-    }
-
     internal static AiEvidence[] CaptureAttachmentEvidence(IReadOnlyList<AiEvidence>? evidence)
     {
         if (evidence is null || evidence.Count == 0) return [];
-        if (evidence.Count > MaximumFullReadMessages) throw ResourceLimit();
         var captured = evidence.ToArray();
-        if (captured.Length > MaximumFullReadMessages) throw ResourceLimit();
         var ids = new HashSet<string>(StringComparer.Ordinal);
-        long bytes = 0;
         foreach (var item in captured)
         {
-            if (item is null || item.IsReadOnlyOverlapContext || item.ReadOnlyOverlapPrefix is not null ||
-                !IsAttachmentId(item.MessageId) || !ids.Add(item.MessageId) ||
-                string.IsNullOrWhiteSpace(item.Text) || item.Text.Contains('\0') ||
-                string.IsNullOrWhiteSpace(item.SourceLabel) || item.SourceLabel.Length > 1024 ||
-                item.SourceLabel.Any(char.IsControl)) throw InvalidAttachment();
-            bytes += Encoding.UTF8.GetByteCount(item.Text) + Encoding.UTF8.GetByteCount(item.SourceLabel);
-            if (bytes > MaximumFullReadTextBytes) throw ResourceLimit();
+            ValidateAttachment(item);
+            if (!ids.Add(item.MessageId)) throw InvalidAttachment();
         }
         return captured;
+    }
+
+    private static void ValidateAttachment(AiEvidence item)
+    {
+        if (item is null || item.IsReadOnlyOverlapContext || item.ReadOnlyOverlapPrefix is not null ||
+            !IsAttachmentId(item.MessageId) || string.IsNullOrWhiteSpace(item.Text) || item.Text.Contains('\0') ||
+            string.IsNullOrWhiteSpace(item.SourceLabel) || item.SourceLabel.Length > 1024 ||
+            item.SourceLabel.Any(char.IsControl)) throw InvalidAttachment();
     }
 
     private static bool IsAttachmentId(string? id)
@@ -763,5 +797,5 @@ public sealed class FullReadPlanner
     }
 
     private static LocalAiException ResourceLimit() => new("full_read_resource_limit",
-        "所选范围超过本机全量读取保护上限（10万条或64 MiB）；请明确缩小时间范围，没有抽样或上传部分消息。");
+        "所选会话的归档原文超过本机读取保护上限（10万条或64 MiB）；请明确缩小时间范围，没有抽样或上传部分消息。");
 }

@@ -1,10 +1,12 @@
 using System.Globalization;
+using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services;
 
@@ -32,31 +34,29 @@ public sealed partial class LiveDesktopSession
             foreach (var info in selectedPdfs)
             {
                 token.ThrowIfCancellationRequested();
-                if (info.Format != "pdf" || workspace.RequireInfo(info.Id) != info)
+                if (info.Format != "pdf" && !info.IsStreamingText || workspace.RequireInfo(info.Id) != info)
                     throw QqAttachmentFailures.Create("outside_scope");
-                var fileId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(info.Id + ":selected-pdf")));
+                var fileId = SelectedFullReadFileId(info);
                 if (!selected.TryAdd(fileId, info)) throw QqAttachmentFailures.Create("outside_scope");
                 exactItems.Add(new(fileId, $"attachment_{info.Id}_1", info.DisplayName,
-                    info.SourceMessageId is null ? "本题手动选择的本机 PDF" : "本题手动选择的 QQ PDF", capturedAt, 0)
-                { IsExplicitAttachment = true });
+                    info.SourceMessageId is null ? "本题手动选择的本机文件" : "本题手动选择的 QQ 文件", capturedAt, 0)
+                { IsExplicitAttachment = true, IsStreamingText = info.IsStreamingText });
             }
-            var scopedLimit = HarnessFileMaterialSource.MaximumCatalogItems - exactItems.Count;
             var mediaScope = MediaScope(active.Scope, mediaGroupIds);
-            var page = mediaScope is null ? null : _archive.ReadScopedFileMessages(mediaScope, token: token);
-            var items = (page?.Messages ?? []).SelectMany(message => message.Elements.Where(element => element.Kind == MessageElementKind.File)
-                .Select(element => new HarnessFileMaterialDescriptor(
-                    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(message.MessageId + ":file:" + element.Position))),
-                    message.MessageId, FileDisplayName(element),
-                    CleanFileLabel($"{BeijingTime.DateTimeWithWeekday(message.ServerTimestampUtc)}（北京时间） · {message.GroupDisplayName} · 文件 {element.Position + 1}", 1024),
-                    message.ServerTimestampUtc, element.Position,
-                    long.TryParse(element.Attributes.GetValueOrDefault("size"), NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size >= 0 ? size : null)))
-                .Take(scopedLimit + 1).ToArray();
+            IReadOnlyList<ArchiveMediaElement> elements = mediaScope is null
+                ? [] : _archive.ReadScopedMediaElements(mediaScope, MessageElementKind.File, token);
+            var items = elements.Select(element => new HarnessFileMaterialDescriptor(
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(element.MessageId + ":file:" + element.ElementPosition))),
+                element.MessageId, FileDisplayName(element.FileText ?? ""),
+                CleanFileLabel($"{BeijingTime.DateTimeWithWeekday(element.SentAtUtc)}（北京时间） · {element.GroupDisplayName} · 文件 {element.ElementPosition + 1}", 1024),
+                element.SentAtUtc, element.ElementPosition,
+                long.TryParse(element.DeclaredSize, NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size >= 0 ? size : null)
+            { GroupId = element.GroupId });
             GetActiveChatScope(generation); token.ThrowIfCancellationRequested();
             if (_archive.BoundAccountId != account) throw QqAttachmentFailures.Create("outside_scope");
             var prepared = new Dictionary<string, AttachmentDocumentInfo>(StringComparer.Ordinal);
             var reads = new SemaphoreSlim(1, 1);
-            return new HarnessFileMaterialSource(generation, exactItems.Concat(items.Take(scopedLimit)).ToArray(),
-                (page?.ListingIsComplete ?? true) && items.Length <= scopedLimit,
+            return new HarnessFileMaterialSource(generation, exactItems.Concat(items).ToArray(), true,
                 async (item, unit, offset, maxBytes, cancellation) =>
                 {
                     await reads.WaitAsync(cancellation).ConfigureAwait(false);
@@ -92,7 +92,12 @@ public sealed partial class LiveDesktopSession
                         return await ReadHarnessFilePageImageAsync(generation, account, item, unit, prepared, cancellation).ConfigureAwait(false);
                     }
                     finally { reads.Release(); }
-                });
+                })
+            {
+                OpenMediaSpool = () => new ProtectedReadMediaSpool(_runtime),
+                OpenFullReadFile = (item, cancellation) => OpenFullReadFileAsync(generation, account, item,
+                    selected.GetValueOrDefault(item.Id), workspace, cancellation)
+            };
 
             void CheckSelectedPdf(AttachmentDocumentInfo info, CancellationToken cancellation)
             {
@@ -103,6 +108,111 @@ public sealed partial class LiveDesktopSession
             }
         }, token);
 
+    private async Task<HarnessFileReadLease> OpenFullReadFileAsync(Guid generation, string account,
+        HarnessFileMaterialDescriptor item, AttachmentDocumentInfo? selected, AttachmentWorkspace workspace,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
+        deadline.CancelAfter(TimeSpan.FromMinutes(3));
+        Stream? pending = null;
+        MessageElement? expected = null;
+        try
+        {
+            var token = deadline.Token;
+            var source = CheckSource(token);
+            if (selected is not null)
+            {
+                _ = FileLibrary;
+                pending = _fileLibrary!.OpenOriginal(selected.Id, token);
+            }
+            else
+            {
+                expected = source!.Elements[item.ElementPosition];
+                pending = TryOpenAutomaticallyRetainedQqAttachment(source, expected, token) ??
+                    await ReadQqFileSnapshotAsync(generation, source, expected, token).ConfigureAwait(false);
+            }
+            _ = CheckSource(token);
+            var original = pending;
+            deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            if (FullReadPlainTextFile.Supports(item.DisplayName))
+            {
+                var textLease = await FullReadPlainTextFile.OpenAsync(original, item, ct => _ = CheckSource(ct),
+                    token).ConfigureAwait(false);
+                pending = null;
+                return textLease;
+            }
+            if (LocalAttachmentParser.SupportsFullReadDocument(item.DisplayName))
+            {
+                var format = Path.GetExtension(item.DisplayName).TrimStart('.').ToLowerInvariant();
+                var sourceInfo = new AttachmentDocumentInfo(selected?.Id ?? item.Id, item.DisplayName, format, 1,
+                    0, false, string.Empty, item.SourceMessageId);
+                var structuredLease = await Task.Run(() => LocalAttachmentParser.OpenFullReadDocument(original, item,
+                    ct => _ = CheckSource(ct), async (page, readToken) =>
+                    {
+                        _ = CheckSource(readToken);
+                        var visual = await AttachmentPdfPageReader.PrepareAsync(sourceInfo, original, page, readToken,
+                            item.SourceMessageId, fullRead: true).ConfigureAwait(false);
+                        try
+                        {
+                            if (CheckSource(readToken) is { } verified)
+                                visual.Image.QqSource = new(verified.GroupId, verified.GroupDisplayName, verified.MessageId);
+                            return visual.Image;
+                        }
+                        catch { visual.Image.Dispose(); throw; }
+                    }, cancellationToken), token).ConfigureAwait(false);
+                pending = null;
+                return structuredLease;
+            }
+            var parse = await new LocalAttachmentParser().ParseAsync(original, item.DisplayName, token).ConfigureAwait(false);
+            _ = CheckSource(token);
+            if (parse.Units.Count == 0)
+                throw new HarnessMaterialReadException("file_content_unavailable");
+            var info = new AttachmentDocumentInfo(selected?.Id ?? item.Id, item.DisplayName, parse.Format,
+                parse.Units.Count, parse.Units.Sum(unit => (long)unit.Text.Length), parse.HasUnreadVisuals,
+                parse.Notices.Count == 0 ? string.Empty : CleanFileLabel(string.Join("；", parse.Notices), 1024), item.SourceMessageId);
+            var lease = new HarnessFileReadLease((unit, offset, maxBytes, readToken) =>
+            {
+                _ = CheckSource(readToken);
+                if (unit < 1 || unit > info.UnitCount) throw new HarnessMaterialReadException("invalid_file_page");
+                return Task.FromResult(HarnessFileMaterialPageBuilder.Build(item, info, parse.Units[unit - 1], offset, maxBytes));
+            }, (_, _) => throw new HarnessMaterialReadException("file_page_image_unsupported"), original, info.UnitCount);
+            pending = null;
+            return lease;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_lifetime.IsCancellationRequested)
+        { throw QqAttachmentFailures.Create("qq_source_timeout"); }
+        catch (Exception error) when (error is IOException or CryptographicException)
+        { throw new HarnessMaterialReadException("file_content_unavailable"); }
+        finally { pending?.Dispose(); }
+
+        CanonicalMessage? CheckSource(CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            _lifetime.Token.ThrowIfCancellationRequested();
+            var active = GetActiveChatScope(generation);
+            if (_archive.BoundAccountId != account) throw QqAttachmentFailures.Create("outside_scope");
+            if (selected is not null)
+            {
+                if (workspace.RequireInfo(selected.Id) != selected) throw QqAttachmentFailures.Create("outside_scope");
+                return null;
+            }
+            var source = _archive.ReadScopedMessage(active.Scope, item.SourceMessageId) ?? throw QqAttachmentFailures.Create("outside_scope");
+            if (source.ServerTimestampUtc != item.SentAtUtc || item.GroupId is not null && source.GroupId != item.GroupId ||
+                source.Conversation is { } conversation && conversation.AccountId != account ||
+                item.ElementPosition < 0 || item.ElementPosition >= source.Elements.Count)
+                throw QqAttachmentFailures.Create("source_changed");
+            var element = source.Elements[item.ElementPosition];
+            if (element.Kind != MessageElementKind.File || FileDisplayName(element) != item.DisplayName ||
+                expected is not null && (element.Text != expected.Text || element.Attributes.Count != expected.Attributes.Count ||
+                    expected.Attributes.Any(pair => element.Attributes.GetValueOrDefault(pair.Key) != pair.Value)))
+                throw QqAttachmentFailures.Create("source_changed");
+            return source;
+        }
+    }
+
+    internal static string SelectedFullReadFileId(AttachmentDocumentInfo info) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(info.Id + (info.IsStreamingText ? ":selected-text" : ":selected-pdf"))));
+
     private async Task<HarnessFileMaterialPage> ReadHarnessQqFileAsync(Guid generation, string account,
         HarnessFileMaterialDescriptor item, int unit, int offset, int maxBytes,
         IDictionary<string, AttachmentDocumentInfo> prepared, CancellationToken token)
@@ -110,7 +220,7 @@ public sealed partial class LiveDesktopSession
         _ = CheckSource();
         if (!prepared.TryGetValue(item.Id, out var info))
         {
-            info = await PrepareQqAttachmentAsync(generation, item.SourceMessageId, item.ElementPosition, token).ConfigureAwait(false);
+            info = await PrepareQqBoundedAttachmentAsync(generation, item.SourceMessageId, item.ElementPosition, token).ConfigureAwait(false);
             _ = CheckSource();
             if (info.SourceMessageId != item.SourceMessageId) throw QqAttachmentFailures.Create("source_changed");
             prepared[item.Id] = info;
@@ -136,8 +246,9 @@ public sealed partial class LiveDesktopSession
             return source;
         }
     }
-    private static string FileDisplayName(MessageElement element) => CleanFileLabel(
-        element.Text.StartsWith("[文件 ", StringComparison.Ordinal) && element.Text.EndsWith(']') ? element.Text[4..^1] : "QQ附件", 180);
+    private static string FileDisplayName(MessageElement element) => FileDisplayName(element.Text);
+    private static string FileDisplayName(string text) => CleanFileLabel(
+        text.StartsWith("[文件 ", StringComparison.Ordinal) && text.EndsWith(']') ? text[4..^1] : "QQ附件", 180);
     private static string CleanFileLabel(string value, int maximum)
     {
         var clean = new string(value.Where(character => !char.IsControl(character)).Take(maximum).ToArray());

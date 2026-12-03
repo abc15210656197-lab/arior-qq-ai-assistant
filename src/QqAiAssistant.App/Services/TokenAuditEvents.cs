@@ -74,7 +74,8 @@ public static class TokenAuditEvents
         long systemInstructionChars = 0,
         IReadOnlyList<HarnessImageAsset>? images = null,
         bool hasMaterialTools = false,
-        bool streaming = false)
+        bool streaming = false,
+        string? directCodexModel = null)
     {
         ArgumentNullException.ThrowIfNull(request);
         var kind = Classify(request);
@@ -152,8 +153,8 @@ public static class TokenAuditEvents
             {
                 if (image is null) continue;
                 imagesCount++;
-                imagesEncodedBytes += image.EncodedBytes.Length;
-                imagesTokenUpperBound += image.InputTokenUpperBound;
+                imagesEncodedBytes += image.EncodedByteCount;
+                imagesTokenUpperBound += VisualInputTokenEstimator.ForCodex(image, directCodexModel);
             }
         }
 

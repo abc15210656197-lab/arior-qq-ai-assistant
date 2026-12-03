@@ -45,6 +45,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     private static (string ExecutablePath, long VerifiedAtTimestamp)? _cachedLogin;
     private readonly IReadOnlyList<HarnessImageAsset> _images;
     private readonly Dictionary<string, HarnessImageAsset> _imagesBySourceId;
+    private readonly Func<string, HarnessImageAsset?>? _fullReadImageLookup;
     // The question's loopback material service for 按需读取, mounted as the only MCP server of a turn.
     private readonly CodexCliMaterialTools? _materials;
     internal const string MaterialServerName = "qqai";
@@ -69,21 +70,24 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     public CodexCliAiClient() : this([]) { }
 
-    private CodexCliAiClient(IReadOnlyList<HarnessImageAsset> images, CodexCliMaterialTools? materials = null)
+    private CodexCliAiClient(IReadOnlyList<HarnessImageAsset> images, CodexCliMaterialTools? materials = null,
+        Func<string, HarnessImageAsset?>? fullReadImageLookup = null)
     {
         _images = images;
         _imagesBySourceId = images.ToDictionary(image => image.SourceEvidenceId, StringComparer.Ordinal);
         _materials = materials;
+        _fullReadImageLookup = fullReadImageLookup;
     }
 
     long ILocalAiVisualBudget.MaximumRequestImageBytes => MaximumRequestImageBytes;
 
-    bool ILocalAiVisualBudget.TryGetVisualWeight(string evidenceId, out long encodedBytes, out long inputTokenUpperBound)
+    bool ILocalAiVisualBudget.TryGetVisualWeight(string evidenceId, out long encodedBytes, out long inputTokenUpperBound,
+        string? modelId)
     {
-        if (_imagesBySourceId.TryGetValue(evidenceId, out var image))
+        if (FindImage(evidenceId) is { } image)
         {
-            encodedBytes = image.EncodedBytes.Length;
-            inputTokenUpperBound = image.InputTokenUpperBound;
+            encodedBytes = image.EncodedByteCount;
+            inputTokenUpperBound = VisualInputTokenEstimator.ForCodex(image, modelId);
             return true;
         }
         encodedBytes = 0;
@@ -93,7 +97,10 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     /// <summary>A client whose question turns can read the given material set through its MCP tools.</summary>
     internal CodexCliAiClient WithMaterialTools(CodexCliMaterialTools materials) =>
-        new(_images, materials ?? throw new ArgumentNullException(nameof(materials)));
+        new(_images, materials ?? throw new ArgumentNullException(nameof(materials)), _fullReadImageLookup);
+
+    internal CodexCliAiClient WithFullReadImageLookup(Func<string, HarnessImageAsset?> lookup) =>
+        new(_images, _materials, lookup ?? throw new ArgumentNullException(nameof(lookup)));
 
     internal CodexCliAiClient WithImages(IReadOnlyList<HarnessImageAsset> images)
     {
@@ -101,11 +108,9 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         if (captured.Any(image => image is null) ||
             captured.Select(image => image.SourceEvidenceId).Distinct(StringComparer.Ordinal).Count() != captured.Length)
             throw Error("invalid_input");
-        // No per-question count or size (the user chose every image on 11-15). Each request carries only the images of
-        // its own entries, and one whose images exceed a request's visual size counts as too large, so the full read
-        // splits that batch until they fit. Only a single image larger than one request is refused.
-        if (captured.Any(image => image.EncodedBytes.Length > MaximumRequestImageBytes)) throw Error("cli_image_limit");
-        return new(captured, _materials);
+        // Each request carries only the images of its own evidence. Its preflight applies
+        // the appropriate limits once the request's purpose and actual image set are known.
+        return new(captured, _materials, _fullReadImageLookup);
     }
 
     private static readonly IReadOnlySet<string> EmptySourceIds = new HashSet<string>(StringComparer.Ordinal);
@@ -124,6 +129,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     internal IReadOnlySet<string> ReadFileSourceIds => _materials?.ReadFileSourceIds ?? EmptySourceIds;
 
     internal HarnessMediaOffer MaterialMediaOffer => _materials?.MediaOffer ?? default;
+    internal HarnessMediaOffer FullReadMaterialOffer(IReadOnlyList<AiEvidence> evidence) =>
+        _materials?.DescribeScope?.Invoke(OwnedConversationIds(evidence)) ?? default;
 
     internal async Task<string?> ReadAccountStampAsync(CancellationToken token)
     {
@@ -207,10 +214,10 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     {
         cancellationToken.ThrowIfCancellationRequested();
         var images = ImagesFor(request);
-        var materials = MaterialsFor(request);
-        var turn = Prepare(request, images, hasMaterialTools: materials is not null);
-        if (InputSize(turn, images) > GetMaxWireUtf8Bytes(turn.ModelId) ||
-            EstimateTurnTokensUpperBound(turn, images) > GetInputTokenLimit(request))
+        var availableMaterials = MaterialsFor(request);
+        var turn = Prepare(request, images, hasMaterialTools: availableMaterials is not null);
+        if (WireInputSize(turn, request, images) > GetMaxWireUtf8Bytes(turn.ModelId) ||
+            EstimateTurnTokensUpperBound(turn, request, images) > GetInputTokenLimit(request))
         {
             var error = Error("input_too_large");
             error.RejectedBeforeDispatch = true;
@@ -222,16 +229,21 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var fullAudit = TokenAuditEvents.ShouldMeasure(request)
             ? TokenAuditEvents.Measure(request, wireBytes,
                 turn.SystemInstructionBytes, turn.SystemInstructionChars, images,
-                hasMaterialTools: materials is not null, streaming: progress is not null)
+                hasMaterialTools: availableMaterials is not null, streaming: progress is not null, directCodexModel: turn.ModelId)
             : null;
         var audit = fullAudit;
         using var activity = ModelActivityHub.TryBeginCall(TokenAuditProvider.CodexCli, request, turn.ModelId, turn.Effort,
             wireBytes, turn.SystemInstructionBytes, turn.SystemInstructionChars, images,
-            hasMaterialTools: materials is not null, streaming: progress is not null, cancellationToken, out var effectiveToken);
+            hasMaterialTools: availableMaterials is not null, streaming: progress is not null, cancellationToken, out var effectiveToken);
         var effectiveProgress = ModelActivityHub.CombineProgress(progress, activity);
         AiCompletion rawOutput;
         try
         {
+            using var scopedMaterials = IsFullReadExtraction(request)
+                ? availableMaterials?.OpenScope?.Invoke(OwnedConversationIds(request.Evidence))
+                : null;
+            using var revokeOnCancel = scopedMaterials?.RevokeOnCancellation(effectiveToken) ?? default;
+            var materials = IsFullReadExtraction(request) ? scopedMaterials?.Tools : availableMaterials;
             using var executable = await FindVerifiedExecutableAsync(work, effectiveToken).ConfigureAwait(false);
             await RequireChatGptLoginAsync(executable.Path, work, effectiveToken, allowCached: true).ConfigureAwait(false);
             using var visualInputs = await StageImagesAsync(images, effectiveToken).ConfigureAwait(false);
@@ -389,10 +401,16 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     public long GetInputUtf8ByteUpperBound(AiRequest request)
     {
         var images = ImagesFor(request);
-        return InputSize(Prepare(request, images, hasMaterialTools: MaterialsFor(request) is not null), images);
+        return InputSize(Prepare(request, images, hasMaterialTools: MaterialsFor(request) is not null), request, images);
     }
 
     public long GetInputUtf8ByteLimit(AiRequest request) => GetMaxWireUtf8Bytes(request.ModelId);
+
+    long ILocalAiTokenBudget.GetWireInputUtf8Bytes(AiRequest request)
+    {
+        var images = ImagesFor(request);
+        return WireInputSize(Prepare(request, images, hasMaterialTools: MaterialsFor(request) is not null), request, images);
+    }
 
     public int GetPlanningInputTokenBudget(string modelId) =>
         RequestTokenEstimator.PlanningInputTokenBudgetForCodex(modelId);
@@ -403,7 +421,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     public long GetInputTokenUpperBound(AiRequest request)
     {
         var images = ImagesFor(request);
-        return EstimateTurnTokensUpperBound(Prepare(request, images, hasMaterialTools: MaterialsFor(request) is not null), images);
+        return EstimateTurnTokensUpperBound(Prepare(request, images, hasMaterialTools: MaterialsFor(request) is not null), request, images);
     }
 
     public long GetMaxWireUtf8Bytes(string modelId) =>
@@ -417,7 +435,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             _images.Max(image => image.InputTokenUpperBound) - 4096));
     }
 
-    /// <summary>Visual bytes one CLI request carries; a batch with more is reported as too large and split.</summary>
+    /// <summary>Attachment byte limit for CLI requests outside full-read extraction.</summary>
     internal const long MaximumRequestImageBytes = HarnessQuestionImageMaterials.MaximumBytes;
 
     private const string MaterialToolNotice = "所选会话中设为「按需读取」的 QQ 图片和文件没有附在这里。问题涉及图片画面或文件内容时，用 qqai 工具先列出再读取需要的几项；未读取的图片和文件不可当作已看过。";
@@ -426,30 +444,58 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     private CodexCliMaterialTools? MaterialsFor(AiRequest request) =>
         _materials is null || request.Evidence is null || request.EvidenceKind != AiEvidenceKind.Original ||
         request.IsTextOnlyArchiveStage || request.IsChatRouting || request.IsAcademicExtraction ||
-        request.IsAcademicMemoryLearning || request.IsMemoryEditing || request.IsKnowledgeReading ? null : _materials;
+        request.IsAcademicMemoryLearning || request.IsMemoryEditing || request.IsKnowledgeReading ||
+        IsFullReadExtraction(request) && !FullReadMaterialOffer(request.Evidence).Any ? null : _materials;
+
+    private static IReadOnlySet<string> OwnedConversationIds(IReadOnlyList<AiEvidence> evidence) =>
+        evidence.Where(item => item is { IsReadOnlyOverlapContext: false })
+            .Select(item => item.Metadata?.GroupId).OfType<string>().ToHashSet(StringComparer.Ordinal);
 
     internal HarnessImageAsset[] ImagesFor(AiRequest request)
     {
         if (request.IsAcademicExtraction) return request.AcademicImages?.ToArray() ?? [];
-        if (_images.Count == 0 || request.Evidence is null || request.EvidenceKind != AiEvidenceKind.Original ||
-            request.IsTextOnlyArchiveStage || request.IsChatRouting || request.IsKnowledgeReading ||
+        if ((_images.Count == 0 && _fullReadImageLookup is null) || request.Evidence is null ||
+            request.EvidenceKind != AiEvidenceKind.Original ||
+            request.IsTextOnlyArchiveStage || request.FullReadResponse == FullReadResponseKind.Arrangement ||
+            request.IsChatRouting || request.IsKnowledgeReading ||
             request.IsAcademicMemoryLearning || request.IsMemoryEditing) return [];
         var evidenceIds = request.Evidence.Where(item => item is { IsReadOnlyOverlapContext: false })
-            .Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
-        return _images.Where(image => evidenceIds.Contains(image.SourceEvidenceId)).ToArray();
+            .Select(item => item.MessageId);
+        if (_fullReadImageLookup is not null && IsFullReadExtraction(request))
+            return evidenceIds.Distinct(StringComparer.Ordinal).Select(FindImage).OfType<HarnessImageAsset>().ToArray();
+        var selectedIds = evidenceIds.ToHashSet(StringComparer.Ordinal);
+        return _images.Where(image => selectedIds.Contains(image.SourceEvidenceId)).ToArray();
     }
 
-    private static long InputSize(PreparedTurn turn, IReadOnlyList<HarnessImageAsset> images) =>
-        images.Sum(image => (long)image.EncodedBytes.Length) > MaximumRequestImageBytes
-            ? RequestTokenEstimator.MaxWireUtf8BytesForCodex(turn.ModelId) + 1L
-            : turn.InputBytes + images.Sum(image => image.InputTokenUpperBound);
+    private HarnessImageAsset? FindImage(string evidenceId)
+    {
+        var asset = _imagesBySourceId.GetValueOrDefault(evidenceId) ?? _fullReadImageLookup?.Invoke(evidenceId);
+        return asset?.SourceEvidenceId == evidenceId ? asset : null;
+    }
 
-    private static long EstimateTurnTokensUpperBound(PreparedTurn turn, IReadOnlyList<HarnessImageAsset> images) =>
-        images.Sum(image => (long)image.EncodedBytes.Length) > MaximumRequestImageBytes
+    private static bool IsFullReadExtraction(AiRequest request) =>
+        request.EvidenceKind == AiEvidenceKind.Original &&
+        request.FullReadResponse == FullReadResponseKind.Findings && !request.IsQuoteRepair;
+
+    private static bool ExceedsImageByteLimit(AiRequest request, IReadOnlyList<HarnessImageAsset> images) =>
+        !IsFullReadExtraction(request) && images.Sum(image => (long)image.EncodedByteCount) > MaximumRequestImageBytes;
+
+    private static long InputSize(PreparedTurn turn, AiRequest request, IReadOnlyList<HarnessImageAsset> images) =>
+        ExceedsImageByteLimit(request, images)
+            ? RequestTokenEstimator.MaxWireUtf8BytesForCodex(turn.ModelId) + 1L
+            : turn.InputBytes + images.Sum(image => VisualInputTokenEstimator.ForCodex(image, turn.ModelId));
+
+    // CLI images are passed by path. For full reading, only the prompt itself goes
+    // through the text transport; visual context and cumulative usage are sized separately.
+    private static long WireInputSize(PreparedTurn turn, AiRequest request, IReadOnlyList<HarnessImageAsset> images) =>
+        IsFullReadExtraction(request) ? turn.InputBytes : InputSize(turn, request, images);
+
+    private static long EstimateTurnTokensUpperBound(PreparedTurn turn, AiRequest request, IReadOnlyList<HarnessImageAsset> images) =>
+        ExceedsImageByteLimit(request, images)
             ? RequestTokenEstimator.HardInputTokenLimitForCodex(turn.ModelId) + 1L
             : checked(RequestTokenEstimator.CodexCliBasePromptTokenReserve +
                 RequestTokenEstimator.EstimateUpperTokens(turn.Prompt) +
-                images.Sum(image => image.InputTokenUpperBound));
+                images.Sum(image => VisualInputTokenEstimator.ForCodex(image, turn.ModelId)));
 
     internal static string[] BuildTurnArguments(string effort, string modelId = ModelId, bool detailedAnswer = false,
         IReadOnlyList<string>? imagePaths = null, bool enablePublicWeb = false, Uri? materialUrl = null,
@@ -804,7 +850,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                     bufferSize: 64 * 1024, FileOptions.Asynchronous))
                 {
                     staged.Paths.Add(path);
-                    await file.WriteAsync(image.EncodedBytes, token).ConfigureAwait(false);
+                    using var encoded = image.OpenEncodedRead();
+                    await encoded.CopyToAsync(file, token).ConfigureAwait(false);
                 }
                 CliProxyRuntimePolicy.AssertManagedPath(path);
             }
@@ -1026,6 +1073,15 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var token = timeout.Token;
         using var process = new Process { StartInfo = start };
         try { if (!process.Start()) throw Error("connection_failed"); }
+        catch (Win32Exception exception) when (exception.NativeErrorCode == 206 &&
+            start.ArgumentList.Any(argument => argument.StartsWith("--image=", StringComparison.Ordinal)))
+        {
+            // Windows could not start the process with this many file paths. A full read
+            // can re-pack this unsent request; a provider connection did not occur.
+            var error = Error("input_too_large");
+            error.RejectedBeforeDispatch = true;
+            throw error;
+        }
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
         { throw Error("connection_failed"); }
         using var registration = token.Register(() => Stop(process));
@@ -1309,7 +1365,9 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         const StringComparison comparison = StringComparison.OrdinalIgnoreCase;
         if (message.Contains("context_length_exceeded".AsSpan(), comparison) ||
             message.Contains("exceeds the context window".AsSpan(), comparison) ||
-            message.Contains("maximum context length".AsSpan(), comparison))
+            message.Contains("maximum context length".AsSpan(), comparison) ||
+            message.Contains("request_too_large".AsSpan(), comparison) ||
+            message.Contains("payload_too_large".AsSpan(), comparison))
             return "input_too_large";
 
         if (message.StartsWith("rate limit exceeded:", comparison) ||
@@ -1340,6 +1398,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         return status switch
         {
             401 => "authentication_failed",
+            413 => "input_too_large",
             429 => "provider_rate_limited",
             >= 500 and <= 599 => "provider_unavailable",
             null when isConnection || isRead ||
@@ -1384,7 +1443,6 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         "cli_unavailable" => "未找到可验证为 OpenAI 发布的 Codex CLI。",
         "cli_work_directory" => "无法准备独立的 Codex CLI 工作目录，请检查本地存储。",
         "cli_image_storage" => "无法准备 Codex CLI 的图片副本，原件已保留。",
-        "cli_image_limit" => "有一张图片的副本超过单次请求的 5 MiB 画面上限，无法发送。",
         "authentication_failed" => "Codex 尚未登录 ChatGPT 账号，请在「模型」设置里登录 Codex。",
         "model_not_listed" => "所选模型不在本机 Codex CLI 通道支持的模型列表中，请在模型列表里换一个后重试。",
         "invalid_input" => "问题或授权材料的格式无效。",

@@ -52,7 +52,9 @@ public sealed class AttachmentImageReaderTests
         Assert.Equal("image_unavailable", failure.Code);
     }
 
-    private static byte[] CreatePng(int width, int height, bool transparent)
+    internal static byte[] CreateDetailedPng() => CreatePng(2048, 2048, transparent: false, noise: true);
+
+    private static byte[] CreatePng(int width, int height, bool transparent, bool noise = false)
     {
         byte[]? result = null; Exception? failure = null;
         var thread = new Thread(() =>
@@ -60,8 +62,15 @@ public sealed class AttachmentImageReaderTests
             try
             {
                 var pixels = new byte[width * height * 4];
-                if (!transparent) for (var offset = 0; offset < pixels.Length; offset += 4)
-                { pixels[offset + 2] = 180; pixels[offset + 3] = 255; }
+                if (!transparent)
+                {
+                    if (noise) new Random(1234).NextBytes(pixels);
+                    for (var offset = 0; offset < pixels.Length; offset += 4)
+                    {
+                        if (!noise) pixels[offset + 2] = 180;
+                        pixels[offset + 3] = 255;
+                    }
+                }
                 var image = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgra32, null, pixels, width * 4);
                 image.Freeze();
                 var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(image));

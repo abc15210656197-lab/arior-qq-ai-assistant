@@ -4,6 +4,7 @@ using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
 
 namespace QqAiAssistant.App.Services;
@@ -21,17 +22,17 @@ public sealed partial class LiveDesktopSession
             token.ThrowIfCancellationRequested(); var active = GetActiveChatScope(generation);
             var account = _archive.BoundAccountId ?? throw QqAttachmentFailures.Create("outside_scope");
             var mediaScope = MediaScope(active.Scope, mediaGroupIds);
-            var page = mediaScope is null ? new([], true) : _archive.ReadScopedImageMessages(mediaScope, token: token);
-            var items = page.Messages.SelectMany(message => message.Elements.Where(element => element.Kind == MessageElementKind.Image)
-                .Select(element => new HarnessImageMaterialDescriptor(
-                    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(message.MessageId + ":image:" + element.Position))),
-                    message.MessageId, $"{BeijingTime.DateTimeWithWeekday(message.ServerTimestampUtc)}（北京时间） · {message.GroupDisplayName} · 图片 {element.Position + 1}",
-                    message.ServerTimestampUtc, element.Position))).Take(HarnessImageMaterialSource.MaximumCatalogItems + 1).ToArray();
+            IReadOnlyList<ArchiveMediaElement> elements = mediaScope is null
+                ? [] : _archive.ReadScopedMediaElements(mediaScope, MessageElementKind.Image, token);
+            var items = elements.Select(element => new HarnessImageMaterialDescriptor(
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(element.MessageId + ":image:" + element.ElementPosition))),
+                element.MessageId, $"{BeijingTime.DateTimeWithWeekday(element.SentAtUtc)}（北京时间） · {element.GroupDisplayName} · 图片 {element.ElementPosition + 1}",
+                element.SentAtUtc, element.ElementPosition) { GroupId = element.GroupId }).ToArray();
             GetActiveChatScope(generation); token.ThrowIfCancellationRequested();
             if (_archive.BoundAccountId != account) throw QqAttachmentFailures.Create("outside_scope");
-            return new HarnessImageMaterialSource(generation, items.Take(HarnessImageMaterialSource.MaximumCatalogItems).ToArray(),
-                page.ListingIsComplete && items.Length <= HarnessImageMaterialSource.MaximumCatalogItems,
-                (item, cancellation) => ReadHarnessQqImageAsync(generation, account, item, cancellation));
+            return new HarnessImageMaterialSource(generation, items, true,
+                (item, cancellation) => ReadHarnessQqImageAsync(generation, account, item, cancellation))
+            { OpenMediaSpool = () => new ProtectedReadMediaSpool(_runtime) };
         }, token);
 
     // The active scope narrowed to the conversations whose media may be read; null when none of them is in it.
@@ -77,7 +78,8 @@ public sealed partial class LiveDesktopSession
             token.ThrowIfCancellationRequested(); var active = GetActiveChatScope(generation);
             if (_archive.BoundAccountId != account) throw QqAttachmentFailures.Create("outside_scope");
             var source = _archive.ReadScopedMessage(active.Scope, item.SourceMessageId) ?? throw QqAttachmentFailures.Create("outside_scope");
-            if (source.ServerTimestampUtc != item.SentAtUtc || source.Conversation is { } conversation && conversation.AccountId != account)
+            if (source.ServerTimestampUtc != item.SentAtUtc || item.GroupId is not null && source.GroupId != item.GroupId ||
+                source.Conversation is { } conversation && conversation.AccountId != account)
                 throw QqAttachmentFailures.Create("source_changed");
             return source;
         }

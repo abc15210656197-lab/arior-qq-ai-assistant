@@ -14,14 +14,13 @@ internal sealed record AttachmentPdfPageVisual(HarnessImageAsset Image, int Page
 internal static class AttachmentPdfPageReader
 {
     internal const int MaximumPages = 10_000;
-    private const ulong MaximumRenderedBytes = 20 * 1024 * 1024;
 
     internal static Task<AttachmentPdfPageVisual> PrepareAsync(AttachmentDocumentInfo info, byte[] original,
         int page, CancellationToken token, string? sourceMessageId = null) =>
         PrepareAsync(info, new MemoryStream(original, writable: false), page, token, sourceMessageId);
 
     internal static Task<AttachmentPdfPageVisual> PrepareAsync(AttachmentDocumentInfo info, Stream original,
-        int page, CancellationToken token, string? sourceMessageId = null)
+        int page, CancellationToken token, string? sourceMessageId = null, bool fullRead = false)
     {
         ArgumentNullException.ThrowIfNull(info);
         ArgumentNullException.ThrowIfNull(original);
@@ -30,14 +29,13 @@ internal static class AttachmentPdfPageReader
             throw new AttachmentReadException("pdf_format_unsupported", "仅支持把已解析的 PDF 页面生成为视觉输入。");
         if (original.Length < 1)
             throw new AttachmentReadException("file_empty", "这个 PDF 是空的。");
-        if (page is < 1 or > MaximumPages)
+        if (page < 1 || !fullRead && page > MaximumPages)
             throw new AttachmentReadException("invalid_file_page", "PDF 页码范围无效。");
         var source = sourceMessageId ?? "attachment_" + info.Id + "_" + page.ToString(CultureInfo.InvariantCulture);
         if (source.Length is < 1 or > 160 || source.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('_' or '-')))
             throw new AttachmentReadException("outside_scope", "PDF 页面的来源引用无效。");
         return Task.Run(async () =>
         {
-            byte[]? renderedBytes = null;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
             deadline.CancelAfter(TimeSpan.FromSeconds(30));
             var cancellation = deadline.Token;
@@ -48,7 +46,7 @@ internal static class AttachmentPdfPageReader
                 input.Seek(0);
                 var document = await PdfDocument.LoadFromStreamAsync(input).AsTask(cancellation).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
-                if (document.PageCount is < 1 or > MaximumPages)
+                if (document.PageCount < 1 || document.PageCount > int.MaxValue || !fullRead && document.PageCount > MaximumPages)
                     throw new AttachmentReadException("pdf_page_limit", "PDF 页数超出本机视觉读取范围。");
                 if ((uint)page > document.PageCount)
                     throw new AttachmentReadException("invalid_file_page", "这个 PDF 页面不存在。");
@@ -66,24 +64,20 @@ internal static class AttachmentPdfPageReader
                     DestinationHeight = height
                 }).AsTask(cancellation).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
-                if (rendered.Size is 0 or > MaximumRenderedBytes)
-                    throw new AttachmentReadException("image_size", "PDF 页面图像超出大小限制，未发送给模型。");
+                if (rendered.Size == 0)
+                    throw new AttachmentReadException("pdf_page_unavailable", "未能生成 PDF 页面画面，原件仍保留。");
                 rendered.Seek(0);
-                using (var reader = new DataReader(rendered.GetInputStreamAt(0)))
-                {
-                    await reader.LoadAsync((uint)rendered.Size).AsTask(cancellation).ConfigureAwait(false);
-                    renderedBytes = new byte[(int)rendered.Size];
-                    reader.ReadBytes(renderedBytes);
-                }
+                using var renderedStream = rendered.AsStreamForRead();
                 var imageId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
                     info.Id + "\npdf-page:" + page.ToString(CultureInfo.InvariantCulture))));
                 var imageInfo = info with { Id = imageId, DisplayName = "pdf-page.png", Format = "png", UnitCount = 1,
                     TextCharacters = 0, SourceMessageId = null, IsStatusOnly = false };
-                using var normalized = await AttachmentImageReader.PrepareAsync(imageInfo, renderedBytes, cancellation).ConfigureAwait(false);
+                using var normalized = await AttachmentImageReader.PrepareAsync(imageInfo, renderedStream, cancellation).ConfigureAwait(false);
                 cancellation.ThrowIfCancellationRequested();
                 var notice = $"本次仅提供 PDF 第 {page} / {document.PageCount} 页画面；不代表其他页面已读取。";
                 var image = new HarnessImageAsset(normalized.Id, normalized.SourceEvidenceId, normalized.MimeType,
-                    normalized.EncodedBytes, normalized.InputTokenUpperBound, notice);
+                    normalized.EncodedBytes, normalized.InputTokenUpperBound, notice)
+                { PixelWidth = normalized.PixelWidth, PixelHeight = normalized.PixelHeight };
                 return new AttachmentPdfPageVisual(image, page, checked((int)document.PageCount), source);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -92,10 +86,6 @@ internal static class AttachmentPdfPageReader
             catch (AttachmentReadException) { throw; }
             catch
             { throw new AttachmentReadException("pdf_page_unavailable", "无法读取这个 PDF 页面，未用文字提取代替看页；原件仍保留。"); }
-            finally
-            {
-                if (renderedBytes is not null) CryptographicOperations.ZeroMemory(renderedBytes);
-            }
         }, token);
     }
 }

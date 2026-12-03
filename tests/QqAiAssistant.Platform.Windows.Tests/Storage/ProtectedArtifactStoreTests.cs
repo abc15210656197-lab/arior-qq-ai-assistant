@@ -16,6 +16,36 @@ public sealed class ProtectedArtifactStoreTests
     private static readonly string Second = new('B', 64);
     private const string Marker = "SYNTHETIC_ARTIFACT_SECRET_68404_NOT_USER_DATA";
 
+    [Fact]
+    public async Task FullReadVisualCopiesReopenInAnyOrderAndDisappearWhenTheQuestionEnds()
+    {
+        using var fixture = new SyntheticStore();
+        var first = Payload(65537);
+        var second = Payload(4097);
+        Func<Stream> openFirst;
+        using (var spool = fixture.CreateVisualSpool())
+        {
+            openFirst = await spool.AppendAsync(first, CancellationToken.None);
+            var openSecond = await spool.AppendAsync(second, CancellationToken.None);
+            await using (var secondRead = openSecond())
+            {
+                var bytes = new byte[second.Length];
+                await secondRead.ReadExactlyAsync(bytes);
+                Assert.Equal(second, bytes);
+            }
+            foreach (var _ in Enumerable.Range(0, 2))
+            {
+                await using var firstRead = openFirst();
+                var bytes = new byte[first.Length];
+                await firstRead.ReadExactlyAsync(bytes);
+                Assert.Equal(first, bytes);
+            }
+        }
+
+        Assert.Empty(Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories));
+        Assert.Throws<ObjectDisposedException>(() => openFirst());
+    }
+
     [Theory]
     [InlineData(ProtectedArtifactArea.OriginalAttachments, 65535)]
     [InlineData(ProtectedArtifactArea.OriginalAttachments, 65536)]
@@ -287,6 +317,11 @@ public sealed class ProtectedArtifactStoreTests
             OnAvailableRead?.Invoke();
             return AvailableBytes;
         });
+        public ProtectedReadMediaSpool CreateVisualSpool()
+        {
+            ManagedPathGuard.CreateDirectory(_runtime.Layout, _runtime.Temp);
+            return new ProtectedReadMediaSpool(_runtime, () => AvailableBytes);
+        }
         public string ArtifactPath(string id, ProtectedArtifactArea? area = null) => Path.Combine(
             (area ?? _area) == ProtectedArtifactArea.OriginalAttachments ? Path.Combine(_runtime.Layout.Attachments, "Originals") :
                 Path.Combine(_runtime.Layout.State, "HarnessCheckpoints"), id.ToUpperInvariant() + ".qenc");

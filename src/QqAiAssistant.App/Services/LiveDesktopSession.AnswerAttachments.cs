@@ -100,11 +100,14 @@ public sealed partial class LiveDesktopSession
 
     internal static bool MatchesPreparedAnswerAttachment(AttachmentDocumentInfo info, PresentationAttachment attachment)
     {
-        var prefix = $"attachment_{info.Id}_";
-        return attachment.DocumentId == info.Id && attachment.MessageId.StartsWith(prefix, StringComparison.Ordinal) &&
+        if (attachment.DocumentId != info.Id || attachment.Title != info.DisplayName ||
+            attachment.IsImage != Attachments.AttachmentWorkspace.IsImageFormat(info.Format)) return false;
+        return Matches($"attachment_{info.Id}_", info.UnitCount) ||
+            info.IsStreamingText && Matches($"attachment_{SelectedFullReadFileId(info)}_", int.MaxValue);
+
+        bool Matches(string prefix, int maximum) => attachment.MessageId.StartsWith(prefix, StringComparison.Ordinal) &&
             int.TryParse(attachment.MessageId.AsSpan(prefix.Length), NumberStyles.None,
-                CultureInfo.InvariantCulture, out var unit) && unit >= 1 && unit <= info.UnitCount &&
-            attachment.Title == info.DisplayName && attachment.IsImage == Attachments.AttachmentWorkspace.IsImageFormat(info.Format);
+                CultureInfo.InvariantCulture, out var unit) && unit >= 1 && unit <= maximum;
     }
 
     internal async Task<Stream> ReadAnswerAttachmentCopyAsync(Guid generation, PresentationAttachment attachment, CancellationToken cancellationToken)

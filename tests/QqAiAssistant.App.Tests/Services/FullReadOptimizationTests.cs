@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Platform.Windows.Storage;
@@ -15,7 +16,37 @@ public sealed class FullReadOptimizationTests
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-11-22T15:00:00Z", CultureInfo.InvariantCulture);
 
     [Fact]
-    public void GroupedBackgroundBindingPackingRemainsUpperBoundAndPacks1703SkewedMessagesInOneBatch()
+    public void GroupedPlanningTokensCoverSerializedReplyLinksAndEscapedEvidence()
+    {
+        var first = ToEvidence(Message("group", "original", "原文说明", Start));
+        var replies = Enumerable.Range(1, 160).Select(index =>
+            ToEvidence(Message("group", $"reply-{index}", "引用：\"报告\"\n\\路径🌱\t下一行", Start.AddSeconds(index))) with
+            {
+                ReplyToMessageIds = [first.MessageId]
+            }).ToArray();
+        var request = new AiRequest(LocalAiDefaults.PreferredModelId, "总结", [first, .. replies])
+        {
+            FullReadResponse = FullReadResponseKind.Findings
+        };
+        var sizer = new CompactEvidenceTransport.PackingSizer();
+        var estimatedEvidenceTokens = 0L;
+        foreach (var evidence in request.Evidence)
+        {
+            estimatedEvidenceTokens += sizer.MeasureTokensUpperBound(evidence, useShortCitationAlias: true);
+            sizer.Accept(evidence);
+        }
+
+        var wire = CitationAliasTransport.Create(request, () => "1a2b").WireRequest;
+        var actual = ReplyEvidenceTransport.AddToBody(CompactEvidenceTransport.Serialize(wire, includeQuestion: false), wire);
+        var envelope = CompactEvidenceTransport.Serialize(wire with { Evidence = [] }, includeQuestion: false);
+        var envelopeTokens = RequestTokenEstimator.EstimateUpperTokens(envelope) +
+            RequestTokenEstimator.EstimateUpperTokens(",\"reply_links\":[]");
+
+        Assert.True(estimatedEvidenceTokens + envelopeTokens >= RequestTokenEstimator.EstimateUpperTokens(actual));
+    }
+
+    [Fact]
+    public void GroupedBackgroundBindingPackingRemainsUpperBoundAndPreservesConversationBoundaries()
     {
         const string dynamicMemory = """
             {"user_group_note":[{"group_id":"bg_test","text":"测试群备注"}],"user_confirmed_clarifications":[{"text":"测试澄清"}]}
@@ -48,37 +79,35 @@ public sealed class FullReadOptimizationTests
             Assert.True(estimated >= actual, $"Under-estimated at {accepted.Count}: estimated={estimated}, actual={actual}");
         }
 
-        // Verify all 1,703 messages pack into 1 single batch under BOTH 640 KiB byte budget and 1M Codex token budget.
+        // The 1,703 messages fit with either budget. The unrelated groups keep their own batches.
         var bytePlanner = new FullReadPlanner(manager, new FullStore(messages), 640 * 1024, stableMaterialPacking: true);
         var bytePlan = bytePlanner.Build(active.Generation, "总结一下", dynamicContextMemory: dynamicMemory);
-        Assert.Single(bytePlan.Batches);
-        Assert.Equal(1703, bytePlan.Batches[0].MessageCount);
+        Assert.Equal([165, 1538], bytePlan.Batches.Select(batch => batch.MessageCount).Order());
 
         var codexClient = new CodexCliAiClient();
         var tokenPlanner = bytePlanner.WithTokenBudget(codexClient, "gpt-6.1-terra");
         var tokenPlan = tokenPlanner.Build(active.Generation, "总结一下", dynamicContextMemory: dynamicMemory);
-        Assert.Single(tokenPlan.Batches);
-        Assert.Equal(1703, tokenPlan.Batches[0].MessageCount);
+        Assert.Equal([165, 1538], tokenPlan.Batches.Select(batch => batch.MessageCount).Order());
     }
 
     [Fact]
-    public void OneMillionCodexTokenBudgetPacksOverOneMegabyteUtf8InSingleBatchAndSplitsSafelyPastCeiling()
+    public void CodexUsesTheModelsEffectiveBudgetAndSplitsSafelyPastCeiling()
     {
         var manager = new ActiveQueryScopeManager();
         var proposal = manager.Propose(new QueryScope(["group-1m"], Start, Start.AddDays(1)));
         var active = manager.Apply(proposal, manager.Confirm(proposal));
 
         var codexClient = new CodexCliAiClient();
-        Assert.Equal(RequestTokenEstimator.PlanningInputTokenBudget1M,
+        var window = HarnessModelContextPolicy.Window("codex", "gpt-6.1-terra");
+        Assert.Equal(RequestTokenEstimator.PlanningInputTokenBudgetForWindow(window),
             codexClient.GetPlanningInputTokenBudget("gpt-6.1-terra"));
-        Assert.Equal(RequestTokenEstimator.HardInputTokenLimit1M,
+        Assert.Equal(RequestTokenEstimator.HardInputTokenLimitForWindow(window),
             codexClient.GetInputTokenLimit(new AiRequest("gpt-6.1-terra", "总结", [])));
         Assert.Equal(RequestTokenEstimator.PlanningInputTokenBudgetSmall,
             codexClient.GetPlanningInputTokenBudget("unknown-small-model"));
 
-        // ~1.1 MiB UTF-8 of Chinese text (~360k Chinese chars -> ~470k estimated-upper tokens):
-        // previously exceeded both 640 KiB and 900 KB byte caps, now fits cleanly in 1 batch inside 1M window.
-        var mediumLarge = Enumerable.Range(0, 1200)
+        // A medium-sized Chinese conversation fits one request with the configured token budget.
+        var mediumLarge = Enumerable.Range(0, 600)
             .Select(i => Message("group-1m", $"m{i}", $"通知{i}：" + new string('课', 300), Start.AddSeconds(i * 30)))
             .ToArray();
         var planner = new FullReadPlanner(manager, new FullStore(mediumLarge), 640 * 1024, stableMaterialPacking: true)
@@ -92,8 +121,7 @@ public sealed class FullReadOptimizationTests
         Assert.True(codexClient.GetInputTokenUpperBound(singleReq) <= codexClient.GetInputTokenLimit(singleReq));
         Assert.True(codexClient.GetInputUtf8ByteUpperBound(singleReq) <= codexClient.GetMaxWireUtf8Bytes("gpt-6.1-terra"));
 
-        // ~2.2 MiB UTF-8 (~730k Chinese chars -> ~960k estimated-upper tokens): exceeds the 600k token budget,
-        // so it cleanly splits into 2 batches, each safely inside the 1M window.
+        // About 2.2 MiB of Chinese text must split. Validate the resulting requests with the same sender-side limits.
         var overMillion = Enumerable.Range(0, 2400)
             .Select(i => Message("group-1m", $"b{i}", $"长通知{i}：" + new string('学', 300), Start.AddSeconds(i * 20)))
             .ToArray();
@@ -116,6 +144,8 @@ public sealed class FullReadOptimizationTests
     [InlineData("Your input exceeds the context window of this model.", "input_too_large")]
     [InlineData("API error: context_length_exceeded", "input_too_large")]
     [InlineData("This model's maximum context length is 1000000 tokens.", "input_too_large")]
+    [InlineData("unexpected status 413 Payload Too Large", "input_too_large")]
+    [InlineData("API error: request_too_large", "input_too_large")]
     public void CodexCliClassifiesContextWindowOverflowAsInputTooLargeForAutoSplit(string providerError, string expected) =>
         Assert.Equal(expected, CodexCliAiClient.ClassifyProviderError(providerError));
 

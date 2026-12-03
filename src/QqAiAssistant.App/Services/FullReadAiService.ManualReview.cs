@@ -94,16 +94,14 @@ public sealed partial class FullReadAiService
     private sealed record ReviewBatch(AiRequest Original, FullReadFindingBatch Draft, bool WholeRange, bool CanReviewText,
         bool OwnsCachedSession);
 
-    private FullReadReviewSnapshot? CreateReviewSnapshot(PreparedFullReadAnswer prepared, FullReadAiResult initial,
+    private FullReadReviewSnapshot? CreateReviewSnapshot(FullReadPlan plan, AiQuestionBudgetSettings? settings, FullReadAiResult initial,
         IReadOnlyList<ReviewBatch> batches, IReadOnlySet<string> readMedia)
     {
-        var plan = prepared.Plan;
         if (initial.FindingCount is not > 0 || plan.TextMessageCount + plan.AttachmentUnitCount == 0 ||
             !batches.Any(batch => batch.CanReviewText) || ReviewClient is IHarnessQuestionSession)
             return null;
 
         var service = new FullReadAiService(ReviewClient, _planner, _beforeModelRequest);
-        var settings = prepared.ReviewBudgetSettings;
         var frozen = batches.Select(batch => batch with
         {
             Original = batch.Original with

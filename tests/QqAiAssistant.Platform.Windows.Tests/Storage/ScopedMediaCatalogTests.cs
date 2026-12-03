@@ -42,6 +42,30 @@ public sealed class ScopedMediaCatalogTests
     }
 
     [Fact]
+    public void FullReadMediaCatalogKeepsEveryMatchingElementAcrossEqualTimestampPages()
+    {
+        using var fixture = new Fixture();
+        using var archive = fixture.Open();
+        archive.BindAccount(Account);
+        var files = Enumerable.Range(1, 300).Select(index => Envelope("paged-" + index, Group, Start)).ToArray();
+        archive.Ingest(files.Concat([Envelope("other-group", "20002", Start),
+            Envelope("out-of-scope", Group, Start.AddHours(1)),
+            Envelope("literal", Group, Start, literal: true)]).ToArray());
+
+        var entries = archive.ReadScopedMediaElements(Scope(), MessageElementKind.File);
+
+        Assert.Equal(files.Select(file => file.Message.MessageId).OrderDescending(StringComparer.Ordinal),
+            entries.Select(entry => entry.MessageId));
+        Assert.All(entries, entry =>
+        {
+            Assert.Equal(Group, entry.GroupId);
+            Assert.Equal(Start, entry.SentAtUtc);
+            Assert.Equal(0, entry.ElementPosition);
+            Assert.Equal("123", entry.DeclaredSize);
+        });
+    }
+
+    [Fact]
     public void PreparedLegacyFileRequiresTheExactAuthorizedSourceAndPosition()
     {
         using var fixture = new Fixture();

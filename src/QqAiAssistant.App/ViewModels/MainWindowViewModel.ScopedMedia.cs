@@ -1,3 +1,4 @@
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
@@ -6,59 +7,78 @@ namespace QqAiAssistant.App.ViewModels;
 
 public sealed partial class MainWindowViewModel
 {
+    private const string StreamingMediaStepKey = "media";
     private static readonly TimeSpan ScopedMediaRefreshInterval = TimeSpan.FromMilliseconds(250);
 
-    private async Task<CodexCliScopedMedia> PrepareDirectCodexMediaAsync(Guid generation, long operationVersion,
-        IReadOnlySet<string> attachAllGroupIds, IReadOnlyList<AttachmentDocumentInfo> scannedPdfs,
-        IReadOnlyList<HarnessImageAsset> imageAssets, IReadOnlyList<AiEvidence> attachedEvidence, string question,
-        CancellationToken token)
+    private async Task<CodexCliScopedMedia> PrepareStreamingCodexMediaAsync(Guid generation,
+        IReadOnlySet<string> attachAllGroupIds, IReadOnlyList<AttachmentDocumentInfo> selectedStreamedFiles,
+        IReadOnlyList<HarnessImageAsset> imageAssets, IReadOnlyList<AiEvidence> attachedEvidence,
+        CancellationToken token, bool supportsImages = true, IReadOnlySet<string>? cachedAttachmentIds = null)
     {
-        const string stepKey = "media";
         var attachScoped = attachAllGroupIds.Count > 0;
-        var label = attachScoped ? "所选群聊的图片和文件" : "所选 PDF";
-        SetAiStage($"准备{label}", ChatLocalPreparation.PreparingAttachments);
-        EnterAiLoadingStep(stepKey, AiLoadingStepKind.Media,
-            attachScoped ? "正在扫描所选群聊的图片和文件目录…" : "正在检查所选 PDF…", $"{label}准备未完成");
-        var step = _aiLoadingTrail.Steps[^1];
-        var scopedImages = attachScoped && _prepareHarnessImageMaterials is { } readImages
-            ? await readImages(generation, attachAllGroupIds, token) : null;
-        var scopedFiles = _prepareHarnessFileMaterials is { } readFiles
-            ? await readFiles(generation, attachAllGroupIds, scannedPdfs, token) : null;
-        if (attachScoped && (scopedImages is null || scopedFiles is null))
+        SetAiStage("检查图片和文件目录", ChatLocalPreparation.PreparingAttachments);
+        var step = _aiLoadingTrail.EnterStep(StreamingMediaStepKey, AiLoadingStepKind.Media,
+            "正在扫描所选图片和文件目录…", "所选图片和文件准备未完成", keepActive: true);
+        OnPropertyChanged(nameof(HasAiLoadingSteps));
+        var images = attachScoped && _prepareHarnessImageMaterials is { } listImages
+            ? await listImages(generation, attachAllGroupIds, token) : null;
+        var files = (attachScoped || selectedStreamedFiles.Count > 0) && _prepareHarnessFileMaterials is { } listFiles
+            ? await listFiles(generation, attachAllGroupIds, selectedStreamedFiles, token) : null;
+        if (attachScoped && (images is null || files is null))
             throw new LocalAiException("attachment_unavailable", "所选群聊的媒体读取服务不可用，请重新连接后重试。");
 
-        token.ThrowIfCancellationRequested();
-        var progress = new CodexScopedMediaProgress();
-        var preparation = CodexCliScopedMedia.PrepareAsync(generation, scopedImages, scopedFiles, imageAssets,
-            attachedEvidence, token, question, progress);
+        var source = CodexCliScopedMedia.CreateStreaming(generation, images, files, imageAssets, attachedEvidence, token,
+            supportsImages, cachedAttachmentIds);
+        UpdateStreamingMediaStep(step, source.StreamProgress.Snapshot);
+        return source;
+    }
 
-        bool StepIsCurrent() => !_disposed && _aiBusy && !token.IsCancellationRequested && operationVersion == _aiOperationVersion &&
-            _chatScopeManager?.GetCurrent()?.Generation == generation &&
-            step.IsActive && _aiLoadingTrail.Steps.Count > 0 && ReferenceEquals(_aiLoadingTrail.Steps[^1], step);
+    private async Task<FullReadAiResult> AwaitStreamingMediaAsync(Task<FullReadAiResult> answer, CodexCliScopedMedia source,
+        Guid generation, long operationVersion, CancellationToken token)
+    {
+        var step = _aiLoadingTrail.Steps.FirstOrDefault(item => item.Key == StreamingMediaStepKey && item.IsActive);
+        if (step is null) return await answer;
 
+        bool StepIsCurrent() => !_disposed && _aiBusy && operationVersion == _aiOperationVersion && step.IsActive &&
+            _aiLoadingTrail.Steps.Contains(step);
+        bool ScopeIsCurrent() => !token.IsCancellationRequested && _chatScopeManager?.GetCurrent()?.Generation == generation;
         CodexScopedMediaProgressSnapshot? displayed = null;
-        while (!preparation.IsCompleted && StepIsCurrent())
-        {
-            var current = progress.Snapshot;
-            if (displayed != current)
-            {
-                step.UpdateActive($"正在准备{label}…", detail: current.ActiveDetail);
-                step.MediaProgressText = current.ActiveText;
-                displayed = current;
-            }
-            await Task.WhenAny(preparation, Task.Delay(ScopedMediaRefreshInterval));
-        }
-
-        var prepared = await preparation;
         try
+        {
+            while (StepIsCurrent() && ScopeIsCurrent())
+            {
+                var snapshot = source.StreamProgress.Snapshot;
+                if (snapshot.IsFinished)
+                {
+                    CompleteAiLoadingStep(StreamingMediaStepKey, snapshot.CompletedTitle, snapshot.CompletedDetail);
+                    break;
+                }
+                if (displayed != snapshot)
+                {
+                    UpdateStreamingMediaStep(step, snapshot);
+                    displayed = snapshot;
+                }
+                if (answer.IsCompleted) break;
+                await Task.WhenAny(answer, Task.Delay(ScopedMediaRefreshInterval, token));
+            }
+            return await answer;
+        }
+        finally
         {
             if (StepIsCurrent())
             {
-                var completed = progress.Snapshot;
-                CompleteAiLoadingStep(stepKey, completed.CompletedTitle, completed.CompletedDetail);
+                var snapshot = source.StreamProgress.Snapshot;
+                if (snapshot.IsFinished && ScopeIsCurrent())
+                    CompleteAiLoadingStep(StreamingMediaStepKey, snapshot.CompletedTitle, snapshot.CompletedDetail);
+                else
+                    CompleteAiLoadingStep(StreamingMediaStepKey);
             }
-            return prepared;
         }
-        catch { prepared.Dispose(); throw; }
+    }
+
+    private static void UpdateStreamingMediaStep(AiLoadingStepViewModel step, CodexScopedMediaProgressSnapshot snapshot)
+    {
+        step.UpdateActive("正在随原文准备图片和文件…", detail: snapshot.StreamingDetail);
+        step.MediaProgressText = snapshot.ActiveText;
     }
 }

@@ -63,6 +63,28 @@ public sealed class AiLoadingTrailTests
     }
 
     [Fact]
+    public void MediaStepStaysActiveWhileReadStepsAdvanceAndCanFinishIndependently()
+    {
+        var trail = new AiLoadingTrail();
+        var media = trail.EnterStep("media", AiLoadingStepKind.Media, "正在扫描", "准备未完成", keepActive: true);
+        media.MediaProgressText = "已处理 1/2";
+        trail.EnterStep("plan", AiLoadingStepKind.Plan, "正在准备首段", "首段就绪");
+        trail.CompleteStep("plan");
+        var reading = trail.EnterStep("read", AiLoadingStepKind.Read, "已派发首段", "已结束");
+
+        Assert.True(media.IsActive);
+        Assert.Equal("已处理 1/2", media.MediaProgressText);
+        Assert.True(reading.IsActive);
+
+        trail.CompleteStep("media", "准备结束", "已就绪 2 张图片");
+
+        Assert.True(reading.IsActive);
+        Assert.True(media.IsCompleted);
+        Assert.Empty(media.MediaProgressText);
+        Assert.Equal("已就绪 2 张图片", media.Detail);
+    }
+
+    [Fact]
     public void EveryStepKindHasAFrozenVectorIconGeometry()
     {
         var trail = new AiLoadingTrail();

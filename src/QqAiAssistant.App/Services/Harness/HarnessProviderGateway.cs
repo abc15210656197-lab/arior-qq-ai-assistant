@@ -36,6 +36,8 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
     private readonly record struct Origin(string SessionId, string UserMessageId);
     private sealed record RegisteredOrigin(RootQuestion Root, bool TextOnly, int? SingleCallOutputTokens)
     {
+        internal IReadOnlyList<HarnessFullReadImagePart>? FullReadImages;
+        internal bool AllowProviderSizeRecovery;
         internal bool Used;
         internal bool InputSizeRejected;
     }
@@ -114,16 +116,20 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
     }
     public void RegisterAlias(HarnessQuestionLease lease, string sessionId, string userMessageId) => Register(sessionId, userMessageId, lease);
     internal void RegisterAlias(HarnessQuestionLease lease, string sessionId, string userMessageId, bool textOnly,
-        int? singleCallOutputTokens = null) => Register(sessionId, userMessageId, lease, textOnly, singleCallOutputTokens);
+        int? singleCallOutputTokens = null, bool allowProviderSizeRecovery = false,
+        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null) =>
+        Register(sessionId, userMessageId, lease, textOnly, singleCallOutputTokens, allowProviderSizeRecovery, fullReadImages);
     public void Register(string sessionId, string userMessageId, HarnessQuestionLease lease) =>
         Register(sessionId, userMessageId, lease, textOnly: false);
     private void Register(string sessionId, string userMessageId, HarnessQuestionLease lease, bool textOnly,
-        int? singleCallOutputTokens = null)
+        int? singleCallOutputTokens = null, bool allowProviderSizeRecovery = false,
+        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null)
     {
         if (!HarnessQuestionBinding.Identifier(sessionId) || !HarnessQuestionBinding.Identifier(userMessageId))
             throw new ArgumentException("Invalid sidecar origin.");
         if (singleCallOutputTokens is { } cap && (!textOnly || cap < 1 || cap > lease.Binding.MaximumOutputTokens))
             throw new ArgumentOutOfRangeException(nameof(singleCallOutputTokens));
+        if (textOnly && fullReadImages is { Count: > 0 }) throw new ArgumentException("Text-only origin cannot carry images.", nameof(fullReadImages));
         lock (_lifecycle)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -133,7 +139,9 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
             if (_origins.TryGetValue(origin, out var previous))
             {
                 if (!ReferenceEquals(previous.Root.Lease, lease) || previous.TextOnly != textOnly ||
-                    previous.SingleCallOutputTokens != singleCallOutputTokens)
+                    previous.SingleCallOutputTokens != singleCallOutputTokens ||
+                    previous.AllowProviderSizeRecovery != allowProviderSizeRecovery ||
+                    !ReferenceEquals(previous.FullReadImages, fullReadImages))
                     throw new InvalidOperationException("Sidecar origin is already registered.");
                 return;
             }
@@ -141,7 +149,23 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                 throw new InvalidOperationException("Provider gateway registration limit reached.");
             var root = _roots.GetOrAdd(lease.Id, _ => new RootQuestion(lease));
             root.Origins.Add(origin);
-            _origins[origin] = new(root, textOnly, singleCallOutputTokens);
+            _origins[origin] = new(root, textOnly, singleCallOutputTokens)
+            {
+                AllowProviderSizeRecovery = allowProviderSizeRecovery,
+                FullReadImages = fullReadImages
+            };
+        }
+    }
+    internal void UnregisterAlias(HarnessQuestionLease lease, string sessionId, string userMessageId)
+    {
+        lock (_lifecycle)
+        {
+            var originId = new Origin(sessionId, userMessageId);
+            if (_origins.TryGetValue(originId, out var origin) && ReferenceEquals(origin.Root.Lease, lease))
+            {
+                _origins.TryRemove(originId, out _);
+                origin.Root.Origins.Remove(originId);
+            }
         }
     }
     public HarnessQuestionBudgetStatus GetStatus(HarnessQuestionLease lease) => Budget.GetStatus(lease);
@@ -263,6 +287,8 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                         throw new GatewayFailure("harness_question_closed", 422);
                     if (!_origins.TryGetValue(new(session, message), out origin!) || !ReferenceEquals(origin.Root, root))
                         throw new GatewayFailure("harness_origin_not_registered", 403);
+                    if (origin.AllowProviderSizeRecovery && origin.InputSizeRejected)
+                        throw new GatewayFailure("harness_request_too_large", 413);
                     if (origin.SingleCallOutputTokens.HasValue)
                     {
                         if (origin.Used) throw new GatewayFailure("harness_duplicate_call", 422);
@@ -280,12 +306,13 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                     var callId = request.Headers.TryGetValue("x-qqai-call-id", out var supplied) ? supplied : Guid.NewGuid().ToString("N");
                     var visual = origin.TextOnly ? null : root.Images;
                     await using var call = await Budget.BeginCallWithImagesAsync(root.Lease, callId, kind, request.Body,
-                        visual?.Capture() ?? [], token, origin.TextOnly, origin.SingleCallOutputTokens).ConfigureAwait(false);
+                        visual?.Capture() ?? [], token, origin.TextOnly, origin.SingleCallOutputTokens, origin.FullReadImages,
+                        estimateTextTokens: origin.AllowProviderSizeRecovery).ConfigureAwait(false);
                     var upstream = Resolve(root.Lease.Binding, kind);
                     using var forward = new HttpRequestMessage(HttpMethod.Post, upstream.Endpoint)
                     {
                         Version = HttpVersion.Version11, VersionPolicy = HttpVersionPolicy.RequestVersionExact,
-                        Content = new StringContent(call.Request.Json, Encoding.UTF8, "application/json")
+                        Content = call.Request.CreateHttpContent()
                     };
                     forward.Headers.ConnectionClose = true;
                     forward.Headers.Authorization = new AuthenticationHeaderValue("Bearer", upstream.ApiKey);
@@ -294,6 +321,12 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                     using var response = await _http.SendAsync(forward, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
                     if (!response.IsSuccessStatusCode)
                     {
+                        if (origin.AllowProviderSizeRecovery && await IsProviderInputRejectedAsync(response, token).ConfigureAwait(false))
+                        {
+                            lock (_lifecycle) origin.InputSizeRejected = true;
+                            call.RejectedByProvider();
+                            throw new GatewayFailure("harness_request_too_large", 413);
+                        }
                         var code = root.Lease.Binding.Provider == "qwen" ? (int)response.StatusCode switch
                         {
                             401 => "qwen_authentication_failed",
@@ -360,6 +393,37 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                 }
             }
         }
+    }
+
+    private static async Task<bool> IsProviderInputRejectedAsync(HttpResponseMessage response, CancellationToken token)
+    {
+        if ((int)response.StatusCode == 413) return true;
+        if ((int)response.StatusCode is not (400 or 422) ||
+            response.Content.Headers.ContentType?.MediaType != "application/json") return false;
+        const int maximumErrorBytes = 16 * 1024;
+        if (response.Content.Headers.ContentLength > maximumErrorBytes) return false;
+        try
+        {
+            await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
+            using var error = JsonDocument.Parse(await ReadBoundedAsync(stream, maximumErrorBytes, token).ConfigureAwait(false));
+            if (error.RootElement.ValueKind != JsonValueKind.Object) return false;
+            var details = error.RootElement.TryGetProperty("error", out var nested) ? nested : error.RootElement;
+            if (details.ValueKind != JsonValueKind.Object ||
+                !details.TryGetProperty("code", out var code) || code.ValueKind != JsonValueKind.String) return false;
+            var name = code.GetString();
+            if (name is "context_length_exceeded" or "request_too_large" or "image_size_exceeded" or
+                "image_file_size_exceeded" or "image_count_exceeded")
+                return true;
+            // Bailian also uses a general validation code with an input-length-specific message.
+            if (name is not ("InvalidParameter" or "InternalError.Algo.InvalidParameter" or "invalid_parameter_error") ||
+                !details.TryGetProperty("message", out var message) || message.ValueKind != JsonValueKind.String) return false;
+            var errorMessage = message.GetString()!;
+            return errorMessage.StartsWith("Range of input length should be [", StringComparison.Ordinal) ||
+                errorMessage.StartsWith("Exceeded limit on max bytes per data-uri item", StringComparison.Ordinal) ||
+                errorMessage.StartsWith("Multimodal file size is too large", StringComparison.Ordinal);
+        }
+        catch (Exception error) when (error is JsonException or GatewayFailure or IOException)
+        { return false; }
     }
 
     private HarnessProviderGatewayUpstream Resolve(HarnessQuestionBinding binding, HarnessProviderRequestKind kind)

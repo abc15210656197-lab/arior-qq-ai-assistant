@@ -68,7 +68,7 @@ public static class SelectionCostEstimator
         var question = (request.Question ?? string.Empty).Trim();
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
             throw new ArgumentException($"问题最多{LocalAiEvidenceBuilder.MaximumQuestionCharacters}个字符。", nameof(request));
-        var attachments = CaptureAttachments(request.AttachmentEvidence);
+        var attachments = FullReadPlanner.CaptureAttachmentEvidence(request.AttachmentEvidence);
         var attachmentHash = AttachmentHash(attachments, token);
         var candidates = store is IFullScopeMessageQueryStore full
             ? full.ReadFullScope(request.Scope, token) : store.SnapshotMessages(request.Scope);
@@ -92,10 +92,6 @@ public static class SelectionCostEstimator
             token.ThrowIfCancellationRequested();
             if (unique.ContainsKey(attachment.MessageId))
                 throw new LocalAiException("full_read_invalid_attachment", "附件标识与消息原文冲突，请重新选择附件。");
-            originalTextBytes = checked(originalTextBytes + Encoding.UTF8.GetByteCount(attachment.Text) +
-                Encoding.UTF8.GetByteCount(attachment.SourceLabel!));
-            if ((long)unique.Count + attachments.Length > FullReadPlanner.MaximumFullReadMessages ||
-                originalTextBytes > FullReadPlanner.MaximumFullReadTextBytes) throw new FullScopeReadLimitException();
         }
         token.ThrowIfCancellationRequested();
         var isQwen = request.Provider == QwenProvider;
@@ -258,7 +254,7 @@ public static class SelectionCostEstimator
         token.ThrowIfCancellationRequested();
         if (!material.CanRecalculateDialogue || material.MaterialProvider != request.Provider ||
             material.MaterialModelId != request.ModelId || material.MaterialScopeHash != ScopeHash(request.Scope) ||
-            material.MaterialAttachmentHash != AttachmentHash(CaptureAttachments(request.AttachmentEvidence), token))
+            material.MaterialAttachmentHash != AttachmentHash(FullReadPlanner.CaptureAttachmentEvidence(request.AttachmentEvidence), token))
             throw new ArgumentException("预估材料与当前会话、时段或模型不一致，需要重新读取本地范围。", nameof(material));
         var question = (request.Question ?? string.Empty).Trim();
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
@@ -287,13 +283,6 @@ public static class SelectionCostEstimator
             InputPriceLowerCny = Price(lower, pricing),
             InputPriceUpperCny = Price(upper, pricing)
         };
-    }
-
-    private static AiEvidence[] CaptureAttachments(IReadOnlyList<AiEvidence>? evidence)
-    {
-        try { return FullReadPlanner.CaptureAttachmentEvidence(evidence); }
-        catch (LocalAiException exception) when (exception.Code == "full_read_resource_limit")
-        { throw new FullScopeReadLimitException(); }
     }
 
     private static string? AttachmentHash(IReadOnlyList<AiEvidence> attachments, CancellationToken token)

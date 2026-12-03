@@ -95,7 +95,8 @@ internal static class CompactEvidenceTransport
     /// <summary>Incremental upper bound: a group header (with optional background_group_id) is paid once per group, every original character exactly.</summary>
     internal sealed class PackingSizer(bool includeBackgroundBindings = false)
     {
-        private const string ShortAliasSample = "q1a2b_999";
+        // Production aliases have a four-hex nonce and at most six digits for a 100,000-source scope.
+        private const string ShortAliasSample = "q1a2b_999999";
         private Group? _last;
         private readonly bool _includeBackgroundBindings = includeBackgroundBindings;
         private readonly HashSet<string>? _seenLegacyBackgroundGroups = includeBackgroundBindings ? new(StringComparer.Ordinal) : null;
@@ -132,38 +133,26 @@ internal static class CompactEvidenceTransport
         internal long MeasureTokensUpperBound(AiEvidence evidence, bool useShortCitationAlias = false)
         {
             var metadata = Metadata(evidence, _includeBackgroundBindings);
-            var wireId = useShortCitationAlias ? ShortAliasSample : evidence.MessageId;
-            // Base JSON framing for one compact row: ["id","HH:mm:ss","sender","text",null],
-            long tokens = RequestTokenEstimator.EstimateUpperTokens(wireId.AsSpan()) +
-                RequestTokenEstimator.EstimateUpperTokens(evidence.Text.AsSpan()) + 16;
-            if (metadata is not null)
+            var wireEvidence = useShortCitationAlias ? evidence with { MessageId = ShortAliasSample } : evidence;
+            // Use the extraction transport's JSON shape and encoder. Tokenizing raw field values loses
+            // escaped characters, timestamp and null placeholders, and structural punctuation.
+            var tokens = Tokens(Row(wireEvidence, metadata)) + 1;
+            if (metadata is null)
             {
-                tokens += RequestTokenEstimator.EstimateUpperTokens(metadata.Sender.AsSpan());
-                if (!string.IsNullOrEmpty(metadata.Note))
-                    tokens += RequestTokenEstimator.EstimateUpperTokens(metadata.Note.AsSpan());
-            }
-            else if (!string.IsNullOrEmpty(evidence.SourceLabel))
-            {
-                tokens += RequestTokenEstimator.EstimateUpperTokens(evidence.SourceLabel.AsSpan()) + 12;
+                var legacy = Tokens(new { message_id = wireEvidence.MessageId, text = evidence.Text, source_label = evidence.SourceLabel }) + 1;
                 if (_seenLegacyBackgroundGroups is not null && evidence.Metadata?.GroupId is { Length: > 0 } groupId)
                 {
-                    tokens += _seenLegacyBackgroundGroups.Contains(groupId)
-                        ? RequestTokenEstimator.EstimateUpperTokens(wireId.AsSpan()) + 3
-                        : 52 + RequestTokenEstimator.EstimateUpperTokens(wireId.AsSpan());
+                    legacy += _seenLegacyBackgroundGroups.Contains(groupId)
+                        ? BackgroundGroupBindingTransport.PackingAdditionalInGroupBytes(wireEvidence)
+                        : BackgroundGroupBindingTransport.PackingFirstInGroupBytes(wireEvidence);
                 }
+                tokens = Math.Max(tokens, legacy);
             }
-            if (evidence.ReplyToMessageIds.Count > 0)
-            {
-                tokens += RequestTokenEstimator.EstimateUpperTokens(wireId.AsSpan()) + 12;
-                foreach (var replyId in evidence.ReplyToMessageIds)
-                    tokens += RequestTokenEstimator.EstimateUpperTokens((useShortCitationAlias ? ShortAliasSample : replyId).AsSpan()) + 3;
-            }
+            tokens += ReplyEvidenceTransport.PackingTokens(wireEvidence, useShortCitationAlias ? ShortAliasSample : null);
             if (_last is null || !_last.Accepts(metadata))
             {
-                tokens += 18 +
-                    RequestTokenEstimator.EstimateUpperTokens((metadata?.Conversation ?? string.Empty).AsSpan()) +
-                    RequestTokenEstimator.EstimateUpperTokens((metadata?.Date ?? string.Empty).AsSpan()) +
-                    (metadata?.BackgroundGroupId is not null ? 44 : 0);
+                var header = new Group(metadata?.Conversation, metadata?.Date, metadata?.BackgroundGroupId);
+                tokens += Tokens(SerializeGroup(header)) + 1;
             }
             return tokens;
         }
@@ -179,6 +168,7 @@ internal static class CompactEvidenceTransport
     }
 
     private static int Bytes<T>(T value) => Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(value, Options));
+    private static long Tokens<T>(T value) => RequestTokenEstimator.EstimateUpperTokens(JsonSerializer.Serialize(value, Options).AsSpan());
     private sealed record MetadataParts(string Conversation, string Sender, string Date, string Time, string? Note, string? BackgroundGroupId);
 
     private sealed class Group(string? conversation, string? date, string? backgroundGroupId = null)

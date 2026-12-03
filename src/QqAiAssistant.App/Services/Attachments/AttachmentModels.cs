@@ -1,9 +1,14 @@
 using System.IO;
+using System.Text.Json.Serialization;
 
 namespace QqAiAssistant.App.Services.Attachments;
 
 public sealed record AttachmentTextUnit(int Number, string Locator, string Text,
-    bool IsOcr = false, bool HasUnreadVisuals = false, bool IsStatusOnly = false);
+    bool IsOcr = false, bool HasUnreadVisuals = false, bool IsStatusOnly = false)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsStreamingText { get; init; }
+}
 
 public sealed record AttachmentParseResult(string Format, IReadOnlyList<AttachmentTextUnit> Units,
     IReadOnlyList<string> Notices, bool HasUnreadVisuals = false);
@@ -16,7 +21,11 @@ public interface ILocalAttachmentParser
 
 public sealed record AttachmentDocumentInfo(string Id, string DisplayName, string Format,
     int UnitCount, long TextCharacters, bool HasUnreadVisuals, string Notice,
-    string? SourceMessageId = null, bool IsStatusOnly = false);
+    string? SourceMessageId = null, bool IsStatusOnly = false)
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsStreamingText { get; init; }
+}
 
 public sealed class AttachmentReadException(string code, string message) : Exception(message)
 {

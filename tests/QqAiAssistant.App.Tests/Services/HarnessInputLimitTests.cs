@@ -18,7 +18,8 @@ public sealed class HarnessInputLimitTests
         Assert.Equal(868_928 - 15 * 10 * 1024 - 4 * 32_768,
             HarnessLocalAiClient.InputUtf8ByteLimit("qwen", options, new(true, true, true)));
         // GPT through the subscription proxy: the answer allowance only.
-        Assert.Equal(1_000_000 - AiQuestionBudgetSettings.DefaultMaximumOutputTokens, HarnessLocalAiClient.InputUtf8ByteLimit("codex",
+        Assert.Equal(HarnessModelContextPolicy.Window("codex", "gpt-6-luna") - AiQuestionBudgetSettings.DefaultMaximumOutputTokens,
+            HarnessLocalAiClient.InputUtf8ByteLimit("codex",
             options with { ModelId = "gpt-6-luna", ReasoningEffort = "low" }, default));
     }
 

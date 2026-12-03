@@ -412,12 +412,13 @@ public sealed class LimitOverhaulAndRoleModelTests : IDisposable
         Assert.NotNull(fetchedAt);
         Assert.Equal(["gpt-6.2-sol", "gpt-6.2-astra"], parsed.Select(m => m.Id));
         Assert.Equal("GPT-6.2-Sol", parsed[0].DisplayName);
-        Assert.Equal(1_000_000, parsed[0].ContextWindow);
+        Assert.Equal(258_400, parsed[0].ContextWindow);
         Assert.Equal(["low", "medium", "high", "xhigh", "max"], parsed[0].SupportedReasoningEfforts);
 
         Assert.True(CodexCliAiClient.IsSupportedModelId("gpt-6.2-sol"));
         Assert.True(CodexCliAiClient.IsSupportedModelId("gpt-6.2-astra"));
-        Assert.Equal(1_000_000, HarnessModelContextPolicy.Window("codex", "gpt-6.2-sol"));
+        Assert.Equal(CodexCliModelCatalog.TryGetContextWindow("gpt-6.2-sol"),
+            HarnessModelContextPolicy.Window("codex", "gpt-6.2-sol"));
         Assert.Equal(["low", "medium", "high", "xhigh", "max"],
             ReasoningEffortPolicy.GetOptions(false, "gpt-6.2-sol").Select(o => o.Value));
         Assert.False(ApiConnection.IsApiModel("gpt-6.2-sol"));

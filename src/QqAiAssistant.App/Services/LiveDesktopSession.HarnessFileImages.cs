@@ -19,7 +19,7 @@ public sealed partial class LiveDesktopSession
             CheckSource();
             if (!prepared.TryGetValue(item.Id, out var info))
             {
-                info = await PrepareQqAttachmentAsync(generation, item.SourceMessageId, item.ElementPosition, token).ConfigureAwait(false);
+                info = await PrepareQqBoundedAttachmentAsync(generation, item.SourceMessageId, item.ElementPosition, token).ConfigureAwait(false);
                 CheckSource();
                 if (info.SourceMessageId != item.SourceMessageId) throw QqAttachmentFailures.Create("source_changed");
                 prepared[item.Id] = info;

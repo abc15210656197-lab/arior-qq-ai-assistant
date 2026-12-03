@@ -14,13 +14,13 @@ public sealed class HarnessModelContextPolicyTests
     [InlineData("codex", "gpt-6-astra")]
     [InlineData("codex", "gpt-6-sol")]
     [InlineData("codex", "gpt-6-luna")]
-    public void ActualEngineConfigHasOneMillionContextWithoutACumulativeQuestionCap(string provider, string model)
+    public void EngineConfigUsesTheSelectedModelsWindowWithoutACumulativeQuestionCap(string provider, string model)
     {
         var config = new HarnessRuntimeConfiguration(provider, model, "low", 8192,
             new Uri("http://127.0.0.1:19090/v1"), new string('x', 32),
             new Uri("http://127.0.0.1:19091/materials"), new string('y', 32), false, new string('A', 64));
         using var json = JsonDocument.Parse(HarnessRuntimeHost.BuildConfiguration(config));
-        Assert.Equal(1_000_000, json.RootElement.GetProperty("provider").GetProperty(provider)
+        Assert.Equal(HarnessModelContextPolicy.Window(provider, model), json.RootElement.GetProperty("provider").GetProperty(provider)
             .GetProperty("models").GetProperty(model).GetProperty("limit").GetProperty("context").GetInt32());
         Assert.Equal(0, new HarnessQuestionOptions(Guid.NewGuid(), model).TokenLimit);
         Assert.Equal(0, new AiQuestionBudgetSettings().TokenLimit);

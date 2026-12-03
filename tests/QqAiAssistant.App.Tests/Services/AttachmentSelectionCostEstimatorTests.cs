@@ -163,14 +163,31 @@ public sealed class AttachmentSelectionCostEstimatorTests
     }
 
     [Fact]
-    public void OversizedAttachmentSelectionFailsBeforeAnyArchiveRead()
+    public void AttachmentsAboveTheArchiveByteLimitStillContributeTheirEntireTextToTheEstimate()
     {
         var text = new string('a', 64 * 1024);
-        var attachments = Enumerable.Range(0, 1024).Select(index => Attachment("unit_" + index, text)).ToArray();
-        var store = new Store([]);
+        var attachments = Enumerable.Range(0, 1025).Select(index => Attachment("unit_" + index, text)).ToArray();
+        var store = new Store([Message("notice", "范围内归档原文")]);
 
-        Assert.Throws<FullScopeReadLimitException>(() => SelectionCostEstimator.Estimate(store, Request(attachments)));
-        Assert.Equal(0, store.Reads);
+        var result = SelectionCostEstimator.Estimate(store, Request(attachments));
+
+        Assert.Equal(1, store.Reads);
+        Assert.Equal(1, result.MessageCount);
+        Assert.Equal(attachments.Length, result.AttachmentUnitCount);
+        Assert.True(result.OriginalBatchCount > 1);
+        Assert.True(result.MaterialInputTokenEstimateLower >= attachments.Length * text.Length / 5L);
+    }
+
+    [Fact]
+    public void ArchivedTextStillHasTheArchiveByteLimitWhenAnAttachmentIsPresent()
+    {
+        var text = new string('a', 64 * 1024);
+        var messages = Enumerable.Range(0, 1025).Select(index => Message("notice_" + index, text)).ToArray();
+        var store = new Store(messages);
+
+        Assert.Throws<FullScopeReadLimitException>(() =>
+            SelectionCostEstimator.Estimate(store, Request([Attachment("unit_1", "少量附件正文")])));
+        Assert.Equal(1, store.Reads);
     }
 
     [Fact]

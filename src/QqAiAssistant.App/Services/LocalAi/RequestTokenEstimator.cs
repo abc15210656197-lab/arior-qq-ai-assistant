@@ -18,6 +18,9 @@ internal interface ILocalAiTokenBudget
     /// <summary>Pre-send estimated upper-bound input tokens for the exact wire prompt plus base reserve and images.</summary>
     long GetInputTokenUpperBound(AiRequest request);
 
+    /// <summary>Actual prompt payload size for the separate wire check.</summary>
+    long GetWireInputUtf8Bytes(AiRequest request);
+
     /// <summary>Hard UTF-8 wire byte safety ceiling so pathological inputs never exhaust memory or stdio pipes.</summary>
     long GetMaxWireUtf8Bytes(string modelId);
 }
@@ -29,34 +32,38 @@ internal interface ILocalAiTokenBudget
 /// </summary>
 internal static class RequestTokenEstimator
 {
-    public const int OneMillionContextWindow = HarnessModelContextPolicy.DefaultContextWindow;
     // Codex CLI prepends its own hidden system instructions (~9.5k tokens empirically measured); reserve 20k safely.
     public const int CodexCliBasePromptTokenReserve = 20_000;
-    // Reserve room inside the 1M context window for reasoning + completion output (65,536 answer + reasoning).
-    public const int OutputAndReasoningReserve1M = 128_000;
-    public const int HardInputTokenLimit1M = OneMillionContextWindow - OutputAndReasoningReserve1M; // 872,000
-    // Cap 1M-window single-pass planning at 600K tokens: preserves cross-group association context
-    // without hard group isolation while avoiding 700K+ long-context degradation.
-    public const int PlanningInputTokenBudget1M = 600_000;
-    // Hard UTF-8 wire ceiling for 1M models (~2.48 MiB handles 600K+ Chinese-heavy estimated tokens safely).
-    public const int MaxWireUtf8Bytes1M = 2_600_000;
-
-    // Conservative fallback for non-1M (131,072-token) models.
-    public const int HardInputTokenLimitSmall = 114_688;
+    internal const int MaximumOutputAndReasoningReserve = 128_000;
+    internal const int LargeWindowPlanningTarget = 600_000;
     public const int PlanningInputTokenBudgetSmall = 85_000;
-
-    internal static bool IsOneMillionCodexModel(string? modelId) =>
-        !string.IsNullOrWhiteSpace(modelId) &&
-        HarnessModelContextPolicy.Window("codex", modelId) >= OneMillionContextWindow;
+    // The text wire limit is independent of the model's default context window.
+    private const int MaximumCompactWireUtf8Bytes = 2_600_000;
 
     internal static int PlanningInputTokenBudgetForCodex(string? modelId) =>
-        IsOneMillionCodexModel(modelId) ? PlanningInputTokenBudget1M : PlanningInputTokenBudgetSmall;
+        PlanningInputTokenBudgetForWindow(HarnessModelContextPolicy.Window("codex", modelId ?? string.Empty));
+
+    internal static int PlanningInputTokenBudgetForWindow(int window) =>
+        Math.Clamp(HardInputTokenLimitForWindow(window) - CodexCliBasePromptTokenReserve, 1,
+            window <= CodexCliModelCatalog.FallbackContextWindow ? PlanningInputTokenBudgetSmall : LargeWindowPlanningTarget);
 
     internal static long HardInputTokenLimitForCodex(string? modelId) =>
-        IsOneMillionCodexModel(modelId) ? HardInputTokenLimit1M : HardInputTokenLimitSmall;
+        HardInputTokenLimitForWindow(HarnessModelContextPolicy.Window("codex", modelId ?? string.Empty));
+
+    internal static int HardInputTokenLimitForWindow(int window)
+    {
+        // Keep at least the established small-window margin, then grow the reserve
+        // until it covers up to 65,536 output tokens plus room for reasoning.
+        var reserve = window <= CodexCliModelCatalog.FallbackContextWindow
+            ? window / 8
+            : Math.Min(MaximumOutputAndReasoningReserve, 16_384 + (window - CodexCliModelCatalog.FallbackContextWindow) / 2);
+        return window - reserve;
+    }
 
     internal static long MaxWireUtf8BytesForCodex(string? modelId) =>
-        IsOneMillionCodexModel(modelId) ? MaxWireUtf8Bytes1M : LocalAiRequestSizer.MaximumInputUtf8Bytes;
+        CodexCliModelCatalog.HasBaseline(modelId) ||
+        HarnessModelContextPolicy.Window("codex", modelId ?? string.Empty) >= 800_000
+            ? MaximumCompactWireUtf8Bytes : LocalAiRequestSizer.MaximumInputUtf8Bytes;
 
     /// <summary>
     /// Computes a conservative upper-bound token count for <paramref name="text"/> using the same rune

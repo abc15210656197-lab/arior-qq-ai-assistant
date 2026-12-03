@@ -268,7 +268,7 @@ public sealed class FullReadPlannerTests
     }
 
     [Fact]
-    public void ParallelGroupShardingIsDeterministicAcrossQuestionsAndPreservesGroupIntegrity()
+    public void GroupsCloseAtTheirOwnEndAndKeepStableSourceOrderAcrossQuestions()
     {
         var groups = new[] { "g1", "g2", "g3", "g4", "g5", "g6" };
         var manager = new ActiveQueryScopeManager();
@@ -277,20 +277,154 @@ public sealed class FullReadPlannerTests
         var messages = groups.SelectMany((group, gi) =>
             Enumerable.Range(0, 6).Select(i => Message($"m{i}", $"[{group}-{i}] " + new string('课', 350), minute: gi * 10 + i, group: group)))
             .ToArray();
-        var planner = new FullReadPlanner(manager, new FullStore(messages), stableMaterialPacking: true)
-            .WithParallelSharding(3);
+        var planner = new FullReadPlanner(manager, new FullStore(messages), stableMaterialPacking: true);
 
         var first = planner.Build(active.Generation, "总结今天群里发了什么");
         var second = planner.Build(active.Generation, "作业什么时候截止？",
             conversationTurns: [new AiConversationTurn("上一轮问题", new string('答', 4000))]);
 
-        Assert.Equal(3, first.Batches.Count);
-        Assert.Equal(3, second.Batches.Count);
+        Assert.Equal(groups.Length, first.Batches.Count);
+        Assert.Equal(groups.Length, second.Batches.Count);
         for (var i = 0; i < first.Batches.Count; i++)
+        {
             Assert.Equal(first.Batches[i].Evidence.Select(e => e.MessageId), second.Batches[i].Evidence.Select(e => e.MessageId));
-        var groupById = messages.ToDictionary(m => m.MessageId, m => m.GroupId, StringComparer.Ordinal);
-        foreach (var group in groups)
-            Assert.Equal(1, first.Batches.Count(b => b.Evidence.Any(e => groupById[e.MessageId] == group)));
+            Assert.All(first.Batches[i].Evidence, item =>
+            {
+                Assert.Equal(groups[i], item.Metadata?.GroupId);
+                Assert.False(item.IsReadOnlyOverlapContext);
+            });
+            Assert.Equal(i == groups.Length - 1 ? FullReadCutReason.EndOfMaterials : FullReadCutReason.GroupBoundary,
+                first.Batches[i].CutReason);
+        }
+    }
+
+    [Fact]
+    public void AttachmentsFollowTheirOriginAndElementOrderEvenWhenImagesExceedFiveMiB()
+    {
+        var manager = new ActiveQueryScopeManager();
+        var active = Authorize(manager);
+        var first = Message("first", "含有图片和文件的通知", minute: 10);
+        var second = Message("second", "第二则通知", minute: 11);
+        var beforeFile = Media('a', first, 1);
+        var firstFilePage = Media('b', first, 3);
+        var secondFilePage = Media('c', first, 3);
+        var secondImage = Media('d', second, 0);
+        var planner = new FullReadPlanner(manager, new FullStore([second, first]))
+            .WithVisualBudget(new ImageBudget([beforeFile.MessageId, secondImage.MessageId]));
+
+        var plan = planner.Build(active.Generation, "总结", attachmentEvidence: [firstFilePage, secondFilePage, secondImage, beforeFile]);
+
+        var batch = Assert.Single(plan.Batches);
+        Assert.Equal(8L * 1024 * 1024, batch.ImageBytes);
+        Assert.Equal(FullReadCutReason.EndOfMaterials, batch.CutReason);
+        Assert.Equal(new[] { first.MessageId, beforeFile.MessageId, firstFilePage.MessageId, secondFilePage.MessageId,
+            second.MessageId, secondImage.MessageId }, batch.Evidence.Select(item => item.MessageId));
+        Assert.All(batch.Evidence, item => Assert.Equal(first.GroupId, item.Metadata?.GroupId));
+        Assert.Equal(plan.EvidenceUnitCount, batch.MessageCount);
+    }
+
+    [Fact]
+    public async Task StreamingPlanEmitsReadyGroupBeforePreparingNextGroupAndMaintainsCoverage()
+    {
+        var manager = new ActiveQueryScopeManager();
+        var proposal = manager.Propose(new QueryScope(["group-a", "group-b"], Start, Start.AddDays(1)));
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var first = Message("first", "第一群原文");
+        var second = Message("second", "第二群原文", group: "group-b");
+        var firstMedia = Media('a', first, 1);
+        var secondMedia = Media('b', second, 1);
+        var firstEmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var emitted = new List<FullReadBatch>();
+        var planner = new FullReadPlanner(manager, new FullStore([second, first]))
+            .WithVisualBudget(new ImageBudget([firstMedia.MessageId, secondMedia.MessageId]));
+
+        var plan = await planner.BuildStreamingAsync(active.Generation, "总结", LoadMedia, EmitBatch);
+
+        Assert.Equal(new[] { 1, 2 }, emitted.Select(item => item.Index));
+        Assert.Equal(emitted, plan.Batches);
+        Assert.Equal(new[] { first.MessageId, firstMedia.MessageId, second.MessageId, secondMedia.MessageId },
+            plan.Batches.SelectMany(item => item.Evidence).Select(item => item.MessageId));
+        Assert.Equal(4, plan.EvidenceUnitCount);
+        Assert.Equal(4, plan.Sources.Count);
+
+        async IAsyncEnumerable<AiEvidence> LoadMedia(AiEvidence source,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
+        {
+            if (source.MessageId == second.MessageId)
+                await firstEmitted.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            yield return source.MessageId == first.MessageId ? firstMedia : secondMedia;
+        }
+
+        ValueTask EmitBatch(FullReadPlan stage, FullReadBatch batch, CancellationToken token)
+        {
+            stage.EnsureScopeStillActive();
+            Assert.Empty(stage.Batches);
+            if (batch.Index == 1)
+            {
+                Assert.True(stage.Sources.ContainsKey(firstMedia.MessageId));
+                Assert.False(stage.Sources.ContainsKey(secondMedia.MessageId));
+                firstEmitted.SetResult();
+            }
+            emitted.Add(batch);
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    [Fact]
+    public async Task TrailingQqSourcesCloseDifferentGroupsAndAnEmptyTailAddsNoCut()
+    {
+        var manager = new ActiveQueryScopeManager();
+        var proposal = manager.Propose(new QueryScope(["group-a", "group-b", "group-c"], Start, Start.AddDays(1)));
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var archived = Message("last", "最后一个归档群的原文", group: "group-b");
+        var earlierAttachment = WithGroup(Media('a', Message("orphan-a", "未保留原消息"), 1), "group-a");
+        var laterAttachment = WithGroup(Media('b', Message("orphan-c", "未保留原消息", group: "group-c"), 1), "group-c");
+        var planner = new FullReadPlanner(manager, new FullStore([archived]));
+
+        var plan = await planner.BuildStreamingAsync(active.Generation, "总结", (_, token) => Read([], token),
+            (_, _, _) => ValueTask.CompletedTask,
+            prepareIndependentAttachments: token => Read([earlierAttachment, laterAttachment], token));
+        var withoutTail = await planner.BuildStreamingAsync(active.Generation, "总结", (_, token) => Read([], token),
+            (_, _, _) => ValueTask.CompletedTask, prepareIndependentAttachments: token => Read([], token));
+
+        Assert.Equal(new[] { "group-b", "group-a", "group-c" },
+            plan.Batches.Select(batch => Assert.Single(batch.Evidence).Metadata?.GroupId));
+        Assert.DoesNotContain(plan.Batches.SelectMany(batch => batch.Evidence), item => item.IsReadOnlyOverlapContext);
+        Assert.Equal(FullReadCutReason.EndOfMaterials, Assert.Single(withoutTail.Batches).CutReason);
+
+        static AiEvidence WithGroup(AiEvidence item, string groupId) => item with { Metadata = item.Metadata! with { GroupId = groupId } };
+
+        static async IAsyncEnumerable<AiEvidence> Read(IReadOnlyList<AiEvidence> items,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
+        {
+            foreach (var item in items)
+            {
+                await Task.Yield();
+                token.ThrowIfCancellationRequested();
+                yield return item;
+            }
+        }
+    }
+
+    private static AiEvidence Media(char id, CanonicalMessage source, int position) =>
+        new($"attachment_{new string(id, 64)}_1", "合成附件内容", "合成附件",
+            new("合成群", "附件", source.ServerTimestampUtc, [new("合成附件", null, "image", position)]))
+        {
+            FullReadAnchorMessageId = source.MessageId
+        };
+
+    private sealed class ImageBudget(IEnumerable<string> ids) : ILocalAiVisualBudget
+    {
+        private readonly HashSet<string> _ids = new(ids, StringComparer.Ordinal);
+        public long MaximumRequestImageBytes => 5L * 1024 * 1024;
+
+        public bool TryGetVisualWeight(string evidenceId, out long encodedBytes, out long inputTokenUpperBound, string? modelId = null)
+        {
+            var found = _ids.Contains(evidenceId);
+            encodedBytes = found ? 4L * 1024 * 1024 : 0;
+            inputTokenUpperBound = found ? 1500 : 0;
+            return found;
+        }
     }
 
     private static ActiveQueryScope Authorize(ActiveQueryScopeManager manager)

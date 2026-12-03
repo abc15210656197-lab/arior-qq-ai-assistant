@@ -235,8 +235,10 @@ public sealed class FullReadQuoteRepairServiceTests
         AssertFailedWithoutPublishing(progress);
     }
 
-    [Fact]
-    public async Task RevocationWhileCorrectionIsInFlightRejectsItsLateResponseAndRetainsReservation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RevocationWhileCorrectionIsInFlightRejectsItsLateResponseAndRetainsReservation(bool stream)
     {
         var source = Message("one", "本条连续原文。");
         var fixture = Create([source]);
@@ -247,10 +249,14 @@ public sealed class FullReadQuoteRepairServiceTests
             return Completed(RepairReply(request), RepairUsage);
         });
         var progress = new List<FullReadProgress>();
+        var service = new FullReadAiService(client, fixture.Planner);
+        var reports = new InlineProgress(progress.Add);
+        var settings = new AiQuestionBudgetSettings();
 
-        var error = await Assert.ThrowsAsync<AiQuestionBudgetException>(() =>
-            new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation,
-                Model, "总结", new InlineProgress(progress.Add), budgetSettings: new AiQuestionBudgetSettings()));
+        var error = await Assert.ThrowsAsync<AiQuestionBudgetException>(() => stream
+            ? service.AnswerStreamingAsync(fixture.Active.Generation, Model, "总结", reports, CancellationToken.None,
+                budgetSettings: settings)
+            : service.AnswerAsync(fixture.Active.Generation, Model, "总结", reports, budgetSettings: settings));
 
         Assert.IsType<NoActiveScopeException>(error.InnerException);
         Assert.Equal(2, client.Requests.Count);

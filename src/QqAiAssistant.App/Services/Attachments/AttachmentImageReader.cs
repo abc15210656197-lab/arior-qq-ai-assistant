@@ -51,19 +51,13 @@ internal static class AttachmentImageReader
                     pixels[offset + 3] = 255;
                 }
                 using var output = new InMemoryRandomAccessStream();
-                foreach (var level in new[] { 0.9f, 0.8f, 0.65f, 0.5f })
-                {
-                    output.Size = 0;
-                    output.Seek(0);
-                    var quality = new BitmapPropertySet { ["ImageQuality"] = new BitmapTypedValue(level, PropertyType.Single) };
-                    var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, output, quality).AsTask(token).ConfigureAwait(false);
-                    encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)bitmap.PixelWidth,
-                        (uint)bitmap.PixelHeight, 96, 96, pixels);
-                    await encoder.FlushAsync().AsTask(token).ConfigureAwait(false);
-                    if (output.Size is > 0 and <= 2 * 1024 * 1024) break;
-                }
-                if (output.Size is 0 or > 2 * 1024 * 1024)
-                    throw new AttachmentReadException("image_size", "无法生成模型可接收的视觉副本；原件已保留。");
+                var quality = new BitmapPropertySet { ["ImageQuality"] = new BitmapTypedValue(0.9f, PropertyType.Single) };
+                var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.JpegEncoderId, output, quality).AsTask(token).ConfigureAwait(false);
+                encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, (uint)bitmap.PixelWidth,
+                    (uint)bitmap.PixelHeight, 96, 96, pixels);
+                await encoder.FlushAsync().AsTask(token).ConfigureAwait(false);
+                if (output.Size == 0)
+                    throw new AttachmentReadException("image_unavailable", "未能生成视觉副本，原件仍保留。");
                 output.Seek(0);
                 using var reader = new DataReader(output.GetInputStreamAt(0));
                 await reader.LoadAsync((uint)output.Size).AsTask(token).ConfigureAwait(false);
@@ -71,7 +65,7 @@ internal static class AttachmentImageReader
                 var notice = decoder.FrameCount > 1 ? "动态或多帧图片仅发送首帧；未将其余帧算作已读。" :
                     scale < 1 ? "本次发送最长边 2048 像素的视觉副本，原件保持不变。" : string.Empty;
                 return new HarnessImageAsset(info.Id, "attachment_" + info.Id + "_1", "image/jpeg", encoded,
-                    InputTokenUpperBound, notice);
+                    InputTokenUpperBound, notice) { PixelWidth = bitmap.PixelWidth, PixelHeight = bitmap.PixelHeight };
             }
             catch (OperationCanceledException) { throw; }
             catch (AttachmentReadException) { throw; }

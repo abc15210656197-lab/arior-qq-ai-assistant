@@ -164,7 +164,8 @@ public sealed class ModelActivityHub
         bool hasMaterialTools,
         bool streaming,
         CancellationToken callerToken,
-        out CancellationToken effectiveToken)
+        out CancellationToken effectiveToken,
+        bool codexVision = false)
     {
         var hub = Current;
         if (hub is null)
@@ -176,7 +177,7 @@ public sealed class ModelActivityHub
         {
             return hub.BeginCall(provider, request, modelId, reasoningEffort, wireInputBytes,
                 systemInstructionBytes, systemInstructionChars, images, hasMaterialTools, streaming,
-                callerToken, out effectiveToken);
+                callerToken, out effectiveToken, codexVision);
         }
         catch
         {
@@ -205,7 +206,8 @@ public sealed class ModelActivityHub
         bool hasMaterialTools,
         bool streaming,
         CancellationToken callerToken,
-        out CancellationToken effectiveToken)
+        out CancellationToken effectiveToken,
+        bool codexVision = false)
     {
         ArgumentNullException.ThrowIfNull(request);
         var measurement = TokenAuditEvents.Measure(
@@ -215,7 +217,8 @@ public sealed class ModelActivityHub
             systemInstructionChars,
             images,
             hasMaterialTools,
-            streaming);
+            streaming,
+            directCodexModel: provider == TokenAuditProvider.CodexCli || codexVision ? modelId ?? request.ModelId : null);
         var planet = MapPlanet(measurement.CallKind);
         var materials = BuildMaterials(request, measurement, images, provider);
         var resolvedModel = !string.IsNullOrWhiteSpace(modelId)
@@ -814,7 +817,7 @@ public sealed class ModelActivityHub
                 foreach (var img in effectiveImages.Take(6))
                 {
                     if (img is null) continue;
-                    rawSb.AppendLine($"· {img.Id} ({img.MimeType}, {FormatBytes(img.EncodedBytes.Length)})");
+                    rawSb.AppendLine($"· {img.Id} ({img.MimeType}, {FormatBytes(img.EncodedByteCount)})");
                 }
             }
             var plain = BuildPlainImagesSummary(m, effectiveImages);
@@ -1454,7 +1457,7 @@ public sealed class ModelActivityHub
             {
                 if (img is null) continue;
                 idx++;
-                sb.AppendLine($"· 图片 {idx}：{FormatBytes(img.EncodedBytes.Length)}（{img.MimeType}）");
+                sb.AppendLine($"· 图片 {idx}：{FormatBytes(img.EncodedByteCount)}（{img.MimeType}）");
             }
         }
         return sb.ToString().TrimEnd();

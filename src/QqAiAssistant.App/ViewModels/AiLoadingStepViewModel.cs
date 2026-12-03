@@ -41,7 +41,8 @@ public sealed class AiLoadingStepViewModel : ObservableObject
         string completedTitle,
         long startedTimestamp,
         string? detail = null,
-        bool isPlaceholder = false)
+        bool isPlaceholder = false,
+        bool keepActive = false)
     {
         Key = key;
         Kind = kind;
@@ -50,12 +51,14 @@ public sealed class AiLoadingStepViewModel : ObservableObject
         _detail = detail ?? string.Empty;
         StartedTimestamp = startedTimestamp;
         IsPlaceholder = isPlaceholder;
+        KeepActive = keepActive;
     }
 
     public string Key { get; }
     public AiLoadingStepKind Kind { get; }
     internal long StartedTimestamp { get; }
     internal bool IsPlaceholder { get; }
+    internal bool KeepActive { get; }
     internal string CompletedTitle => _completedTitle;
 
     public string DisplayText => _isActive ? _activeTitle : _completedTitle;
@@ -224,32 +227,41 @@ internal sealed class AiLoadingTrail
 
     public void Clear() => Steps.Clear();
 
-    public void EnterStep(string key, AiLoadingStepKind kind, string activeTitle, string completedTitle,
-        string? detail = null)
+    public AiLoadingStepViewModel EnterStep(string key, AiLoadingStepKind kind, string activeTitle, string completedTitle,
+        string? detail = null, bool keepActive = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
+        if (keepActive && Steps.FirstOrDefault(step => step.IsActive && step.KeepActive && step.Key == key) is { } parallel)
+        {
+            parallel.UpdateActive(activeTitle, completedTitle, detail);
+            return parallel;
+        }
         if (Steps.Count > 0 && Steps[^1].IsActive)
         {
             var current = Steps[^1];
             if (string.Equals(current.Key, key, StringComparison.Ordinal))
             {
                 current.UpdateActive(activeTitle, completedTitle, detail);
-                return;
+                return current;
             }
             if (current.IsPlaceholder)
             {
                 Steps.RemoveAt(Steps.Count - 1);
             }
-            else
+            else if (!current.KeepActive)
             {
                 var elapsed = _getElapsed(current.StartedTimestamp, _getTimestamp());
                 current.MarkCompleted(null, null, FormatElapsed(elapsed));
             }
         }
 
-        Steps.Add(new AiLoadingStepViewModel(key, kind, activeTitle, completedTitle, _getTimestamp(), detail));
-        while (Steps.Count > MaximumVisibleSteps) Steps.RemoveAt(0);
+        var step = new AiLoadingStepViewModel(key, kind, activeTitle, completedTitle, _getTimestamp(), detail,
+            keepActive: keepActive);
+        Steps.Add(step);
+        while (Steps.Count > MaximumVisibleSteps)
+            Steps.Remove(Steps.First(item => !item.IsActive || !item.KeepActive));
         RecalculateVisuals();
+        return step;
     }
 
     public void UpdateActive(string? activeTitle = null, string? detail = null, string? completedTitle = null)
@@ -265,7 +277,11 @@ internal sealed class AiLoadingTrail
         if (Steps.Count == 0) return;
         var current = Steps[^1];
         if (!current.IsActive || current.IsPlaceholder || !string.Equals(current.Key, key, StringComparison.Ordinal))
-            return;
+        {
+            var parallel = Steps.FirstOrDefault(step => step.IsActive && step.KeepActive && step.Key == key);
+            if (parallel is null) return;
+            current = parallel;
+        }
         var elapsed = elapsedOverride ?? _getElapsed(current.StartedTimestamp, _getTimestamp());
         current.MarkCompleted(completedTitleOverride, completedDetail, FormatElapsed(elapsed));
         RecalculateVisuals();

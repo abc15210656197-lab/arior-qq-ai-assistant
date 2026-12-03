@@ -13,6 +13,243 @@ public sealed class CodexCliScopedMediaTests
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
 
     [Fact]
+    public async Task StreamingCatalogReadsOnlyTheCurrentGroupsMessageAndPreservesElementOrder()
+    {
+        var generation = Guid.NewGuid();
+        var firstImage = new HarnessImageMaterialDescriptor(Id("first-image"), "msg-same-id", "合成甲群", Start, 3)
+            { GroupId = "group-a" };
+        var otherImage = new HarnessImageMaterialDescriptor(Id("other-image"), "msg-same-id", "合成乙群", Start, 0)
+            { GroupId = "group-b" };
+        var file = new HarnessFileMaterialDescriptor(Id("first-file"), "msg-same-id", "说明.txt", "合成甲群", Start, 0)
+            { GroupId = "group-a" };
+        var reads = new List<string>();
+        var images = new HarnessImageMaterialSource(generation, [otherImage, firstImage], true, (item, _) =>
+        {
+            reads.Add(item.Id);
+            return Task.FromResult(Visual(item.Id));
+        });
+        var files = new HarnessFileMaterialSource(generation, [file], true, (item, number, _, _, _) =>
+        {
+            reads.Add(item.Id);
+            return Task.FromResult(new HarnessFileMaterialPage(item.Id, item.SourceMessageId, number, "第一段", "文件正文",
+                null, null, 1, false, string.Empty));
+        });
+        var selected = new AiEvidence("attachment_" + Id("selected") + "_1", "所选附件", "附件来源");
+        using var media = CodexCliScopedMedia.CreateStreaming(generation, images, files, [], [selected], CancellationToken.None);
+        var firstParent = new AiEvidence("msg-same-id", "第一条原文", Metadata:
+            new AiSourceMetadata("合成甲群", "发言人", Start, []) { GroupId = "group-a" });
+
+        Assert.Empty(reads);
+        await using (var reader = media.PrepareForMessageAsync(firstParent, CancellationToken.None).GetAsyncEnumerator())
+        {
+            Assert.True(await reader.MoveNextAsync());
+            Assert.Equal("msg-same-id", reader.Current.FullReadAnchorMessageId);
+            Assert.Equal("发言人", reader.Current.Metadata!.SenderDisplayName);
+            Assert.Equal("group-a", reader.Current.Metadata.GroupId);
+            Assert.Equal(file.Id, Assert.Single(reads));
+            Assert.True(await reader.MoveNextAsync());
+            Assert.Equal(firstImage.Id, media.FindImage(reader.Current.MessageId)!.Id);
+            Assert.Equal(new[] { file.Id, firstImage.Id }, reads);
+            Assert.False(await reader.MoveNextAsync());
+        }
+        var secondParent = firstParent with { Metadata = firstParent.Metadata! with { GroupId = "group-b" } };
+        await foreach (var item in media.PrepareForMessageAsync(secondParent, CancellationToken.None))
+            Assert.Equal(otherImage.Id, media.FindImage(item.MessageId)!.Id);
+        await using var trailing = media.PrepareTrailingAsync(CancellationToken.None).GetAsyncEnumerator();
+        Assert.False(await trailing.MoveNextAsync());
+        Assert.Equal(new[] { file.Id, firstImage.Id, otherImage.Id }, reads);
+    }
+
+    [Fact]
+    public async Task SelectedQqFileStreamsAtItsOriginalMessageAndOnlyOnce()
+    {
+        var generation = Guid.NewGuid();
+        var author = new AiSourceMetadata("合成群", "合成发言人", Start, []) { GroupId = "group-a" };
+        var parent = new AiEvidence("qq-message", "原消息", Metadata: author);
+        var marker = new AiEvidence("attachment_" + Id("selected-qq") + "_1", "待逐段读取", Metadata:
+            author with { Resources = [new("同名文件.txt", null, "文件", 1)] })
+        {
+            FullReadAnchorMessageId = parent.MessageId,
+            LocalAttachment = new(Id("selected-qq"), "同名文件.txt", IsImage: false)
+        };
+        var localFirst = new AiEvidence("attachment_" + Id("local-first") + "_1", "待逐段读取");
+        var localSecond = new AiEvidence("attachment_" + Id("local-second") + "_1", "待逐段读取");
+        var selected = new HarnessFileMaterialDescriptor(Id("explicit-qq"), marker.MessageId, "同名文件.txt", "手动选中",
+            Start.AddHours(1), 0) { IsExplicitAttachment = true, IsStreamingText = true };
+        var autoDuplicate = new HarnessFileMaterialDescriptor(Id("auto-same"), parent.MessageId, "同名文件.txt", "QQ",
+            Start, 1) { GroupId = "group-a" };
+        var differentFile = autoDuplicate with { Id = Id("auto-different"), ElementPosition = 2 };
+        var first = selected with { Id = Id("local-first-read"), SourceMessageId = localFirst.MessageId };
+        var second = selected with { Id = Id("local-second-read"), SourceMessageId = localSecond.MessageId };
+        var reads = new List<string>();
+        var earlierImage = new HarnessImageMaterialDescriptor(Id("earlier-image"), parent.MessageId, "QQ", Start, 0)
+            { GroupId = "group-a" };
+        var laterImage = earlierImage with { Id = Id("later-image"), ElementPosition = 3 };
+        var images = new HarnessImageMaterialSource(generation, [laterImage, earlierImage], true, (image, _) =>
+        {
+            reads.Add(image.Id);
+            return Task.FromResult(Visual(image.Id));
+        });
+        var files = new HarnessFileMaterialSource(generation, [first, selected, second, autoDuplicate, differentFile], true,
+            (file, unit, _, _, _) =>
+            {
+                reads.Add(file.Id);
+                return Task.FromResult(new HarnessFileMaterialPage(file.Id, file.SourceMessageId, unit, "正文", "文件正文",
+                    null, null, 1, false, ""));
+            });
+        using var media = CodexCliScopedMedia.CreateStreaming(generation, images, files, [], [localFirst, marker, localSecond],
+            CancellationToken.None);
+
+        var atOrigin = new List<AiEvidence>();
+        await foreach (var item in media.PrepareForMessageAsync(parent, CancellationToken.None)) atOrigin.Add(item);
+        Assert.Equal(new[] { earlierImage.Id, selected.Id, differentFile.Id, laterImage.Id }, reads);
+        Assert.Equal([0, 1, 2, 3], atOrigin.Select(item => Assert.Single(item.Metadata!.Resources).ElementPosition!.Value));
+        Assert.All(atOrigin, item =>
+        {
+            Assert.Equal(parent.MessageId, item.FullReadAnchorMessageId);
+            Assert.Equal("group-a", item.Metadata?.GroupId);
+        });
+        Assert.DoesNotContain(atOrigin, item => item.MessageId == marker.MessageId);
+        Assert.Contains("文件正文", atOrigin[1].Text, StringComparison.Ordinal);
+        Assert.Equal(marker.LocalAttachment, atOrigin[1].LocalAttachment);
+        Assert.Empty(media.IndependentEvidence);
+
+        var trailing = new List<AiEvidence>();
+        await foreach (var item in media.PrepareTrailingAsync(CancellationToken.None)) trailing.Add(item);
+        Assert.Equal(new[] { earlierImage.Id, selected.Id, differentFile.Id, laterImage.Id, first.Id, second.Id }, reads);
+        Assert.Equal(2, trailing.Count);
+        Assert.All(trailing, item => Assert.Null(item.FullReadAnchorMessageId));
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task SelectedDeferredFileProvidesOnlyReadableContentOrAFailureReceipt(bool explicitRead, bool readable)
+    {
+        var generation = Guid.NewGuid();
+        var parent = new AiEvidence("archived-message", "原文", Metadata:
+            new AiSourceMetadata("合成群", "合成作者", Start, [new("待查文件.txt", null, "文件", 1)]) { GroupId = "group-a" });
+        var local = new AiLocalAttachmentSource(Id("selected-file"), "待查文件.txt", IsImage: false);
+        var marker = new AiEvidence("attachment_" + local.DocumentId + "_1", "附件正文尚待读取",
+            Metadata: explicitRead ? null : parent.Metadata)
+        {
+            FullReadAnchorMessageId = explicitRead ? null : parent.MessageId,
+            LocalAttachment = local
+        };
+        var file = new HarnessFileMaterialDescriptor(Id("missing-file"), explicitRead ? marker.MessageId : parent.MessageId,
+            "待查文件.txt", "用户附件", Start, 1)
+        {
+            IsExplicitAttachment = explicitRead, IsStreamingText = explicitRead,
+            GroupId = explicitRead ? null : parent.Metadata!.GroupId
+        };
+        var files = new HarnessFileMaterialSource(generation, [file], true, (item, unit, _, _, _) =>
+            Task.FromResult(new HarnessFileMaterialPage(item.Id, item.SourceMessageId, unit, "文件",
+                readable ? "文件的真正正文" : "", null, null, 1, false, readable ? "" : "原件无法解析")));
+        using var media = CodexCliScopedMedia.CreateStreaming(generation, null, files, [], [marker], CancellationToken.None,
+            cachedAttachmentIds: new HashSet<string>(StringComparer.Ordinal));
+
+        Assert.Empty(media.IndependentEvidence);
+        var output = explicitRead ? media.PrepareTrailingAsync(CancellationToken.None) :
+            media.PrepareForMessageAsync(parent, CancellationToken.None);
+        await using var reader = output.GetAsyncEnumerator();
+        if (readable)
+        {
+            Assert.True(await reader.MoveNextAsync());
+            Assert.Contains("文件的真正正文", reader.Current.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("尚待读取", reader.Current.Text, StringComparison.Ordinal);
+            Assert.Equal(local, reader.Current.LocalAttachment);
+            Assert.Equal(parent.MessageId, reader.Current.FullReadAnchorMessageId);
+            Assert.False(await reader.MoveNextAsync());
+        }
+        else
+        {
+            Assert.False(await reader.MoveNextAsync());
+            Assert.Contains("待查文件.txt", media.FileNotice, StringComparison.Ordinal);
+            Assert.Contains("读取未完成", media.FileNotice, StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public async Task CachedPdfBodyIsUsedOnceAndThePhysicalPageImageStillFollowsIt()
+    {
+        const string documentId = "cached-pdf";
+        var generation = Guid.NewGuid();
+        var metadata = new AiSourceMetadata("合成群", "发言人", Start, []) { GroupId = "group-a" };
+        var original = new AiEvidence("qq-message-pdf", "原消息", Metadata: metadata);
+        var selected = new AiEvidence("input-pdf", "PDF 原文字段", Metadata: metadata with
+        {
+            Resources = [new("资料.pdf", null, "文件", 2)]
+        })
+        {
+            FullReadAnchorMessageId = original.MessageId,
+            LocalAttachment = new(documentId, "资料.pdf", IsImage: false)
+        };
+        var image = new HarnessImageMaterialDescriptor(Id("prior-image"), original.MessageId, "图片来源", Start, 1)
+        { GroupId = metadata.GroupId };
+        var file = new HarnessFileMaterialDescriptor(Id("pdf-source"), original.MessageId, "资料.pdf", "PDF 来源", Start, 2)
+        { GroupId = metadata.GroupId };
+        var imageReads = new List<int>();
+        var files = new HarnessFileMaterialSource(generation, [file], true,
+            (descriptor, unit, _, _, _) => Task.FromResult(new HarnessFileMaterialPage(
+                descriptor.Id, descriptor.SourceMessageId, unit, "物理第 4 页", selected.Text, null, null, 1, true, "")
+                { VisualPageNumber = 4 }),
+            (descriptor, position, _) =>
+            {
+                imageReads.Add(position);
+                return Task.FromResult(Visual(descriptor.Id));
+            });
+        var images = new HarnessImageMaterialSource(generation, [image], true,
+            (descriptor, _) => Task.FromResult(Visual(descriptor.Id)));
+        using var scoped = CodexCliScopedMedia.CreateStreaming(generation, images, files, [], [selected],
+            CancellationToken.None, cachedAttachmentIds: new HashSet<string>(StringComparer.Ordinal) { documentId });
+
+        Assert.Empty(scoped.IndependentEvidence);
+        var prepared = new List<AiEvidence>();
+        await foreach (var evidence in scoped.PrepareForMessageAsync(original, CancellationToken.None))
+            prepared.Add(evidence);
+        Assert.Equal(3, prepared.Count);
+        Assert.Equal(image.Id, scoped.FindImage(prepared[0].MessageId)?.Id);
+        Assert.Same(selected, prepared[1]);
+        Assert.Contains("PDF 第 4 页", prepared[2].Text, StringComparison.Ordinal);
+        Assert.NotNull(scoped.FindImage(prepared[2].MessageId));
+        Assert.Equal(4, Assert.Single(imageReads));
+        Assert.Single(prepared, item => item.Text.Contains(selected.Text, StringComparison.Ordinal));
+        Assert.Equal(1, scoped.FileUnits);
+    }
+
+    [Fact]
+    public async Task CancellationStopsPendingVisualReadAndANewScopeCanReadTheSameImage()
+    {
+        var generation = Guid.NewGuid();
+        var item = new HarnessImageMaterialDescriptor(Id("pending-visual"), "msg-stream-cancel", "合成群", Start, 0);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var held = new HarnessImageMaterialSource(generation, [item], true, async (_, token) =>
+        {
+            started.SetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException("This fixture requires cancellation.");
+        });
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var media = CodexCliScopedMedia.CreateStreaming(generation, held, null, [], [], cancellation.Token);
+        var parent = new AiEvidence(item.SourceMessageId, "群聊原文");
+        await using var reader = media.PrepareForMessageAsync(parent, cancellation.Token).GetAsyncEnumerator();
+        var pending = reader.MoveNextAsync().AsTask();
+        await started.Task.WaitAsync(cancellation.Token);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => pending);
+        Assert.Equal(0, media.PreparedImageCount);
+
+        var retryGeneration = Guid.NewGuid();
+        var retry = new HarnessImageMaterialSource(retryGeneration, [item], true,
+            (descriptor, _) => Task.FromResult(Visual(descriptor.Id)));
+        using var retryMedia = CodexCliScopedMedia.CreateStreaming(retryGeneration, retry, null, [], [], CancellationToken.None);
+        await using var retried = retryMedia.PrepareForMessageAsync(parent, CancellationToken.None).GetAsyncEnumerator();
+        Assert.True(await retried.MoveNextAsync());
+        Assert.NotNull(retryMedia.FindImage(retried.Current.MessageId));
+    }
+
+    [Fact]
     public async Task EveryScopedImageAndEveryFileSegmentIsStagedNotOnlyTheNewestFew()
     {
         var generation = Guid.NewGuid();
@@ -165,7 +402,7 @@ public sealed class CodexCliScopedMediaTests
         AiRequest Request(IEnumerable<HarnessImageAsset> images) => new(CodexCliAiClient.ModelId, "看图",
             images.Select(image => new AiEvidence(image.SourceEvidenceId, "[图片]")).ToArray());
 
-        // Two images (4 MiB) fit one request; four (8 MiB) do not, which the full read answers by splitting.
+        // Outside of full reading, four images (8 MiB) still exceed the request limit.
         Assert.True(client.GetInputUtf8ByteUpperBound(Request(big.Take(2))) <= client.GetInputUtf8ByteLimit(Request(big.Take(2))));
         Assert.True(client.GetInputUtf8ByteUpperBound(Request(big)) > client.GetInputUtf8ByteLimit(Request(big)));
         Assert.True(client.GetPlanningInputByteBudget(640 * 1024) > 0);
@@ -195,9 +432,10 @@ public sealed class CodexCliScopedMediaTests
 
             var selected = client.ImagesFor(request);
             Assert.Same(images[3], Assert.Single(selected));
-            Assert.True(client.GetInputTokenUpperBound(request) <= client.GetInputTokenLimit(request));
 
             var wire = CodexCliAiClient.Prepare(request, selected);
+            Assert.Equal(100, client.GetInputTokenUpperBound(request) - RequestTokenEstimator.CodexCliBasePromptTokenReserve -
+                RequestTokenEstimator.EstimateUpperTokens(wire.Prompt));
             Assert.Contains("\"read_only_overlap\"", wire.Prompt, StringComparison.Ordinal);
             Assert.Contains("第 1 张图像", wire.Prompt, StringComparison.Ordinal);
             Assert.DoesNotContain("第 2 张图像", wire.Prompt, StringComparison.Ordinal);
@@ -206,8 +444,13 @@ public sealed class CodexCliScopedMediaTests
             {
                 Evidence = evidence.Select(item => item with { IsReadOnlyOverlapContext = false }).ToArray()
             };
-            Assert.Equal(4, client.ImagesFor(withoutOverlap).Length);
-            Assert.True(client.GetInputTokenUpperBound(withoutOverlap) > client.GetInputTokenLimit(withoutOverlap));
+            var all = client.ImagesFor(withoutOverlap);
+            Assert.Equal(4, all.Length);
+            var allTokenEstimate = client.GetInputTokenUpperBound(withoutOverlap);
+            var allWire = CodexCliAiClient.Prepare(withoutOverlap, all);
+            Assert.True(allTokenEstimate <= client.GetInputTokenLimit(withoutOverlap));
+            Assert.Equal(400, allTokenEstimate - RequestTokenEstimator.CodexCliBasePromptTokenReserve -
+                RequestTokenEstimator.EstimateUpperTokens(allWire.Prompt));
         }
         finally
         {

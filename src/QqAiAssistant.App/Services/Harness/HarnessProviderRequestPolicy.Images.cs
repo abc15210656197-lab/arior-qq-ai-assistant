@@ -7,11 +7,11 @@ namespace QqAiAssistant.App.Services.Harness;
 internal static class HarnessScopedImageRequest
 {
     internal static HarnessPreparedProviderRequest Capture(HarnessQuestionBinding binding, HarnessProviderRequestKind kind,
-        ReadOnlyMemory<byte> body, IReadOnlyList<HarnessScopedImageInjection> images)
+        ReadOnlyMemory<byte> body, IReadOnlyList<HarnessScopedImageInjection> images, bool estimateTextTokens = false)
     {
         // Validate the engine's untrusted JSON before parsing/rebuilding it. An engine cannot
         // smuggle duplicate fields or authorize an image by naming a tool-result receipt.
-        var original = HarnessProviderRequestPolicy.Capture(binding, kind, body.Span, providerAllowed: true);
+        var original = HarnessProviderRequestPolicy.Capture(binding, kind, body.Span, providerAllowed: true, estimateTextTokens);
         if (images.Count == 0) return original;
         if (images.Sum(item => (long)item.Asset.EncodedBytes.Length) > HarnessQuestionImageMaterials.MaximumBytes)
             throw new HarnessProviderRequestException("harness_image_not_authorized");
@@ -43,7 +43,7 @@ internal static class HarnessScopedImageRequest
             binding.Provider, binding.Model, binding.ReasoningEffort, binding.AllowedToolNames, binding.TokenLimit,
             binding.MaximumOutputTokens, allowances);
         var bytes = Encoding.UTF8.GetBytes(root.ToJsonString());
-        var captured = HarnessProviderRequestPolicy.Capture(scoped, kind, bytes, providerAllowed: true);
+        var captured = HarnessProviderRequestPolicy.Capture(scoped, kind, bytes, providerAllowed: true, estimateTextTokens);
         captured.InjectedImageIds = images.Select(item => item.ImageId).ToArray();
         return captured;
     }

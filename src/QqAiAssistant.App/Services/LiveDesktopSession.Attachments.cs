@@ -45,8 +45,16 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
         }
     }
 
-    public async Task<AttachmentDocumentInfo> PrepareQqAttachmentAsync(Guid generation, string messageId,
-        int elementPosition, CancellationToken cancellationToken = default)
+    public Task<AttachmentDocumentInfo> PrepareQqAttachmentAsync(Guid generation, string messageId,
+        int elementPosition, CancellationToken cancellationToken = default) =>
+        PrepareQqAttachmentAsync(generation, messageId, elementPosition, allowDeferredDocument: true, cancellationToken);
+
+    private Task<AttachmentDocumentInfo> PrepareQqBoundedAttachmentAsync(Guid generation, string messageId,
+        int elementPosition, CancellationToken cancellationToken) =>
+        PrepareQqAttachmentAsync(generation, messageId, elementPosition, allowDeferredDocument: false, cancellationToken);
+
+    private async Task<AttachmentDocumentInfo> PrepareQqAttachmentAsync(Guid generation, string messageId,
+        int elementPosition, bool allowDeferredDocument, CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         linked.CancelAfter(TimeSpan.FromMinutes(3));
@@ -60,15 +68,18 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
             var element = source.Elements.SingleOrDefault(item => item.Position == elementPosition &&
                 item.Kind is MessageElementKind.File or MessageElementKind.Image) ?? throw AttachmentError("这个位置没有可读取附件。");
             var workspace = GetActiveChatAttachmentWorkspace(generation);
-            if (await workspace.TryReadPreparedQqAsync(messageId, elementPosition, generation, token).ConfigureAwait(false) is { } prepared)
-                return prepared;
+            if (await workspace.TryReadPreparedQqAsync(messageId, elementPosition, generation, token,
+                allowDeferredDocument).ConfigureAwait(false) is { } prepared)
+                return CheckReadMode(prepared);
             if (element.Kind != MessageElementKind.Image)
             {
                 using var fileBytes = await ReadQqFileSnapshotAsync(generation, source, element, token).ConfigureAwait(false);
                 try
                 {
                     var fileName = element.Text.StartsWith("[文件 ", StringComparison.Ordinal) && element.Text.EndsWith(']') ? element.Text[4..^1] : "QQ附件";
-                    return await workspace.ImportQqSnapshotAsync(fileBytes, fileName, messageId, generation, token, elementPosition).ConfigureAwait(false);
+                    var info = await workspace.ImportQqSnapshotAsync(fileBytes, fileName, messageId, generation, token,
+                        elementPosition, allowDeferredDocument).ConfigureAwait(false);
+                    return CheckReadMode(info);
                 }
                 finally { if (fileBytes is MemoryStream memory && memory.TryGetBuffer(out var raw)) System.Security.Cryptography.CryptographicOperations.ZeroMemory(raw.AsSpan()); }
             }
@@ -91,6 +102,13 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_lifetime.IsCancellationRequested)
             { throw QqAttachmentFailures.Create("qq_download_timeout"); }
         }, token).ConfigureAwait(false);
+
+        AttachmentDocumentInfo CheckReadMode(AttachmentDocumentInfo info)
+        {
+            if (!allowDeferredDocument && info.IsStreamingText && LocalAttachmentParser.SupportsFullReadDocument(info.DisplayName))
+                throw new AttachmentReadException("attachment_resource_limit", "此附件正文需要在全量阅读时逐段读取。");
+            return info;
+        }
     }
 
     private async Task<(Stream Bytes, string Name)> ReadQqImageSnapshotAsync(CanonicalMessage source,

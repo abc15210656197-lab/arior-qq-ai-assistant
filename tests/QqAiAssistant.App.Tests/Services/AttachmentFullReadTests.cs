@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
@@ -250,33 +252,81 @@ public sealed class AttachmentFullReadTests
     }
 
     [Fact]
-    public void AttachmentCountsAndTextBytesAreBoundedBeforePacking()
+    public async Task StreamedAttachmentUnitsBeyondTheArchiveMessageLimitReachEveryBatchInOrder()
     {
         var fixture = Create([]);
-        var one = Attachment("p1", "合成正文");
-        var tooMany = Enumerable.Repeat(one, FullReadPlanner.MaximumFullReadMessages + 1).ToArray();
-        Assert.Equal("full_read_resource_limit", Assert.Throws<LocalAiException>(() => fixture.Planner.Build(
-            fixture.Active.Generation, "总结", attachmentEvidence: tooMany)).Code);
+        const int unitCount = FullReadPlanner.MaximumFullReadMessages + 1;
+        var processed = 0;
+        var plan = await fixture.Planner.BuildStreamingAsync(fixture.Active.Generation, "总结",
+            (_, _) => throw new InvalidOperationException("No archive messages should be read."),
+            (_, batch, _) =>
+            {
+                foreach (var item in batch.Evidence.Where(item => !item.IsReadOnlyOverlapContext))
+                {
+                    Assert.Equal(AttachmentId("unit_" + ++processed), item.MessageId);
+                    Assert.Equal("合成正文", item.Text);
+                }
+                return ValueTask.CompletedTask;
+            }, prepareIndependentAttachments: ReadUnits);
 
-        var sharedText = new string('a', 64 * 1024);
-        var tooLarge = Enumerable.Range(0, 1024).Select(index => Attachment("unit_" + index, sharedText)).ToArray();
-        Assert.Equal("full_read_resource_limit", Assert.Throws<LocalAiException>(() => fixture.Planner.Build(
-            fixture.Active.Generation, "总结", attachmentEvidence: tooLarge)).Code);
+        Assert.Equal(unitCount, processed);
+        Assert.Equal(unitCount, plan.AttachmentUnitCount);
+        Assert.Equal(0, plan.MessageCount);
+
+        static async IAsyncEnumerable<AiEvidence> ReadUnits([EnumeratorCancellation] CancellationToken token)
+        {
+            await Task.Yield();
+            for (var index = 1; index <= unitCount; index++)
+            {
+                token.ThrowIfCancellationRequested();
+                yield return Attachment("unit_" + index, "合成正文");
+            }
+        }
     }
 
     [Fact]
-    public void ArchivedMessageBytesAndAttachmentBytesShareTheSameTotalLimit()
+    public async Task CompleteArchivedAndAttachmentTextAboveFormerSharedLimitReachesTheReadingRequests()
     {
         var shared = new string('a', 64 * 1024);
         var at = Start.AddMinutes(1);
         var largeMessage = new CanonicalMessage(MessageIdentity.CreateStableNative("group-a", "large"),
             "group-a", "合成课程群", "student", "合成同学", at, at, at,
             Enumerable.Range(0, 30).Select(index => new MessageElement(index, MessageElementKind.Text, shared)).ToArray());
-        var fixture = Create([largeMessage]);
-        var attachments = Enumerable.Range(0, 1000).Select(index => Attachment("unit_" + index, shared)).ToArray();
+        var outsideTime = at.AddDays(1);
+        var outside = new CanonicalMessage(MessageIdentity.CreateStableNative("group-a", "outside"),
+            "group-a", "合成课程群", "student", "合成同学", outsideTime, outsideTime, outsideTime,
+            [new MessageElement(0, MessageElementKind.Text, "范围外消息")]);
+        var fixture = Create([largeMessage, outside]);
+        var attachments = Enumerable.Range(0, 1025).Select(index => Attachment("unit_" + index, shared)).ToArray();
+        var expected = new[] { new AiEvidence(largeMessage.MessageId, largeMessage.VisibleText) }.Concat(attachments).ToArray();
+        Assert.True(expected.Sum(item => (long)Encoding.UTF8.GetByteCount(item.Text)) > FullReadPlanner.MaximumFullReadTextBytes);
+        var client = new Client(request =>
+        {
+            var first = request.Evidence.First(item => !item.IsReadOnlyOverlapContext);
+            return Findings(first with { Text = first.Text[..Math.Min(10, first.Text.Length)] });
+        });
 
-        Assert.Equal("full_read_resource_limit", Assert.Throws<LocalAiException>(() => fixture.Planner.Build(
-            fixture.Active.Generation, "总结", attachmentEvidence: attachments)).Code);
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
+            fixture.Active.Generation, Model, "总结", attachmentEvidence: attachments);
+
+        var requests = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
+        Assert.True(requests.Length > 1);
+        var index = 0;
+        var offset = 0;
+        foreach (var item in requests.SelectMany(request => request.Evidence).Where(item => !item.IsReadOnlyOverlapContext))
+        {
+            Assert.InRange(index, 0, expected.Length - 1);
+            var source = expected[index];
+            Assert.Equal(source.MessageId, item.MessageId);
+            Assert.True(source.Text.AsSpan(offset).StartsWith(item.Text.AsSpan(), StringComparison.Ordinal));
+            offset += item.Text.Length;
+            if (offset != source.Text.Length) continue;
+            index++;
+            offset = 0;
+        }
+        Assert.Equal(expected.Length, index);
+        Assert.Equal(0, fixture.Store.UnscopedReads);
+        Assert.Equal(expected.Length, result.ProcessedMessages);
     }
 
     [Theory]

@@ -677,7 +677,7 @@ public sealed partial class FullReadMainWindowViewModelTests
     {
         var messages = Enumerable.Range(0, 8).Select(index => Message($"progress-{index}",
             new string((char)('a' + index), 2_000), Start.AddMinutes(index))).ToArray();
-        using var test = new Fixture(messages, inputByteBudget: 32_000);
+        using var test = new Fixture([.. messages, messages[3]], inputByteBudget: 32_000);
         await PrepareAsync(test);
         var details = new List<string>();
         var stages = new List<string>();
@@ -703,23 +703,33 @@ public sealed partial class FullReadMainWindowViewModelTests
         var operation = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
         var secondRequest = await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
-        Assert.True(test.ViewModel.IsAiBusy);
-        Assert.Contains("全量阅读进度", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
-        Assert.Contains("/ 8 条", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
-        Assert.DoesNotContain("已处理 0 / 8", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
-        Assert.Contains("已处理 ", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
-        Assert.Contains("/8 条归档消息", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
-        Assert.DoesNotContain("已处理 0/8", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
-        Assert.Contains("等待模型响应：本段 2/", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
-        Assert.Empty(test.ViewModel.ChatTurns);
-        secondResponse.SetResult(CompletionFor(secondRequest));
-        await operation;
+        try
+        {
+            Assert.True(test.ViewModel.IsAiBusy);
+            Assert.Contains("全量阅读进度", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
+            Assert.Contains("/8 条归档消息", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
+            Assert.DoesNotContain("已处理 0/8", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
+            Assert.Contains("已处理 ", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
+            Assert.Contains("/8 条归档消息", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
+            Assert.DoesNotContain("已处理 0/8", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
+            Assert.Contains("等待第 2 段模型响应", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
+            Assert.Empty(test.ViewModel.ChatTurns);
+        }
+        finally
+        {
+            secondResponse.SetResult(CompletionFor(secondRequest));
+            await operation;
+        }
 
         Assert.Contains("8/8", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
         Assert.Contains("已完成所选归档 8 / 8", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
         Assert.True(test.Client.Requests.Count > 2);
         Assert.Contains(test.Client.Requests, request => request.EvidenceKind == AiEvidenceKind.DerivedSummary);
         Assert.DoesNotContain(test.Client.Requests, request => request.IsEvidenceReview);
+        var sentOriginalIds = test.Client.Requests.Where(FullReadReviewTestReply.IsExtraction)
+            .SelectMany(request => request.Evidence).Where(item => !item.IsReadOnlyOverlapContext)
+            .Select(item => item.MessageId);
+        Assert.Equal(messages.Select(item => item.MessageId), sentOriginalIds);
         Assert.Contains(details, detail => detail.Contains("已处理 0/8", StringComparison.Ordinal));
         Assert.Contains(details, detail => detail.Contains("已处理 8/8", StringComparison.Ordinal));
         Assert.DoesNotContain(details, detail => detail.Contains("已复核", StringComparison.Ordinal));

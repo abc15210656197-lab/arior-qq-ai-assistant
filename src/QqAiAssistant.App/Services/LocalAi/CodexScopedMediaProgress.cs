@@ -11,7 +11,7 @@ internal enum CodexMediaPreparationOutcome
 
 internal readonly record struct CodexScopedMediaProgressSnapshot(
     int Listed, int? Total, int AwaitingStaging, int ReadyImages, int ReadyFiles, int Skipped, int Failed,
-    int FileTextChunks, int ScannedPdfPages)
+    int FileTextChunks, int ScannedPdfPages, bool IsFinished = false)
 {
     internal int Processed => ReadyImages + ReadyFiles + Skipped + Failed;
 
@@ -33,6 +33,10 @@ internal readonly record struct CodexScopedMediaProgressSnapshot(
 
     internal string ActiveDetail =>
         $"已读文件文字 {FileTextChunks} 个片段、扫描 PDF {ScannedPdfPages} 页 · 待整理 {AwaitingStaging} 项" +
+        (Total is null ? " · 目录未完整列出" : string.Empty);
+
+    internal string StreamingDetail =>
+        $"已读文件文字 {FileTextChunks} 个片段、已转换 PDF 画面 {ScannedPdfPages} 页" +
         (Total is null ? " · 目录未完整列出" : string.Empty);
 
     internal string CompletedTitle => Listed == 0 && Total == 0
@@ -76,17 +80,25 @@ internal sealed class CodexScopedMediaProgress
     }
 
     internal void RecordStaged(bool image, CodexMediaPreparationOutcome outcome)
+        => RecordOutcome(image, outcome, wasAwaitingStaging: true);
+
+    internal void RecordOutcome(bool image, CodexMediaPreparationOutcome outcome, bool wasAwaitingStaging = false)
     {
         lock (_sync)
         {
             _snapshot = _snapshot with
             {
-                AwaitingStaging = _snapshot.AwaitingStaging - 1,
+                AwaitingStaging = _snapshot.AwaitingStaging - (wasAwaitingStaging ? 1 : 0),
                 ReadyImages = _snapshot.ReadyImages + (image && outcome == CodexMediaPreparationOutcome.Ready ? 1 : 0),
                 ReadyFiles = _snapshot.ReadyFiles + (!image && outcome == CodexMediaPreparationOutcome.Ready ? 1 : 0),
                 Skipped = _snapshot.Skipped + (outcome == CodexMediaPreparationOutcome.Skipped ? 1 : 0),
                 Failed = _snapshot.Failed + (outcome == CodexMediaPreparationOutcome.Failed ? 1 : 0)
             };
         }
+    }
+
+    internal void MarkFinished()
+    {
+        lock (_sync) _snapshot = _snapshot with { IsFinished = true };
     }
 }

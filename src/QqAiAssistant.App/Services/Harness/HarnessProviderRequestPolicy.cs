@@ -1,3 +1,4 @@
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -25,13 +26,19 @@ public sealed class HarnessProviderRequestException(string code) : Exception(cod
 /// <summary>An immutable wire snapshot. Its ToString deliberately excludes model input.</summary>
 public sealed class HarnessPreparedProviderRequest
 {
-    internal HarnessPreparedProviderRequest(HarnessProviderRequestKind kind, string json, int output, long visualTokens, long inlineImagePayloadUtf8Bytes = 0)
+    private readonly HarnessFullReadImageRequest? _fullReadImages;
+
+    internal HarnessPreparedProviderRequest(HarnessProviderRequestKind kind, string json, int output, long visualTokens,
+        long inlineImagePayloadUtf8Bytes = 0, long? textTokens = null, HarnessFullReadImageRequest? fullReadImages = null)
     {
         Kind = kind; Json = json; MaximumOutputTokens = output;
         Utf8ByteCount = Encoding.UTF8.GetByteCount(json);
-        VisualInputReservationTokens = visualTokens;
-        InlineImagePayloadUtf8Bytes = inlineImagePayloadUtf8Bytes;
-        InputReservationTokens = checked((long)Utf8ByteCount - inlineImagePayloadUtf8Bytes + HarnessProviderRequestPolicy.InputFramingReserve + visualTokens);
+        _fullReadImages = fullReadImages;
+        VisualInputReservationTokens = visualTokens + (fullReadImages?.VisualTokens ?? 0);
+        InlineImagePayloadUtf8Bytes = inlineImagePayloadUtf8Bytes + (fullReadImages?.ImagePayloadBytes ?? 0);
+        var additionalFramingBytes = (fullReadImages?.MetadataBytes ?? Utf8ByteCount) - Utf8ByteCount;
+        TextInputReservationTokens = checked((textTokens ?? (Utf8ByteCount - inlineImagePayloadUtf8Bytes)) + additionalFramingBytes);
+        InputReservationTokens = checked(TextInputReservationTokens + HarnessProviderRequestPolicy.InputFramingReserve + VisualInputReservationTokens);
     }
     public HarnessProviderRequestKind Kind { get; }
     public string Json { get; }
@@ -39,7 +46,10 @@ public sealed class HarnessPreparedProviderRequest
     public int MaximumOutputTokens { get; }
     public long VisualInputReservationTokens { get; }
     public long InlineImagePayloadUtf8Bytes { get; }
+    internal long TextInputReservationTokens { get; }
     public long InputReservationTokens { get; }
+    internal HttpContent CreateHttpContent() => _fullReadImages ??
+        (HttpContent)new StringContent(Json, Encoding.UTF8, "application/json");
     internal IReadOnlyList<string> InjectedImageIds { get; set; } = [];
     /// <summary>
     /// True when no output cap was sent (the model uses its own maximum). <see cref="MaximumOutputTokens"/> is then only
@@ -58,7 +68,13 @@ public static class HarnessProviderRequestPolicy
 {
     public const int MaximumRequestBytes = 8 * 1024 * 1024;
     public const int InputFramingReserve = 8192;
-    private sealed class ImageAccounting { internal long Visual; internal long PayloadBytes; }
+    private sealed class ImageAccounting(bool estimateTokens)
+    {
+        internal readonly bool EstimateTokens = estimateTokens;
+        internal long Visual;
+        internal long PayloadBytes;
+        internal long PayloadTokens;
+    }
     private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     private static readonly HashSet<string> ChatProperties = new(StringComparer.Ordinal)
     {
@@ -80,7 +96,11 @@ public static class HarnessProviderRequestPolicy
     };
 
     public static HarnessPreparedProviderRequest Capture(HarnessQuestionBinding binding,
-        HarnessProviderRequestKind kind, ReadOnlySpan<byte> utf8Json, bool providerAllowed)
+        HarnessProviderRequestKind kind, ReadOnlySpan<byte> utf8Json, bool providerAllowed) =>
+        Capture(binding, kind, utf8Json, providerAllowed, estimateTextTokens: false);
+
+    internal static HarnessPreparedProviderRequest Capture(HarnessQuestionBinding binding,
+        HarnessProviderRequestKind kind, ReadOnlySpan<byte> utf8Json, bool providerAllowed, bool estimateTextTokens)
     {
         ArgumentNullException.ThrowIfNull(binding);
         if (!providerAllowed) throw Error("harness_provider_denied");
@@ -101,7 +121,7 @@ public static class HarnessProviderRequestPolicy
             if (root["prompt_cache_retention"] is { } retention && String(retention) is not "in_memory") throw Error();
             ValidateTools(root["tools"], kind, binding);
             ValidateToolChoice(root["tool_choice"], kind, binding);
-            var images = new ImageAccounting();
+            var images = new ImageAccounting(estimateTextTokens);
             if (kind == HarnessProviderRequestKind.ChatCompletions)
             {
                 if (root["messages"] is not JsonArray { Count: > 0 and <= 4096 } messages) throw Error();
@@ -156,22 +176,43 @@ public static class HarnessProviderRequestPolicy
             }
             var json = root.ToJsonString(JsonOptions);
             if (Encoding.UTF8.GetByteCount(json) > MaximumRequestBytes) throw Error("harness_request_too_large");
-            var prepared = new HarnessPreparedProviderRequest(kind, json, completionTokens, images.Visual, images.PayloadBytes)
+            long? textTokens = estimateTextTokens ? RequestTokenEstimator.EstimateUpperTokens(json) - images.PayloadTokens : null;
+            var prepared = new HarnessPreparedProviderRequest(kind, json, completionTokens, images.Visual, images.PayloadBytes, textTokens)
             {
                 OutputUncapped = kind != HarnessProviderRequestKind.ChatCompletions ||
                     !(binding.Provider == "qwen" && QwenAiDefaults.IsApprovedModel(binding.Model))
             };
-            var responseThinkingReserve = kind == HarnessProviderRequestKind.Responses && binding.Provider == "qwen" &&
-                binding.ReasoningEffort is not null and not "none" ? 8192 : 0;
-            if (prepared.InputReservationTokens > HarnessModelContextPolicy.Window(binding.Provider, binding.Model) -
-                completionTokens - responseThinkingReserve)
-                throw Error("harness_context_window_exceeded");
+            EnsureContextFits(binding, prepared);
             return prepared;
         }
         catch (HarnessProviderRequestException) { throw; }
         catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException or
             ArgumentException or OverflowException)
         { throw Error(); }
+    }
+
+    internal static HarnessPreparedProviderRequest AddFullReadImages(HarnessQuestionBinding binding,
+        HarnessPreparedProviderRequest original, IReadOnlyList<HarnessFullReadImagePart> images)
+    {
+        if (images.Count == 0) return original;
+        var content = new HarnessFullReadImageRequest(original, images);
+        var prepared = new HarnessPreparedProviderRequest(original.Kind, original.Json, original.MaximumOutputTokens,
+            original.VisualInputReservationTokens, original.InlineImagePayloadUtf8Bytes, original.TextInputReservationTokens, content)
+        {
+            OutputUncapped = original.OutputUncapped,
+            InjectedImageIds = original.InjectedImageIds
+        };
+        EnsureContextFits(binding, prepared);
+        return prepared;
+    }
+
+    private static void EnsureContextFits(HarnessQuestionBinding binding, HarnessPreparedProviderRequest request)
+    {
+        var responseThinkingReserve = request.Kind == HarnessProviderRequestKind.Responses && binding.Provider == "qwen" &&
+            binding.ReasoningEffort is not null and not "none" ? 8192 : 0;
+        if (request.InputReservationTokens > HarnessModelContextPolicy.Window(binding.Provider, binding.Model) -
+            request.MaximumOutputTokens - responseThinkingReserve)
+            throw Error("harness_context_window_exceeded");
     }
 
     private static void ValidateTools(JsonNode? node, HarnessProviderRequestKind kind, HarnessQuestionBinding binding)
@@ -286,6 +327,8 @@ public static class HarnessProviderRequestPolicy
         // Keep the JSON field and data-URI prefix; binary data is represented by the host's visual bound.
         images.PayloadBytes = checked(images.PayloadBytes + Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(url, JsonOptions)) -
             Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(url[..(comma + 1)], JsonOptions)));
+        if (images.EstimateTokens)
+            images.PayloadTokens = checked(images.PayloadTokens + RequestTokenEstimator.EstimateUpperTokens(url.AsSpan(comma + 1)));
     }
 
     private static long ImageBound(string? url, HarnessQuestionBinding binding)

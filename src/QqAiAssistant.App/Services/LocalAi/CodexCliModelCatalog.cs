@@ -9,7 +9,8 @@ internal sealed record CodexCatalogModelInfo(
     string DisplayName,
     string DefaultReasoningEffort,
     IReadOnlyList<string> SupportedReasoningEfforts,
-    int ContextWindow);
+    int ContextWindow,
+    bool HasReportedContextWindow = false);
 
 /// <summary>
 /// Dynamic Codex CLI model catalog backed by Codex CLI's own <c>models_cache.json</c> and live
@@ -26,20 +27,26 @@ internal static class CodexCliModelCatalog
 
     private static readonly string[] DefaultEffortsNoNone = ["low", "medium", "high", "xhigh", "max"];
     private static readonly string[] DefaultEffortsWithNone = ["none", "low", "medium", "high", "xhigh", "max"];
+    internal const int FallbackContextWindow = 131_072;
+    private const int DefaultWindowPercent = 95;
 
+    // Effective defaults from the Codex model catalog: 95% of 500k or 272k.
+    // A reported default window always supersedes this baseline.
     internal static readonly IReadOnlyList<CodexCatalogModelInfo> BaselineModels = Array.AsReadOnly(new CodexCatalogModelInfo[]
     {
-        new("gpt-6.2-sol", "GPT-6.2-Sol", "low", DefaultEffortsNoNone, 1_000_000),
-        new("gpt-6.2-astra", "GPT-6.2-Astra", "low", DefaultEffortsNoNone, 1_000_000),
-        new(LocalAiDefaults.PreferredModelId, LocalAiDefaults.PreferredModelName, "low", DefaultEffortsWithNone, 1_000_000),
-        new("gpt-6.1-sol", "GPT-6.1-Sol", "low", DefaultEffortsNoNone, 1_000_000),
-        new("gpt-6-astra", "GPT-6-Astra", "medium", DefaultEffortsNoNone, 1_000_000),
-        new("gpt-6-sol", "GPT-6-Sol", "medium", DefaultEffortsWithNone, 1_000_000),
-        new("gpt-6-luna", "GPT-6-Luna", "medium", DefaultEffortsWithNone, 1_000_000)
+        new("gpt-6.2-sol", "GPT-6.2-Sol", "low", DefaultEffortsNoNone, 258_400),
+        new("gpt-6.2-astra", "GPT-6.2-Astra", "low", DefaultEffortsNoNone, 258_400),
+        new(LocalAiDefaults.PreferredModelId, LocalAiDefaults.PreferredModelName, "low", DefaultEffortsWithNone, 475_000),
+        new("gpt-6.1-sol", "GPT-6.1-Sol", "low", DefaultEffortsNoNone, 258_400),
+        new("gpt-6-astra", "GPT-6-Astra", "medium", DefaultEffortsNoNone, 258_400),
+        new("gpt-6-sol", "GPT-6-Sol", "medium", DefaultEffortsWithNone, 258_400),
+        new("gpt-6-luna", "GPT-6-Luna", "medium", DefaultEffortsWithNone, 258_400)
     });
 
     private static readonly Dictionary<string, CodexCatalogModelInfo> BaselineById =
         BaselineModels.ToDictionary(m => m.Id, StringComparer.Ordinal);
+
+    internal static bool HasBaseline(string? modelId) => modelId is not null && BaselineById.ContainsKey(modelId);
 
     private static string? _cachedFilePath;
     private static DateTime _cachedLastWriteUtc;
@@ -135,15 +142,10 @@ internal static class CodexCliModelCatalog
             _lastDiskCheckTimestamp = 0;
             RefreshFromDiskLocked();
             var diskById = _fileModels?.ToDictionary(m => m.Id, StringComparer.Ordinal);
-            var merged = models.Select(m =>
-            {
-                var window = m.ContextWindow;
-                if (diskById is not null && diskById.TryGetValue(m.Id, out var disk) && disk.ContextWindow > window)
-                    window = disk.ContextWindow;
-                if (BaselineById.TryGetValue(m.Id, out var baseline) && baseline.ContextWindow > window)
-                    window = baseline.ContextWindow;
-                return window > m.ContextWindow ? m with { ContextWindow = window } : m;
-            }).ToArray();
+            var merged = models.Select(model =>
+                !model.HasReportedContextWindow && diskById is not null && diskById.TryGetValue(model.Id, out var disk)
+                    ? model with { ContextWindow = disk.ContextWindow, HasReportedContextWindow = disk.HasReportedContextWindow }
+                    : model).ToArray();
             _liveRpcModels = Array.AsReadOnly(merged);
             _liveRpcFetchedAtUtc = DateTimeOffset.UtcNow;
         }
@@ -201,9 +203,9 @@ internal static class CodexCliModelCatalog
             }
             if (efforts.Count == 0) efforts.Add(defaultEffort);
 
-            var contextWindow = ResolveWindowFromJson(entry, slug!);
+            var contextWindow = ReadReportedWindow(entry);
             ranked.Add((priority, order, new CodexCatalogModelInfo(slug!, displayName, defaultEffort,
-                Array.AsReadOnly(efforts.ToArray()), contextWindow)));
+                Array.AsReadOnly(efforts.ToArray()), contextWindow ?? BaselineWindow(slug!), contextWindow.HasValue)));
         }
 
         return Array.AsReadOnly(ranked
@@ -251,32 +253,37 @@ internal static class CodexCliModelCatalog
             }
             if (efforts.Count == 0) efforts.Add(defaultEffort);
 
-            var window = BaselineById.TryGetValue(id!, out var known) ? known.ContextWindow :
-                ResolveWindowFromJson(entry, id!);
-            list.Add(new CodexCatalogModelInfo(id!, displayName, defaultEffort, Array.AsReadOnly(efforts.ToArray()), window));
+            var window = ReadReportedWindow(entry);
+            list.Add(new CodexCatalogModelInfo(id!, displayName, defaultEffort, Array.AsReadOnly(efforts.ToArray()),
+                window ?? BaselineWindow(id!), window.HasValue));
         }
 
         return Array.AsReadOnly(list.ToArray());
     }
 
-    private static int ResolveWindowFromJson(JsonElement entry, string slug)
+    private static int BaselineWindow(string modelId) =>
+        BaselineById.GetValueOrDefault(modelId)?.ContextWindow ?? FallbackContextWindow;
+
+    private static int? ReadReportedWindow(JsonElement entry)
     {
-        if (BaselineById.TryGetValue(slug, out var baseline)) return baseline.ContextWindow;
-        var maxWin = entry.TryGetProperty("max_context_window", out var maxProp) && maxProp.ValueKind == JsonValueKind.Number &&
-            maxProp.TryGetInt32(out var maxVal) ? maxVal : 0;
-        var ctxWin = entry.TryGetProperty("context_window", out var ctxProp) && ctxProp.ValueKind == JsonValueKind.Number &&
-            ctxProp.TryGetInt32(out var ctxVal) ? ctxVal : 0;
-        var best = Math.Max(maxWin, ctxWin);
-        if (best >= 800_000) return 1_000_000;
-        if (best >= 200_000) return best;
-        return 131_072;
+        // max_context_window is a ceiling for explicit overrides. A normal Codex turn
+        // uses context_window and reserves the margin in effective_context_window_percent.
+        var configured = ReadPositiveInt(entry, "context_window", "contextWindow");
+        if (configured is not { } window) return null;
+        if (ReadPositiveInt(entry, "max_context_window", "maxContextWindow") is { } maximum)
+            window = Math.Min(window, maximum);
+        var percent = ReadPositiveInt(entry, "effective_context_window_percent", "effectiveContextWindowPercent");
+        var effectivePercent = percent is { } reported && reported <= 100 ? reported : DefaultWindowPercent;
+        return Math.Max(1, (int)((long)window * effectivePercent / 100));
     }
+
+    private static int? ReadPositiveInt(JsonElement entry, string snakeCase, string camelCase) =>
+        (entry.TryGetProperty(snakeCase, out var property) || entry.TryGetProperty(camelCase, out property)) &&
+        property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out var value) && value > 0 ? value : null;
 
     private static string? ResolveCachePath()
     {
-        var codexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
-        if (!string.IsNullOrWhiteSpace(codexHome))
-            return Path.Combine(codexHome.Trim(), "models_cache.json");
+        // The child process deliberately does not inherit CODEX_HOME.
         var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         return string.IsNullOrWhiteSpace(profile) ? null : Path.Combine(profile, ".codex", "models_cache.json");
     }

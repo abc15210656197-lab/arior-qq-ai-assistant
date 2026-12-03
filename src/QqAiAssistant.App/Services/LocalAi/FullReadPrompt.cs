@@ -38,7 +38,7 @@ internal static class FullReadPrompt
     internal static long ReadOnlyOverlapTokens(AiEvidence evidence) =>
         (evidence.IsReadOnlyOverlapContext ? 20 : 0) +
         (evidence.ReadOnlyOverlapPrefix is { } prefix
-            ? RequestTokenEstimator.EstimateUpperTokens(prefix.AsSpan()) + 32
+            ? RequestTokenEstimator.EstimateUpperTokens(JsonSerializer.Serialize(prefix, InputJsonOptions).AsSpan()) + 32
             : 0);
 
     internal static string SystemInstructions(AiRequest request) => request.IsQuoteRepair
@@ -166,9 +166,11 @@ internal static class FullReadPrompt
         CoverageInstructions + "\n" + FactInstructions +
         "\n【本轮阅读边界】\n" + (count == 1
             ? "本次一次提供全部所选范围的已归档文本。通读后逐项回答有证据的信息，发现和章节的顺序应适合直接呈现给用户。\n" + WholeRangeInstructions
-            : $"当前是原文分段 {index}/{count}。完整读取本段，抽取本段全部相关独立发现供后续编排；不要声称已完成整个范围。\n" + PartialRangeInstructions) +
+            : (count > 0 ? $"当前是原文分段 {index}/{count}。" : $"当前是原文第 {index} 段。") +
+                "完整读取本段，抽取本段全部相关独立发现供后续编排；不要声称已完成整个范围。\n" + PartialRangeInstructions) +
         "\n【图片与文件边界】\n" + (directMaterial
-            ? "只使用当前材料中实际提供的文件正文分段和随输入提供的图片或 PDF 页面画面。按输入说明对应来源编号，只报告实际提供的部分。图片占位、文件名和链接不能证明内容。"
+            ? "只引用随本段实际提供的文件正文、图片或 PDF 页面，按输入说明对应来源编号。图片占位、文件名和链接不能证明内容。" +
+                (media.Any ? " 只读媒体工具只允许查阅各自列出的候选，引用工具内容须以它实际返回的文字或画面为准。" : "")
             : MediaInstructions(media)) +
         "\n【输出格式】\n" + ExtractionOutputContract +
         (count == 1
