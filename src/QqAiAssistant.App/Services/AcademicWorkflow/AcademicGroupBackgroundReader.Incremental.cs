@@ -219,7 +219,8 @@ public sealed partial class AcademicGroupBackgroundReader
         var texts = previousParagraphs.ToList();
         var normalizedPrevious = previousParagraphs.Select(ComparisonText).ToHashSet(StringComparer.Ordinal);
         var added = new HashSet<string>(StringComparer.Ordinal);
-        var usedParagraphs = new HashSet<string>(StringComparer.Ordinal);
+        var appliedReplacements = new Dictionary<int,
+            (string? Topic, string Summary, string? Kind, HashSet<AcademicGroupBackgroundCitation> Citations)>();
         var proposals = new List<AcademicClarificationProposal>();
         var citations = new List<AcademicGroupBackgroundCitation>();
         var changed = false;
@@ -240,8 +241,8 @@ public sealed partial class AcademicGroupBackgroundReader
             ValidateItem(item is null ? null : item with { Replaces = null }, number);
             var existingIndex = -1;
             if (item!.Replaces is { } replaces &&
-                (!offeredParagraphs.Contains(replaces) || !TryParagraphIndex(replaces, previousParagraphs, out existingIndex) || !usedParagraphs.Add(replaces)))
-                throw ValidationError("background_invalid_fields", "replaces 必须指向未被替换的旧记忆段落", number);
+                (!offeredParagraphs.Contains(replaces) || !TryParagraphIndex(replaces, previousParagraphs, out existingIndex)))
+                throw ValidationError("background_invalid_fields", "replaces 必须指向本轮提供的旧记忆段落", number);
 
             var newCitations = item.Citations!.Select(citation =>
             {
@@ -253,6 +254,16 @@ public sealed partial class AcademicGroupBackgroundReader
             var summary = MemoryDisplayText.Clean(item.Summary!).Trim();
             if (string.IsNullOrWhiteSpace(summary))
                 throw ValidationError("background_invalid_fields", "新增记忆段落不能为空", number);
+            if (existingIndex >= 0)
+            {
+                if (appliedReplacements.TryGetValue(existingIndex, out var applied))
+                {
+                    if (applied.Topic == item.Topic && applied.Summary == summary && applied.Kind == item.Kind &&
+                        applied.Citations.SetEquals(newCitations)) continue;
+                    throw ValidationError("background_invalid_fields", "同一旧记忆段落的替换内容或引用不一致", number);
+                }
+                appliedReplacements.Add(existingIndex, (item.Topic, summary, item.Kind, newCitations.ToHashSet()));
+            }
             var normalized = ComparisonText(summary);
             var repeatsNewWording = !added.Add(normalized);
             if (existingIndex < 0 && (normalizedPrevious.Contains(normalized) || repeatsNewWording)) continue;

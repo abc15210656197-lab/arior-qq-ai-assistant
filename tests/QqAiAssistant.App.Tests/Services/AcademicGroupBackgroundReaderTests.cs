@@ -311,6 +311,60 @@ public sealed class AcademicGroupBackgroundReaderTests
         Assert.Equal("new-date", Assert.Single(result.Citations).MessageId);
     }
 
+    [Theory]
+    [InlineData("equivalent", null)]
+    [InlineData("different_summary", "background_invalid_fields")]
+    [InlineData("different_kind", "background_invalid_fields")]
+    [InlineData("different_evidence", "background_invalid_fields")]
+    [InlineData("unverified_evidence", "background_invalid_citation")]
+    public async Task IncrementalMergeCollapsesOnlyEquivalentVerifiedReplacements(string variant, string? expectedError)
+    {
+        const string replacement = """
+            {"topic":"事项判断","summary":"观测报告周五截止。","kind":"context","citations":[
+             {"record_id":"r1","quote":"观测报告延期到周五"},{"record_id":"r2","quote":"确认周五截止"}],"replaces":"p1"}
+            """;
+        const string newFinding = """
+            {"topic":"事项判断","summary":"实验室周六开放。","kind":"context",
+             "citations":[{"record_id":"r3","quote":"实验室周六开放"}],"replaces":null}
+            """;
+        var duplicate = variant switch
+        {
+            "equivalent" => """
+                {"topic":"事项判断","summary":"观测报告周五截止。","kind":"context","citations":[
+                 {"record_id":"r2","quote":"确认周五截止"},{"record_id":"r1","quote":"观测报告延期到周五"}],"replaces":"p1"}
+                """,
+            "different_summary" => replacement.Replace("观测报告周五截止。", "观测报告周六截止。", StringComparison.Ordinal),
+            "different_kind" => replacement.Replace("\"context\"", "\"tentative\"", StringComparison.Ordinal),
+            "different_evidence" => replacement.Replace("确认周五截止", "周五截止", StringComparison.Ordinal),
+            "unverified_evidence" => replacement.Replace("确认周五截止", "不存在的原文", StringComparison.Ordinal),
+            _ => throw new ArgumentOutOfRangeException(nameof(variant))
+        };
+        var previous = new AcademicGroupBackground("g1", "课程群", "观测报告周三截止 [message_id:old]", [],
+            [new("old", "观测报告周三截止", Sent)], 30, 30, Sent, Sent, Sent, true);
+        var batch = new AcademicGroupBackgroundBatch("观测报告延期，实验室开放", [],
+            [new("new-date", "观测报告延期到周五", Sent.AddDays(1)),
+             new("confirmation", "确认周五截止", Sent.AddDays(1)),
+             new("lab", "实验室周六开放", Sent.AddDays(1))], 3);
+        var client = new Client($"[{replacement},{duplicate},{newFinding}]");
+        var reader = new AcademicGroupBackgroundReader(client, "gpt-6.1-sol", "low");
+
+        if (expectedError is not null)
+        {
+            var error = await Assert.ThrowsAsync<LocalAiException>(
+                () => reader.SynthesizeIncrementalAsync("g1", "课程群", previous, [batch], null));
+            Assert.Equal(expectedError, error.Code);
+            return;
+        }
+
+        var result = await reader.SynthesizeIncrementalAsync("g1", "课程群", previous, [batch], null);
+
+        Assert.Single(client.Requests);
+        Assert.Equal(3, result.ReadMessageCount);
+        Assert.Equal(1, result.Summary.Split("观测报告周五截止。", StringSplitOptions.None).Length - 1);
+        Assert.Contains("实验室周六开放。 [message_id:lab]", result.Summary);
+        Assert.Equal(["new-date", "confirmation", "lab"], result.Citations.Select(citation => citation.MessageId));
+    }
+
     [Fact]
     public async Task IncrementalMergeWithNoNewFindingsReusesSavedMemoryWithoutRequest()
     {
