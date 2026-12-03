@@ -45,7 +45,7 @@ public sealed record MonitorCanvasState(
 /// - Flat deep-beige double-ringed Feature Core Planets and zero-tether magnetically docked Material Planets
 /// - Spring-damper physics with Lagrange midpoint equilibrium for shared materials and per-call drag-to-abort
 /// </summary>
-public sealed class ModelMonitorCanvas : FrameworkElement
+public sealed partial class ModelMonitorCanvas : FrameworkElement
 {
     private sealed class PlanetNode(string nodeKey, ModelPlanetKind kind, string? callId, string name, double homeX, double homeY, double radius)
     {
@@ -159,14 +159,17 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     ];
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private readonly DrawingGroup _orbitFrame = new();
     private MonitorCanvasState _state;
     private MonitorSelection[] _openDetailTargets = [];
     private MonitorSelection? _hover;
+    private Point? _hoverPoint;
     private PlanetNode? _dragPlanet;
     private Point _dragStart;
     private Vector _dragOffset;
     private bool _dragMoved;
     private bool _hasLaidOut;
+    private Size _orbitLayoutSize;
     private bool _renderingHooked;
     private bool _orbitIsSettling;
     private TimeSpan? _lastRenderTime;
@@ -188,9 +191,22 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     internal int PlanetNodeCount => _planets.Count;
     internal int ActivePlanetNodeCount => _planets.Count(p => p.IsActive);
 
-    internal void SetOpenDetailTargets(MonitorSelection[] targets)
+    internal void SetOpenDetailTargets(MonitorSelection[] targets, bool paneClosing = false)
     {
+        var wasPaused = MaterialOrbitsPaused;
         _openDetailTargets = targets;
+        _detailPaneClosing = paneClosing;
+        if (wasPaused != MaterialOrbitsPaused)
+        {
+            _materialResumeSeconds = 0;
+            if (MaterialOrbitsPaused)
+            {
+                foreach (var material in _materials)
+                    material.Vx = material.Vy = 0;
+            }
+            _orbitIsSettling = _dragMoved || HasMovingNodes();
+            UpdateRenderingSubscription();
+        }
         InvalidateVisual();
     }
 
@@ -204,9 +220,10 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                 new("Memory", ModelPlanetKind.Memory, null, "群聊记忆", false, true, false, 0, "空闲", []),
                 new("Chat", ModelPlanetKind.Chat, null, "主对话", false, true, false, 0, "空闲", [])
             ]);
-        Loaded += (_, _) => UpdateRenderingSubscription();
-        Unloaded += (_, _) => StopRendering();
+        Loaded += OnOrbitCanvasLoaded;
+        Unloaded += OnOrbitCanvasUnloaded;
         IsVisibleChanged += (_, _) => UpdateRenderingSubscription();
+        IsHitTestVisibleChanged += (_, _) => UpdateRenderingSubscription();
     }
 
     private static (double HomeX, double HomeY, double BaseRadius) DefaultHomeFor(ModelPlanetKind kind) => kind switch
@@ -308,8 +325,12 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
         if (_dragPlanet is not null && !next.Contains(_dragPlanet))
         {
+            var wasDragged = _dragMoved;
+            _dragPlanet.Dragging = false;
             _dragPlanet = null;
+            _dragMoved = false;
             if (IsMouseCaptured) ReleaseMouseCapture();
+            if (wasDragged) PlanetDragStateChanged?.Invoke(false);
         }
         _planets.Clear();
         _planets.AddRange(next);
@@ -361,16 +382,18 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
     {
         base.OnRenderSizeChanged(sizeInfo);
-        if (ActualWidth > 40 && ActualHeight > 40)
+        if (ActualWidth > 40 && ActualHeight > 40 && RenderSize != _orbitLayoutSize &&
+            _renderWindow?.WindowState != WindowState.Minimized)
         {
             // Snap immediately to the resized viewport on the same layout pass so planets and docked materials never lag behind window resizing.
-            SyncTargets(immediate: true);
+            _orbitLayoutSize = RenderSize;
+            SyncTargets(immediate: true, viewportChanged: true);
             _hasLaidOut = true;
             _orbitIsSettling = false;
             OrbitLayoutChanged?.Invoke();
-            UpdateRenderingSubscription();
             InvalidateVisual();
         }
+        UpdateRenderingSubscription();
     }
 
     internal (Point Planet, Point Material) GetNodePositions(ModelPlanetKind planet, ModelMaterialKind material)
@@ -420,10 +443,14 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             _materials.FirstOrDefault(node => node.Kind == selection.Material) is { } material)
         {
             var radius = material.Radius + (material.CapturedBy.Count >= 2 ? 4.5 : 0) + 1;
-            return DetailAnchor(new(material.X, material.Y), new(material.TargetX, material.TargetY), radius);
+            var center = new Point(material.X, material.Y);
+            var target = MaterialOrbitsPaused || _materialTracks is not null
+                ? center : new Point(material.TargetX, material.TargetY);
+            var anchor = DetailAnchor(center, target, radius);
+            return (center, anchor.Footprint, anchor.TravelBounds);
         }
-        var (center, starRadius) = GetSelectionAnchor(selection);
-        return DetailAnchor(center, center, starRadius);
+        var (starCenter, starRadius) = GetSelectionAnchor(selection);
+        return DetailAnchor(starCenter, starCenter, starRadius);
     }
 
     private static (Point Center, Rect Footprint, Rect TravelBounds) DetailAnchor(Point current, Point target, double radius)
@@ -436,7 +463,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     private void UpdateRenderingSubscription()
     {
-        var needFrames = IsLoaded && IsVisible && ShouldAnimate();
+        var needFrames = CanRenderOrbitFrames() && ShouldAnimate();
         if (needFrames && !_renderingHooked)
         {
             CompositionTarget.Rendering += OnCompositionRendering;
@@ -454,12 +481,12 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         CompositionTarget.Rendering -= OnCompositionRendering;
         _renderingHooked = false;
         _lastRenderTime = null;
+        _materialResumeSeconds = 0;
     }
 
     private bool ShouldAnimate()
     {
-        if (_state.TotalActiveCalls > 0 || _dragPlanet is not null) return true;
-        return HasMovingNodes();
+        return _state.TotalActiveCalls > 0 || _dragPlanet is not null || _orbitIsSettling || PrepareMaterialOrbits();
     }
 
     private bool HasMovingNodes()
@@ -470,6 +497,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                 Math.Abs(p.Vx) > 1.0 || Math.Abs(p.Vy) > 1.0)
                 return true;
         }
+        if (MaterialOrbitsPaused || _materialTracks is not null) return false;
         foreach (var m in _materials)
         {
             if (Math.Abs(m.TargetX - m.X) > 0.35 || Math.Abs(m.TargetY - m.Y) > 0.35 ||
@@ -482,21 +510,40 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     private void OnCompositionRendering(object? sender, EventArgs e)
     {
         if (e is not RenderingEventArgs frame) return;
+        if (!CanRenderOrbitFrames())
+        {
+            StopRendering();
+            return;
+        }
+        var minimumInterval = _state.TotalActiveCalls > 0 || _orbitIsSettling || _dragPlanet is not null ? 0.012 : 0.03;
         var seconds = _lastRenderTime is { } last
             ? (frame.RenderingTime - last).TotalSeconds
-            : 1.0 / 60.0;
+            : minimumInterval;
         // Drawing every composition event duplicates work on high-refresh displays.
-        if (seconds < 0.012) return;
+        if (seconds < minimumInterval) return;
         _lastRenderTime = frame.RenderingTime;
-        StepPhysics(Math.Min(seconds, 0.05));
-        if (_orbitIsSettling || _dragPlanet is not null)
+        AdvanceMotionFrame(Math.Min(seconds, 0.05));
+        if (!ShouldAnimate()) StopRendering();
+    }
+
+    internal void AdvanceMotionFrame(double seconds)
+    {
+        if (seconds <= 0 || !HasVisibleOrbitCanvas()) return;
+        var settling = _orbitIsSettling || _dragMoved;
+        if (settling)
         {
-            _orbitIsSettling = _dragPlanet is not null || HasMovingNodes();
+            StepPhysics(seconds);
+            _orbitIsSettling = _dragMoved || HasMovingNodes();
             OrbitPositionsChanged?.Invoke();
             if (!_orbitIsSettling) OrbitLayoutChanged?.Invoke();
         }
-        InvalidateVisual();
-        if (!ShouldAnimate()) StopRendering();
+
+        var movingMaterials = PrepareMaterialOrbits();
+        if (movingMaterials) StepMaterialOrbits(seconds);
+        if ((settling || movingMaterials) && _dragPlanet is null && _hoverPoint is { } point)
+            UpdateHover(point);
+        if (settling || movingMaterials || _state.TotalActiveCalls > 0)
+            DrawOrbitFrame();
     }
 
     private void LayoutStarHorizon(double w, double h)
@@ -515,14 +562,20 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         return _starArcCy + Math.Sqrt(inside);
     }
 
-    private void SyncTargets(bool immediate)
+    private void SyncTargets(bool immediate, bool viewportChanged = false)
     {
-        var w = ActualWidth > 40 ? ActualWidth : 780;
-        var h = ActualHeight > 40 ? ActualHeight : 600;
+        ResetMaterialTracks();
+        var w = _orbitLayoutSize.Width > 40 ? _orbitLayoutSize.Width : (ActualWidth > 40 ? ActualWidth : 780);
+        var h = _orbitLayoutSize.Height > 40 ? _orbitLayoutSize.Height : (ActualHeight > 40 ? ActualHeight : 600);
         LayoutStarHorizon(w, h);
 
         var activePlanets = _planets.Where(p => p.IsActive).ToArray();
         var idlePlanets = _planets.Where(p => !p.IsActive).ToArray();
+        var threeSharedHosts = activePlanets.Length == 3 &&
+            (MaterialKinds(activePlanets[0].Materials) & MaterialKinds(activePlanets[1].Materials) &
+                MaterialKinds(activePlanets[2].Materials)) != 0;
+        var triangleBase = Math.Min(420.0, Math.Min(w * 0.48, h * 0.58));
+        var triangleTop = Math.Max(_starDepth + 105.0, h * 0.29);
 
         for (var a = 0; a < activePlanets.Length; a++)
         {
@@ -538,9 +591,14 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                 hx = a == 0 ? w * 0.30 : w * 0.70;
                 hy = Math.Max(_starDepth + 142, h * 0.40);
             }
+            else if (threeSharedHosts)
+            {
+                hx = w * 0.50 + (a - 1) * triangleBase / 2;
+                hy = a == 1 ? triangleTop : triangleTop + triangleBase * 0.72;
+            }
             else if (activePlanets.Length == 3)
             {
-                // 3-way split or 3-planet concurrency: spacious shallow arc across the full galaxy
+                // Independently active tools stay spread out so their individual materials have space.
                 hx = a switch { 0 => w * 0.21, 1 => w * 0.50, _ => w * 0.79 };
                 hy = a == 1
                     ? Math.Max(_starDepth + 164, h * 0.45)
@@ -567,6 +625,15 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             }
         }
 
+        var dualSharedKinds = activePlanets.Length == 2
+            ? MaterialKinds(activePlanets[0].Materials) & MaterialKinds(activePlanets[1].Materials)
+            : 0;
+        var dualSharedRadius = _materials.Where(material => (dualSharedKinds & (1 << (int)material.Kind)) != 0)
+            .Select(material => material.Radius + MaterialHitPadding).DefaultIfEmpty(0).Max();
+        var occupiedPlanets = threeSharedHosts
+            ? activePlanets.Select(p => (Center: new Point(p.TargetX, p.TargetY), Radius: p.Radius + PlanetHitPadding)).ToList()
+            : null;
+
         for (var idx = 0; idx < idlePlanets.Length; idx++)
         {
             var p = idlePlanets[idx];
@@ -575,17 +642,38 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             // When 3+ active planets occupy the upper-middle stage, idle planets gently step to the lower calm rim
             if (activePlanets.Length >= 3)
             {
+                var side = threeSharedHosts ? 0.18 : 0.24;
                 hx = idlePlanets.Length == 1
                     ? w * 0.50
-                    : w * (0.24 + 0.52 * (idx / (double)(idlePlanets.Length - 1)));
+                    : w * (side + (1 - 2 * side) * (idx / (double)(idlePlanets.Length - 1)));
                 hy = Math.Max(h * 0.84, h - p.Radius - 48.0);
             }
             var minPx = p.Radius + 24.0;
             var maxPx = Math.Max(minPx, w - p.Radius - 24.0);
             var minPy = _starDepth + p.Radius + 30.0;
             var maxPy = Math.Max(minPy, h - p.Radius - 36.0);
-            p.TargetX = Math.Clamp(hx, minPx, maxPx);
-            p.TargetY = Math.Clamp(hy, minPy, maxPy);
+            if (dualSharedRadius > 0)
+            {
+                // A shared orbit needs room for its lobe and a second material radius past the lobe.
+                const double lobePadding = 18.0;
+                var lobeRadius = activePlanets.Max(host => host.Radius) + PlanetHitPadding + dualSharedRadius + lobePadding;
+                var lowerEdge = activePlanets.Max(host => host.TargetY) + lobeRadius + dualSharedRadius;
+                var clearBelow = lowerEdge + p.Radius + PlanetHitPadding;
+                var halfHostSeparation = (activePlanets[1].TargetX - activePlanets[0].TargetX) / 2;
+                if (halfHostSeparation > lobeRadius && clearBelow <= maxPy)
+                    hy = Math.Max(hy, clearBelow);
+            }
+            var preferred = new Point(hx, hy);
+            var bounds = new Rect(new Point(minPx, minPy), new Point(maxPx, maxPy));
+            var center = ClampToBounds(preferred, bounds);
+            if (occupiedPlanets is not null)
+            {
+                var radius = p.Radius + PlanetHitPadding;
+                (center, _) = FindUnoccupiedPosition(preferred, bounds, radius, MaterialGap, occupiedPlanets);
+                occupiedPlanets.Add((center, radius));
+            }
+            p.TargetX = center.X;
+            p.TargetY = center.Y;
             if (immediate && !p.Dragging)
             {
                 p.X = p.TargetX; p.Y = p.TargetY; p.Vx = 0; p.Vy = 0;
@@ -690,8 +778,15 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         {
             foreach (var material in _materials)
             {
-                material.X = material.TargetX;
-                material.Y = material.TargetY;
+                // Preserve the paused position through state refresh and resize, unless a viewport edge clips it.
+                var center = new Point(material.TargetX, material.TargetY);
+                if (MaterialOrbitsPaused && _hasLaidOut)
+                {
+                    center = new Point(material.X, material.Y);
+                    if (viewportChanged)
+                        center = ClampToBounds(center, GetMaterialMotionBounds(material));
+                }
+                (material.X, material.Y) = (center.X, center.Y);
                 material.Vx = 0;
                 material.Vy = 0;
             }
@@ -713,7 +808,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
                     var material = items[i];
                     var offset = i - (items.Length - 1) / 2.0;
                     var preferred = hosts.Count >= 3
-                        ? new Point(mx + offset * step, maxHostY + 62.0 - Math.Abs(offset) * 6.0)
+                        ? new Point(mx + offset * step, (threeSharedHosts ? my + 8.0 : maxHostY + 62.0) - Math.Abs(offset) * 6.0)
                         : new Point(mx, my + offset * step + 8.0);
                     Place(material, preferred, MaterialBounds(material, topPadding: 16.0, compact));
                 }
@@ -727,7 +822,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
             void Place(MaterialNode material, Point preferred, Rect bounds)
             {
-                var (center, clearance) = FindMaterialPosition(preferred, bounds, material.Radius + MaterialHitPadding,
+                var (center, clearance) = FindUnoccupiedPosition(preferred, bounds, material.Radius + MaterialHitPadding,
                     compact ? 0 : MaterialGap, occupied);
                 leastClearance = Math.Min(leastClearance, clearance);
                 ReservePosition(material, center);
@@ -764,7 +859,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         return clearance;
     }
 
-    private static (Point Center, double Clearance) FindMaterialPosition(Point preferred, Rect bounds, double radius, double gap,
+    private static (Point Center, double Clearance) FindUnoccupiedPosition(Point preferred, Rect bounds, double radius, double gap,
         IReadOnlyList<(Point Center, double Radius)> occupied)
     {
         var origin = ClampToBounds(preferred, bounds);
@@ -828,6 +923,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             }
         }
 
+        if (MaterialOrbitsPaused || _materialTracks is not null) return;
         foreach (var m in _materials)
         {
             var x = m.TargetX;
@@ -862,16 +958,26 @@ public sealed class ModelMonitorCanvas : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
+        if (ActualWidth <= 40 || ActualHeight <= 40) return;
+        DrawOrbitFrame();
+        dc.DrawDrawing(_orbitFrame);
+    }
+
+    private void DrawOrbitFrame()
+    {
         var w = ActualWidth;
         var h = ActualHeight;
         if (w <= 40 || h <= 40) return;
 
         if (!_hasLaidOut)
         {
+            _orbitLayoutSize = RenderSize;
             SyncTargets(immediate: true);
             _hasLaidOut = true;
         }
 
+        // Keep the existing visual and update its drawing. InvalidateVisual would queue Arrange on every frame.
+        using var dc = _orbitFrame.Open();
         var dpi = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         var timeSec = _clock.Elapsed.TotalSeconds;
         var activePlanets = _planets.Where(p => p.IsActive).ToArray();
@@ -927,7 +1033,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             DrawPlanetNode(dc, p, timeSec, dpi);
         }
 
-        // 8. Static Material Planets (flat deep-beige circles with inner text, zero connecting lines)
+        // 8. Material Planets (flat deep-beige circles with inner text, zero connecting lines)
         foreach (var m in _materials)
         {
             DrawMaterialNode(dc, m, dpi);
@@ -1369,13 +1475,17 @@ public sealed class ModelMonitorCanvas : FrameworkElement
             return;
         }
 
-        var nextHover = GetSelectionAt(pt);
-        if (_hover != nextHover)
-        {
-            _hover = nextHover;
-            Cursor = nextHover is not null ? Cursors.Hand : Cursors.Arrow;
-            InvalidateVisual();
-        }
+        _hoverPoint = pt;
+        if (UpdateHover(pt)) InvalidateVisual();
+    }
+
+    private bool UpdateHover(Point pointer)
+    {
+        var next = GetSelectionAt(pointer);
+        if (_hover == next) return false;
+        _hover = next;
+        Cursor = next is not null ? Cursors.Hand : Cursors.Arrow;
+        return true;
     }
 
     protected override void OnMouseLeftButtonUp(MouseButtonEventArgs e)
@@ -1388,6 +1498,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         var wasDragged = _dragMoved;
         planet.Dragging = false;
         _dragPlanet = null;
+        _dragMoved = false;
         if (IsMouseCaptured) ReleaseMouseCapture();
         if (wasDragged) PlanetDragStateChanged?.Invoke(false);
 
@@ -1441,7 +1552,12 @@ public sealed class ModelMonitorCanvas : FrameworkElement
         var desired = pointer + _dragOffset;
         planet.DragX = Math.Clamp(desired.X, 54.0, Math.Max(54.0, ActualWidth - 54.0));
         planet.DragY = Math.Clamp(desired.Y, _starDepth + 44.0, Math.Max(_starDepth + 44.0, ActualHeight - 54.0));
-        if (started) PlanetDragStateChanged?.Invoke(true);
+        if (started)
+        {
+            ResetMaterialTracks();
+            _orbitIsSettling = true;
+            PlanetDragStateChanged?.Invoke(true);
+        }
     }
 
     private bool IsBeyondEscapeRadius(PlanetNode planet) =>
@@ -1450,6 +1566,7 @@ public sealed class ModelMonitorCanvas : FrameworkElement
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
+        _hoverPoint = null;
         if (_hover is not null)
         {
             _hover = null;

@@ -199,10 +199,19 @@ public sealed class ModelMonitorSelectionTests(GroupMemoryManagementRenderTests.
         canvas.UpdateLayout();
         var (center, radius) = canvas.GetSelectionAnchor(target);
         var drawing = Assert.IsType<DrawingGroup>(VisualTreeHelper.GetDrawing(canvas));
-        var outline = Assert.Single(drawing.Children.OfType<GeometryDrawing>(), item =>
+        var outline = Assert.Single(GeometryDrawings(drawing), item =>
             item.Brush is not null && item.Geometry is EllipseGeometry ellipse &&
             ellipse.Center == center && ellipse.RadiusX == radius && ellipse.RadiusY == radius);
         var pen = Assert.IsType<Pen>(outline.Pen);
         return Assert.IsType<SolidColorBrush>(pen.Brush).Color;
+    }
+
+    private static IEnumerable<GeometryDrawing> GeometryDrawings(Drawing drawing)
+    {
+        if (drawing is GeometryDrawing geometry) yield return geometry;
+        if (drawing is not DrawingGroup group) yield break;
+        foreach (var child in group.Children)
+        foreach (var geometryDrawing in GeometryDrawings(child))
+            yield return geometryDrawing;
     }
 }

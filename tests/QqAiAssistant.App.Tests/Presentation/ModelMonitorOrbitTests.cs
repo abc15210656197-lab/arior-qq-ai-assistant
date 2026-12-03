@@ -2,6 +2,7 @@ using System.Runtime.ExceptionServices;
 using System.Windows;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
+using Orbits = QqAiAssistant.App.Presentation.ModelMonitorMaterialOrbits;
 
 namespace QqAiAssistant.App.Tests.Presentation;
 
@@ -119,6 +120,14 @@ public sealed class ModelMonitorOrbitTests
         Assert.Equal(new Point(wide.Width * 0.88, wide.Height * 0.76), initialPositions[(int)ModelMaterialKind.Images]);
         Assert.Equal(new Point(wide.Width * 0.88, wide.Height * 0.56), initialPositions[(int)ModelMaterialKind.ChatHistory]);
 
+        if (lanes == 3)
+        {
+            Resize(new Size(1160, 720));
+            VerifyPositions();
+            Resize(new Size(1440, 820));
+            VerifyPositions();
+        }
+
         Resize(new Size(670, 455));
         var smallerPositions = VerifyPositions();
         Assert.NotEqual(initialPositions[0], smallerPositions[0]);
@@ -150,6 +159,9 @@ public sealed class ModelMonitorOrbitTests
 
         Point[] VerifyPositions(double minimumGap = 14.0)
         {
+            if (lanes == 3)
+                AssertSharedTriangle(canvas.GetActivePlanetPositions(), canvas.ActualWidth);
+
             var points = new List<Point>();
             foreach (var selection in targets)
             {
@@ -175,6 +187,94 @@ public sealed class ModelMonitorOrbitTests
             }
             return [.. points];
         }
+    });
+
+    internal static void AssertSharedTriangle(Point[] positions, double viewportWidth)
+    {
+        Assert.Equal(3, positions.Length);
+        var (left, top, right) = (positions[0], positions[1], positions[2]);
+        Assert.True(left.X < top.X && top.X < right.X);
+        Assert.Equal(viewportWidth * 0.50, top.X, precision: 6);
+        Assert.Equal(left.Y, right.Y, precision: 6);
+        var span = right.X - left.X;
+        Assert.InRange(span, 140.0, Math.Min(420.0, viewportWidth * 0.49));
+        Assert.InRange((left.Y - top.Y) / span, 0.66, 0.76);
+    }
+
+    [Fact]
+    public void Two_real_shared_hosts_clear_room_for_both_lobes_at_a_normal_viewport() => InSta(() =>
+    {
+        var canvas = new ModelMonitorCanvas();
+        var qq = new ModelActivityMaterial(ModelMaterialKind.QqMessages, "QQ消息", "QQ消息", 100, 1, 10, "摘要");
+        var academic = new MonitorPlanetVisualState("Academic", ModelPlanetKind.Academic, null, "学业整理", false, true, false, 0, "空闲", []);
+        var memory = new MonitorPlanetVisualState("Memory", ModelPlanetKind.Memory, null, "群聊记忆", false, true, false, 0, "空闲", []);
+        var left = new MonitorPlanetVisualState("Chat-1", ModelPlanetKind.Chat, "left", "主对话 1", true, true, false, 1, "处理中", [qq]);
+        var right = left with { NodeKey = "Chat-2", CallId = "right", Name = "主对话 2" };
+        var shared = new MonitorCanvasState("test", 2, false, "test", "调用中", [academic, memory, left, right]);
+        var unshared = shared with { Planets = [academic, memory, left, right with { Materials = [], PreparingMaterial = qq.Kind }] };
+
+        var size = new Size(1160, 720);
+        Resize(size);
+        Update(unshared);
+        var original = CurrentBodies();
+        Assert.Equal(size.Height * 0.57, original[0].Center.Y);
+        Assert.Equal(size.Height * 0.57, original[1].Center.Y);
+
+        Update(shared);
+        var bodies = CurrentBodies();
+        Assert.Equal(original[2..], bodies[2..]);
+        Assert.True(bodies[0].Center.Y > original[0].Center.Y);
+        Assert.True(bodies[1].Center.Y > original[1].Center.Y);
+
+        var hosts = bodies[2..];
+        var starDepth = Math.Clamp(size.Height * 0.115, 58, 74);
+        var materials = Enum.GetValues<ModelMaterialKind>().Select(kind =>
+        {
+            var (center, radius) = canvas.GetSelectionAnchor(new MonitorSelection(MonitorSelectionKind.Material, Material: kind));
+            var edge = radius + 6.0;
+            return new Orbits.Material(center, radius + 5.0, kind == qq.Kind ? hosts : [],
+                new Rect(new Point(edge, starDepth + 8.0 + edge), new Point(size.Width - edge, size.Height - edge)));
+        }).ToArray();
+        var track = Orbits.Plan(materials, bodies)[(int)qq.Kind];
+        var orbit = Assert.IsType<Orbits.Path>(track.Orbit);
+        foreach (var host in hosts)
+        {
+            var angle = 0.0;
+            for (var i = 0; i < orbit.Samples.Length; i++)
+            {
+                var from = orbit.Samples[i] - host.Center;
+                var to = orbit.Samples[(i + 1) % orbit.Samples.Length] - host.Center;
+                angle += Math.Atan2(Vector.CrossProduct(from, to), from * to);
+            }
+            Assert.Equal(1, (int)Math.Round(Math.Abs(angle) / Math.Tau));
+        }
+
+        Resize(new Size(345, 370));
+        var narrow = CurrentBodies();
+        var selection = new MonitorSelection(MonitorSelectionKind.Material, Material: qq.Kind);
+        Assert.Equal<MonitorSelection?>(selection, canvas.GetSelectionAt(canvas.GetSelectionAnchor(selection).Center));
+        Update(unshared);
+        Assert.Equal(narrow, CurrentBodies());
+
+        void Resize(Size viewport)
+        {
+            canvas.Measure(viewport);
+            canvas.Arrange(new Rect(viewport));
+            canvas.UpdateLayout();
+        }
+
+        void Update(MonitorCanvasState state)
+        {
+            canvas.UpdateState(state);
+            canvas.SettleLayoutForTest();
+        }
+
+        Orbits.Body[] CurrentBodies() => shared.Planets.Select(planet =>
+        {
+            var (center, radius) = canvas.GetSelectionAnchor(new MonitorSelection(MonitorSelectionKind.Planet,
+                Planet: planet.Kind, CallId: planet.CallId));
+            return new Orbits.Body(center, radius + 4.0);
+        }).ToArray();
     });
 
     private static void InSta(Action action)

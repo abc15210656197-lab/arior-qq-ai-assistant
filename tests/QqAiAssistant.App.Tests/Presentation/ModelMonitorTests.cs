@@ -457,7 +457,7 @@ public sealed class ModelMonitorTests
             Assert.Null(monitor.FindName("FocusTitleText"));
             canvas.SettleLayoutForTest();
             var academicSelection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic, CallId: l1.CallId);
-            var memorySelection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Memory, CallId: l2.CallId);
+            var memorySelection = new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Memory);
             var originalPlanet = canvas.GetSelectionAnchor(academicSelection).Center;
             var distantPlanet = canvas.GetSelectionAnchor(memorySelection).Center;
             var academic = monitor.OpenDetail(academicSelection);
@@ -506,7 +506,8 @@ public sealed class ModelMonitorTests
             Assert.Equal("已有输出", memoryLaneStatus.Text);
             var memoryAnchor = canvas.GetSelectionAnchor(memorySelection).Center;
             shortcut.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, shortcut));
-            var memory = monitor.OpenDetail(memorySelection);
+            var memory = Assert.Single(detailHost.Children.OfType<Border>()
+                .Select(surface => surface.Child).OfType<ModelMonitorDetails>(), pane => pane.Selection == memorySelection);
             mainWindow.UpdateLayout();
             FlushDispatcher();
             Assert.Equal("群聊记忆", Assert.IsType<TextBlock>(memory.FindName("FocusTitleText")).Text);
@@ -625,9 +626,7 @@ public sealed class ModelMonitorTests
             Assert.Equal(3, canvas.ActivePlanetNodeCount);
             Assert.Equal(5, canvas.PlanetNodeCount);
             var splitCoords = canvas.GetActivePlanetPositions();
-            Assert.Equal(3, splitCoords.Length);
-            Assert.True(splitCoords[1].X - splitCoords[0].X > 140, "Split planets 1 & 2 should separate cleanly across the galaxy.");
-            Assert.True(splitCoords[2].X - splitCoords[1].X > 140, "Split planets 2 & 3 should separate cleanly across the galaxy.");
+            ModelMonitorOrbitTests.AssertSharedTriangle(splitCoords, canvas.ActualWidth);
             var parallel = monitor.OpenDetail(new MonitorSelection(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Memory));
             var splitHost = Assert.IsType<StackPanel>(parallel.FindName("SplitCallsHost"));
             Assert.Equal(Visibility.Visible, splitHost.Visibility);

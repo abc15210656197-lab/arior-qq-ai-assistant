@@ -36,6 +36,10 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
     public void Monitor_group_background_round_trips_through_exact_live_group_memory_and_demo() =>
         host.Run(AssertMonitorGroupBackgroundRoundTrips);
 
+    [Fact]
+    public void Monitor_window_renders_details_and_supports_live_controls() =>
+        host.Run(ModelMonitorTests.AssertModelMonitorWindowRendersAndControls);
+
     [Theory]
     [InlineData(420)]
     [InlineData(950)]
@@ -338,7 +342,6 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
             AcademicSnapshotOffUiThreadTests.AssertDrawerRefreshReadsOffTheUiThread();
             AcademicSnapshotOffUiThreadTests.AssertLedgerSkipsOffPageRebuildsVirtualizesListAndReconcilesInPlace();
             LedgerOptimizationTests.AssertLedgerHeadingAndHeroMessages();
-            ModelMonitorTests.AssertModelMonitorWindowRendersAndControls();
             InboxQqStyleTests.AssertMonitorInboxRoundTrip();
             AssertReadItemSupplementsRenderTogetherInPending();
         }
