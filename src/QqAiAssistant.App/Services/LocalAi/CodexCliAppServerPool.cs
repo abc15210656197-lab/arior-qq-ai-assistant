@@ -1195,16 +1195,6 @@ internal sealed class CodexCliAppServerPool
             ? value.GetString()
             : null;
 
-    private static bool TryCount(JsonElement element, string name, out long count)
-    {
-        count = 0;
-        return element.ValueKind == JsonValueKind.Object &&
-            element.TryGetProperty(name, out var value) &&
-            value.ValueKind == JsonValueKind.Number &&
-            value.TryGetInt64(out count) &&
-            count is >= 0 and <= 1_000_000_000_000;
-    }
-
     private readonly record struct ThreadLaneKey(string ModelId, bool DetailedAnswer, int? ConfiguredContextWindow);
 
     private readonly record struct PooledThread(string ThreadId, long LastUsedTimestamp);
@@ -1234,6 +1224,7 @@ internal sealed class CodexCliAppServerPool
         private LocalAiException? _streamError;
         private DateTimeOffset? _accountReset;
         private AiTokenUsage? _usage;
+        private bool _invalidUsage;
         private long _receivedEventChars;
         private bool _turnWriteStarted;
         private bool _settled;
@@ -1391,6 +1382,8 @@ internal sealed class CodexCliAppServerPool
                             case "thread/tokenUsage/updated":
                                 if (TryReadTokenUsage(parameters, out var parsedUsage))
                                     _usage = parsedUsage;
+                                else
+                                    _invalidUsage = true;
                                 break;
 
                             case "error":
@@ -1459,7 +1452,11 @@ internal sealed class CodexCliAppServerPool
             if (CodexCliAiClient.Utf8.GetByteCount(_finalText) > LocalAiClient.MaximumResponseBytes)
                 return (null, CodexCliAiClient.Error("response_too_large"));
 
-            return (new AiCompletion(_finalText, AiCompletionStatus.Completed, "stop") { Usage = _usage }, null);
+            return (new AiCompletion(_finalText, AiCompletionStatus.Completed, "stop")
+            {
+                Usage = _invalidUsage ? null : _usage,
+                HasInvalidTokenUsage = _invalidUsage
+            }, null);
         }
 
         private static bool IsAllowedItemType(string? itemType) =>
@@ -1471,13 +1468,15 @@ internal sealed class CodexCliAppServerPool
         private static bool TryReadTokenUsage(JsonElement parameters, out AiTokenUsage? usage)
         {
             usage = null;
-            if (!parameters.TryGetProperty("tokenUsage", out var tokenUsage) || tokenUsage.ValueKind != JsonValueKind.Object)
+            if (!AiTokenUsage.Single(parameters, "tokenUsage", out var tokenUsage) || tokenUsage.ValueKind != JsonValueKind.Object)
                 return false;
-            if (!tokenUsage.TryGetProperty("last", out var last) || last.ValueKind != JsonValueKind.Object)
+            if (!AiTokenUsage.Single(tokenUsage, "last", out var last) || last.ValueKind != JsonValueKind.Object)
                 return false;
-            if (!TryCount(last, "inputTokens", out var input) || !TryCount(last, "outputTokens", out var output))
+            if (!AiTokenUsage.Count(last, "inputTokens", out var input) || !AiTokenUsage.Count(last, "outputTokens", out var output) ||
+                (last.TryGetProperty("totalTokens", out _) &&
+                    (!AiTokenUsage.Count(last, "totalTokens", out var total) || total != input + output)))
                 return false;
-            var cached = TryCount(last, "cachedInputTokens", out var reported) && reported <= input
+            var cached = AiTokenUsage.Count(last, "cachedInputTokens", out var reported) && reported <= input
                 ? (long?)reported
                 : null;
             usage = new AiTokenUsage(input, output, input + output)

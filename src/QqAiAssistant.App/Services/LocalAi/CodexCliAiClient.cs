@@ -1075,6 +1075,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var stderr = captureStatus ? ReadStatusAsync(process.StandardError, token) : DrainAsync(process.StandardError, token);
         try
         {
+            if (write.IsFaulted) await write.ConfigureAwait(false);
             var output = await readOutput(process.StandardOutput, token).ConfigureAwait(false);
             await write.ConfigureAwait(false);
             await process.WaitForExitAsync(token).ConfigureAwait(false);
@@ -1186,6 +1187,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         private LocalAiException? _streamError;
         private string? _webStage;
         private AiTokenUsage? _usage;
+        private bool _invalidUsage;
 
         public void Add(string line)
         {
@@ -1248,7 +1250,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                             progress.Report(new(draft.Length, draft));
                         break;
                     case "turn.completed" when _started:
-                        _usage = ReadUsage(value);
+                        _usage = ReadUsage(value, out _invalidUsage);
                         _finished = true;
                         break;
                     case "error":
@@ -1274,6 +1276,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             return new(_finalText, AiCompletionStatus.Completed, "stop")
             {
                 Usage = _usage,
+                HasInvalidTokenUsage = _invalidUsage,
                 PublicWebSources = _webSources.Values.ToArray()
             };
         }
@@ -1328,21 +1331,25 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         private static string? OptionalText(JsonElement element, string name) => element.ValueKind == JsonValueKind.Object &&
             element.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
-        private static AiTokenUsage? ReadUsage(JsonElement turn)
+        private static AiTokenUsage? ReadUsage(JsonElement turn, out bool invalid)
         {
-            if (!turn.TryGetProperty("usage", out var usage) || usage.ValueKind != JsonValueKind.Object ||
-                !TryCount(usage, "input_tokens", out var input) || !TryCount(usage, "output_tokens", out var output)) return null;
-            var cached = TryCount(usage, "cached_input_tokens", out var reported) && reported <= input ? (long?)reported : null;
+            invalid = false;
+            if (!turn.TryGetProperty("usage", out _)) return null;
+            var hasUniqueUsage = AiTokenUsage.Single(turn, "usage", out var usage);
+            if (hasUniqueUsage && usage.ValueKind == JsonValueKind.Null) return null;
+            if (!hasUniqueUsage || usage.ValueKind != JsonValueKind.Object ||
+                !AiTokenUsage.Count(usage, "input_tokens", out var input) || !AiTokenUsage.Count(usage, "output_tokens", out var output) ||
+                (usage.TryGetProperty("total_tokens", out _) &&
+                    (!AiTokenUsage.Count(usage, "total_tokens", out var total) || total != input + output)))
+            {
+                invalid = true;
+                return null;
+            }
+            var cached = AiTokenUsage.Count(usage, "cached_input_tokens", out var reported) && reported <= input ? (long?)reported : null;
             return new(input, output, input + output)
                 { CachedInputTokens = cached, CachedInputReportedRequests = cached.HasValue ? 1 : 0 };
         }
 
-        private static bool TryCount(JsonElement item, string name, out long count)
-        {
-            count = 0;
-            return item.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&
-                value.TryGetInt64(out count) && count is >= 0 and <= 1_000_000_000_000;
-        }
     }
 
     internal static string? ClassifyProviderError(string? value)

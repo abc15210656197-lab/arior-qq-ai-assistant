@@ -9,11 +9,25 @@ public sealed record AiTokenUsage(long InputTokens, long OutputTokens, long Tota
     public long? CachedInputTokens { get; init; }
     public int CachedInputReportedRequests { get; init; }
 
-    public static AiTokenUsage? ReadOptional(JsonElement response)
+    public static AiTokenUsage? ReadOptional(JsonElement response) => ReadOptional(response, out _);
+
+    internal static AiTokenUsage? ReadOptional(JsonElement response, out bool invalid)
     {
-        if (!Single(response, "usage", out var usage) || usage.ValueKind != JsonValueKind.Object ||
+        invalid = false;
+        if (response.ValueKind != JsonValueKind.Object || !response.TryGetProperty("usage", out _)) return null;
+        if (!Single(response, "usage", out var usage))
+        {
+            invalid = true;
+            return null;
+        }
+        if (usage.ValueKind == JsonValueKind.Null) return null;
+        if (usage.ValueKind != JsonValueKind.Object ||
             !Count(usage, "prompt_tokens", out var input) || !Count(usage, "completion_tokens", out var output) ||
-            !Count(usage, "total_tokens", out var total) || input + output != total) return null;
+            !Count(usage, "total_tokens", out var total) || input + output != total)
+        {
+            invalid = true;
+            return null;
+        }
         long? cached = null;
         if (Single(usage, "prompt_tokens_details", out var details) && details.ValueKind == JsonValueKind.Object &&
             Count(details, "cached_tokens", out var reportedCached) && reportedCached <= input)
@@ -25,14 +39,14 @@ public sealed record AiTokenUsage(long InputTokens, long OutputTokens, long Tota
         };
     }
 
-    private static bool Count(JsonElement value, string name, out long count)
+    internal static bool Count(JsonElement value, string name, out long count)
     {
         count = 0;
         return Single(value, name, out var element) && element.ValueKind == JsonValueKind.Number &&
             element.TryGetInt64(out count) && count is >= 0 and <= 1_000_000_000_000;
     }
 
-    private static bool Single(JsonElement value, string name, out JsonElement element)
+    internal static bool Single(JsonElement value, string name, out JsonElement element)
     {
         element = default;
         if (value.ValueKind != JsonValueKind.Object) return false;

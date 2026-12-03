@@ -229,6 +229,7 @@ public enum AiCompletionStatus { Completed, Incomplete, Refused }
 public sealed record AiCompletion(string Answer, AiCompletionStatus Status, string FinishReason)
 {
     public AiTokenUsage? Usage { get; init; }
+    internal bool HasInvalidTokenUsage { get; init; }
     public IReadOnlyList<AiPublicWebSource> PublicWebSources { get; init; } = [];
     /// <summary>Citation markers removed because they named no source of this request; their sentences are kept.</summary>
     public int DroppedCitations { get; init; }

@@ -1101,7 +1101,8 @@ public sealed partial class MainWindowViewModel
                         directVisualSources, scopedMedia, codexMaterials) : null,
                     referencedAcademicItems: BuildReferencedAcademicChips(), questionImages: questionImages,
                     fullRead: full, sourceMap: sourceMap);
-                if (archiveAcademicImport)
+                if (archiveAcademicImport && routingBudget?.Snapshot.HasUncertainUsage != true &&
+                    harnessQuestion?.BudgetStatus.HasCompletedReplyWithUnknownUsage != true)
                     await RecordFromArchiveAnswerAsync(question, sourceEvidence, mentionedItems, recentAcademicTurns, importClient,
                         importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token, capturedScope?.Scope, routingBudget);
                 return;
@@ -1180,7 +1181,8 @@ public sealed partial class MainWindowViewModel
             AddChatTurn(question, $"{model} · {effort} · 关键词检索", generation, token, request.Evidence, mediaScope,
                 CaptureMediaReceipt(harnessQuestion, imageAssets, mediaScope),
                 referencedAcademicItems: BuildReferencedAcademicChips());
-            if (archiveAcademicImport)
+            if (archiveAcademicImport && routingBudget?.Snapshot.HasUncertainUsage != true &&
+                harnessQuestion?.BudgetStatus.HasCompletedReplyWithUnknownUsage != true)
                 await RecordFromArchiveAnswerAsync(question, request.Evidence, mentionedItems, recentAcademicTurns, importClient,
                     importEnsureRuntime, model, reasoningEffort, effort, capturedAttachmentWorkspace, token, capturedScope?.Scope, routingBudget);
         }

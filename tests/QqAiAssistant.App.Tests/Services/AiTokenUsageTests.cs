@@ -14,17 +14,19 @@ public sealed class AiTokenUsageTests
     }
 
     [Theory]
-    [InlineData("{}")]
-    [InlineData("{\"usage\":null}")]
-    [InlineData("{\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2}}")]
-    [InlineData("{\"usage\":{\"prompt_tokens\":-1,\"completion_tokens\":2,\"total_tokens\":1}}")]
-    [InlineData("{\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":4}}")]
-    [InlineData("{\"usage\":{\"prompt_tokens\":1,\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}")]
-    [InlineData("{\"usage\":{\"prompt_tokens\":\"1\",\"completion_tokens\":2,\"total_tokens\":3}}")]
-    public void MissingOrUnusableUsageIsUnknownNotInvented(string value)
+    [InlineData("{}", false)]
+    [InlineData("{\"usage\":null}", false)]
+    [InlineData("{\"usage\":null,\"usage\":null}", true)]
+    [InlineData("{\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2}}", true)]
+    [InlineData("{\"usage\":{\"prompt_tokens\":-1,\"completion_tokens\":2,\"total_tokens\":1}}", true)]
+    [InlineData("{\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":4}}", true)]
+    [InlineData("{\"usage\":{\"prompt_tokens\":1,\"prompt_tokens\":1,\"completion_tokens\":2,\"total_tokens\":3}}", true)]
+    [InlineData("{\"usage\":{\"prompt_tokens\":\"1\",\"completion_tokens\":2,\"total_tokens\":3}}", true)]
+    public void MissingAndMalformedUsageRemainDistinct(string value, bool malformed)
     {
         using var json = JsonDocument.Parse(value);
-        Assert.Null(AiTokenUsage.ReadOptional(json.RootElement));
+        Assert.Null(AiTokenUsage.ReadOptional(json.RootElement, out var invalid));
+        Assert.Equal(malformed, invalid);
     }
 
     [Theory]

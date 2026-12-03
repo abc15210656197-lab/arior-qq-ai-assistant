@@ -68,6 +68,7 @@ internal static class SseCompletionReader
         private string? _refusal;
         private AiTokenUsage? _usage;
         private bool _usageReceived;
+        private bool _invalidUsage;
         private bool _done;
         private int _eventBytes;
 
@@ -139,7 +140,7 @@ internal static class SseCompletionReader
                 if (_usageReceived) throw error("invalid_response");
                 if (usage.Value.ValueKind != JsonValueKind.Object) throw error("invalid_response");
                 _usageReceived = true;
-                _usage = AiTokenUsage.ReadOptional(root);
+                _usage = AiTokenUsage.ReadOptional(root, out _invalidUsage);
             }
             if (choices.GetArrayLength() == 0)
             {
@@ -197,7 +198,7 @@ internal static class SseCompletionReader
             {
                 choices = new[] { new { message = new { role = "assistant", content = _answer.ToString(), refusal = _refusal }, finish_reason = _finishReason } }
             });
-            return AiCompletionParser.Parse(response, token, error) with { Usage = _usage };
+            return AiCompletionParser.Parse(response, token, error) with { Usage = _usage, HasInvalidTokenUsage = _invalidUsage };
         }
 
         private JsonElement Required(JsonElement value, string name) => Optional(value, name) ?? throw error("invalid_response");

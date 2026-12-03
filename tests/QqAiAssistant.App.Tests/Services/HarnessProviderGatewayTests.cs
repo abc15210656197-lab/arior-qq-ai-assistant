@@ -200,6 +200,71 @@ public sealed class HarnessProviderGatewayTests
         Assert.Equal(1, handler.Calls);
     }
 
+    [Theory]
+    [InlineData(0L, "stop", "", true)]
+    [InlineData(0L, "stop", ",\"usage\":null", true)]
+    [InlineData(0L, "length", "", false)]
+    [InlineData(0L, "content_filter", "", false)]
+    [InlineData(0L, "tool_calls", "", false)]
+    [InlineData(0L, "stop", ",\"usage\":{}", false)]
+    [InlineData(0L, "stop", ",\"usage\":null,\"usage\":null", false)]
+    [InlineData(50000L, "stop", "", false)]
+    public async Task OnlyUnlimitedCompleteTextWithoutUsageCanDeliverTheTerminalMarker(long tokenLimit, string finish, string usage, bool deliver)
+    {
+        var events = "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"合成完整回答\"}}]}\n\n" +
+            "data: {\"choices\":[{\"index\":0,\"finish_reason\":\"" + finish + "\"}]}\n\n" +
+            "data: {\"choices\":[]" + usage + "}\n\ndata: [DONE]\n\n";
+        var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse(events)));
+        await using var gateway = Gateway(handler);
+        var lease = gateway.BeginRootQuestion(Binding(tokenLimit: tokenLimit), true);
+        gateway.RegisterAlias(lease, "ses_next", "msg_next");
+        await gateway.StartAsync(); using var client = Client(gateway, lease);
+
+        using var response = await Send(client);
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.Equal(deliver, text.Contains("data: [DONE]", StringComparison.Ordinal));
+        Assert.Equal(!deliver, text.Contains("event: error", StringComparison.Ordinal));
+        var status = gateway.GetStatus(lease);
+        Assert.Equal(HarnessBudgetState.UsageUnknown, status.State);
+        Assert.Equal(deliver, status.HasCompletedReplyWithUnknownUsage);
+        Assert.Equal(0, status.PendingReservationTokens);
+        Assert.Null(status.ActualUsage);
+        Assert.True(status.UncertainReservedTokens > 0);
+
+        using var retry = await Send(client, "ses_next", "msg_next");
+        Assert.Equal(HttpStatusCode.UnprocessableEntity, retry.StatusCode);
+        Assert.Equal(1, handler.Calls);
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(false, true, false)]
+    [InlineData(true, false, true)]
+    [InlineData(true, true, false)]
+    public async Task ResponsesRequiresCompletedAssistantTextAndRejectsToolsInTheSameRound(bool streaming, bool hasTool, bool deliver)
+    {
+        var responseJson = "{\"status\":\"completed\",\"error\":null,\"usage\":null,\"output\":[{\"type\":\"reasoning\"}," +
+            "{\"type\":\"message\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"output_text\",\"text\":\"合成回答\"}]}" +
+            (hasTool && !streaming ? ",{\"type\":\"function_call\"}" : "") + "]}";
+        var events = (hasTool ? "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\"}}\n\n" : "") +
+            "data: {\"type\":\"response.completed\",\"response\":" + responseJson + "}\n\n";
+        var handler = new SyntheticHandler((_, _) => Task.FromResult(streaming ? Sse(events) : new(HttpStatusCode.OK)
+        { Content = new StringContent(responseJson, Encoding.UTF8, "application/json") }));
+        await using var gateway = Gateway(handler, provider: "codex");
+        var lease = gateway.BeginRootQuestion(Binding(provider: "codex"), true);
+        await gateway.StartAsync(); using var client = Client(gateway, lease);
+
+        using var response = await Send(client, path: "responses", body: "{\"input\":\"question\"}");
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.Equal(deliver, body.Contains("合成回答", StringComparison.Ordinal));
+        Assert.Equal(deliver, gateway.GetStatus(lease).HasCompletedReplyWithUnknownUsage);
+        Assert.Equal(HarnessBudgetState.UsageUnknown, gateway.GetStatus(lease).State);
+        Assert.Null(gateway.GetStatus(lease).ActualUsage);
+        Assert.Null(gateway.TakeCompleteResponsesReplyWithoutUsage(lease, "ses_root", "msg_other"));
+        Assert.Equal(deliver ? "合成回答" : null, gateway.TakeCompleteResponsesReplyWithoutUsage(lease, "ses_root", "msg_root"));
+        Assert.Null(gateway.TakeCompleteResponsesReplyWithoutUsage(lease, "ses_root", "msg_root"));
+    }
+
     [Fact]
     public async Task UpstreamErrorsAndRedirectsAreNotRetriedOrExposed()
     {
@@ -483,8 +548,8 @@ public sealed class HarnessProviderGatewayTests
     }
 
     private const string Body = "{\"model\":\"untrusted-selection\",\"messages\":[{\"role\":\"user\",\"content\":\"synthetic question\"}]}";
-    private static HarnessQuestionBinding Binding(string session = "ses_root", string message = "msg_root", string provider = "qwen") =>
-        new(session, message, Scope, provider, provider == "qwen" ? "qwen3.8-max" : "gpt-6.1-sol", "low", [], maximumOutputTokens: 128);
+    private static HarnessQuestionBinding Binding(string session = "ses_root", string message = "msg_root", string provider = "qwen", long tokenLimit = 0) =>
+        new(session, message, Scope, provider, provider == "qwen" ? "qwen3.8-max" : "gpt-6.1-sol", "low", [], tokenLimit, maximumOutputTokens: 128);
     private static HarnessProviderGateway Gateway(SyntheticHandler handler, string provider = "qwen") => new(new(_ => true),
         (binding, kind) => new(HarnessProviderGateway.GetApprovedEndpoint(binding.Provider, kind), provider == "qwen" ? UpstreamKey : new string('A', 64)), Dummy, handler);
     private static HttpClient Client(HarnessProviderGateway gateway, HarnessQuestionLease lease)

@@ -159,9 +159,8 @@ public sealed partial class FullReadAiService
             : null;
         var service = session is null ? this : new FullReadAiService(session, _planner);
         var budget = settings is not null && session is null
-            ? new AiQuestionBudgetLedger(settings, service.InputByteUpperBound, allowUnreportedUsageWithoutLimit: true)
+            ? new AiQuestionBudgetLedger(settings, service.InputByteUpperBound)
             : null;
-        var hasProtectedLimit = budget?.Settings.TokenLimit is > 0;
         try { return await ReviewCoreAsync().ConfigureAwait(false); }
         catch (OperationCanceledException exception) when (budget is not null)
         {
@@ -250,7 +249,7 @@ public sealed partial class FullReadAiService
                         }
                         catch (LocalAiException exception) when (
                             exception.Code is "full_read_input_too_large" or "full_read_output_limit" &&
-                            (!hasProtectedLimit || budget?.Snapshot.HasUncertainUsage == false))
+                            budget?.Snapshot.HasUncertainUsage != true)
                         {
                             if (exception.Code == "full_read_input_too_large" && request.AppendSession is { HasPriorTurns: true })
                             {
@@ -300,7 +299,9 @@ public sealed partial class FullReadAiService
             {
                 if (FullReadFindings.ShouldBuildOverview(initial.OriginalReadParts, findings.Count))
                     arrangement = await service.ArrangeAsync(original.ModelId, plan, findings, sections, initial.OriginalReadParts,
-                        original.ReasoningEffort, 1, CompleteAsync, null, token).ConfigureAwait(false);
+                        original.ReasoningEffort, 1, CompleteAsync, null, token,
+                        () => budget?.HasVerifiedCompletionWithUnknownUsage == true ||
+                            session?.BudgetStatus.HasCompletedReplyWithUnknownUsage == true).ConfigureAwait(false);
                 var normalized = FullReadFindings.NormalizeSections(findings, arrangement.Sections);
                 answerDraft = CreateAnswerDraft(findings, normalized, arrangement);
                 answer = findings.Count == 0 ? "复核后，初稿没有可以保留的发现。"
@@ -389,7 +390,8 @@ public sealed partial class FullReadAiService
                 }
                 EnsureCurrent(plan, cancellationToken);
                 usage.Add(completion?.Usage);
-                if (reservation is { } completed) budget?.Complete(completed, completion?.Usage);
+                if (reservation is { } completed)
+                    budget!.CompleteResponse(completed, completion, mayDeliverWithoutUsage: completion?.DroppedCitations == 0);
                 return EnsureCompleted(completion);
             }
         }

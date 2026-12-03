@@ -235,6 +235,78 @@ public sealed class FullReadStreamingTests
     }
 
     [Fact]
+    public async Task FullyReadArchiveKeepsVerifiedSourcesAndSkipsOptionalArrangementWhenFinalUsageIsMissing()
+    {
+        var (active, planner) = Scope(2);
+        var client = new ConcurrentClient(1, (request, _) => Task.FromResult(Group(request) == "group-2"
+            ? Finding(request) with { Usage = null } : Finding(request)));
+
+        var result = await new FullReadAiService(client, planner).AnswerStreamingAsync(active.Generation, "test", "总结",
+            null, CancellationToken.None, budgetSettings: new()).WaitAsync(Deadline);
+
+        Assert.Equal(AiCompletionStatus.Completed, result.Completion.Status);
+        Assert.Equal(2, result.ProcessedMessages);
+        Assert.Equal(2, result.SourceEvidence.Count);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.All(client.Requests, request => Assert.Equal(FullReadResponseKind.Findings, request.FullReadResponse));
+        Assert.Equal(1, result.UsageReportedRequests);
+        Assert.Equal(120, result.TokenUsage!.TotalTokens);
+        Assert.True(result.BudgetStatus!.HasUncertainUsage);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingUsageStopsReservedButUnsentBatchesAndPreservesReceiptsForInFlightBatches(bool secondAlreadySent)
+    {
+        var (active, planner) = Scope(3);
+        var secondReady = Gate();
+        var firstCompleted = Gate();
+        var wire = new ConcurrentQueue<string>();
+        using var cancellation = new CancellationTokenSource(Deadline);
+        var client = new ConcurrentClient(2, async (request, token) =>
+        {
+            var group = Group(request);
+            if (group == "group-1")
+            {
+                request.OnFullReadBatchDispatched!.Invoke();
+                wire.Enqueue(group);
+                await secondReady.Task.WaitAsync(token);
+                return Finding(request) with { Usage = null };
+            }
+            Assert.Equal("group-2", group);
+            if (secondAlreadySent)
+            {
+                request.OnFullReadBatchDispatched!.Invoke();
+                wire.Enqueue(group);
+            }
+            secondReady.SetResult();
+            await firstCompleted.Task.WaitAsync(token);
+            if (!secondAlreadySent)
+            {
+                request.OnFullReadBatchDispatched!.Invoke();
+                wire.Enqueue(group);
+            }
+            return Finding(request);
+        }, automaticDispatch: false);
+        var progress = new InlineProgress(update =>
+        {
+            if (update.Kind == FullReadProgressKind.BatchCompleted && update.BatchIndex == 1) firstCompleted.TrySetResult();
+        });
+
+        var failure = await Assert.ThrowsAsync<AiQuestionBudgetException>(() =>
+            new FullReadAiService(client, planner).AnswerStreamingAsync(active.Generation, "test", "总结",
+                progress, cancellation.Token, budgetSettings: new()).WaitAsync(Deadline));
+
+        Assert.Equal("full_read_token_usage_unknown", failure.Code);
+        Assert.Equal(secondAlreadySent ? ["group-1", "group-2"] : new[] { "group-1" }, wire.ToArray());
+        Assert.Equal(secondAlreadySent ? 2 : 1, failure.BudgetStatus.StartedRequests);
+        Assert.Equal(secondAlreadySent ? 1 : 0, failure.BudgetStatus.UsageReportedRequests);
+        Assert.Equal(secondAlreadySent ? 120 : 0, failure.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(0, failure.BudgetStatus.PendingReservationTokens);
+    }
+
+    [Fact]
     public async Task AttachmentUnitsDoNotIncreaseTheOriginalMessageTotalOrSentCount()
     {
         var (active, planner) = Scope(1);

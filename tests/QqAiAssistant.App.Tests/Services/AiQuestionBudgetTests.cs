@@ -81,6 +81,32 @@ public sealed class AiQuestionBudgetTests
         Assert.Equal("full_read_token_usage_unknown", Assert.Throws<AiQuestionBudgetException>(() => ledger.Reserve(Request())).Code);
     }
 
+    [Theory]
+    [InlineData(0L, AiCompletionStatus.Completed, false, true)]
+    [InlineData(0L, AiCompletionStatus.Completed, true, false)]
+    [InlineData(0L, AiCompletionStatus.Incomplete, false, false)]
+    [InlineData(25_000L, AiCompletionStatus.Completed, false, false)]
+    public void OnlyAnUncappedCompletedReplyCanSettleWithoutUsage(long limit, AiCompletionStatus status,
+        bool malformedUsage, bool accepted)
+    {
+        var ledger = new AiQuestionBudgetLedger(new(limit, 128), _ => 10_000);
+        var handle = ledger.Reserve(Request());
+        var completion = new AiCompletion("合成答复", status, status == AiCompletionStatus.Completed ? "stop" : "length")
+        {
+            HasInvalidTokenUsage = malformedUsage
+        };
+        if (accepted) ledger.CompleteResponse(handle, completion);
+        else Assert.Equal("full_read_token_usage_unknown",
+            Assert.Throws<AiQuestionBudgetException>(() => ledger.CompleteResponse(handle, completion)).Code);
+
+        Assert.Equal(accepted, ledger.HasVerifiedCompletionWithUnknownUsage);
+        Assert.Equal(0, ledger.Snapshot.PendingReservationTokens);
+        Assert.Equal(18_320, ledger.Snapshot.UncertainReservedTokens);
+        Assert.Null(ledger.Snapshot.ActualUsage);
+        Assert.Throws<AiQuestionBudgetException>(() => ledger.Reserve(Request()));
+        Assert.Throws<AiQuestionBudgetException>(() => ledger.NextHarnessLimit());
+    }
+
     [Fact]
     public async Task PreparationDoesNotCallTheModelAndExecutionReusesItsOneReadPlanAndOutputCap()
     {
@@ -201,6 +227,50 @@ public sealed class AiQuestionBudgetTests
     }
 
     [Fact]
+    public async Task CompleteSingleBatchKeepsValidatedAnswerAndAllowsAnIndependentManualReview()
+    {
+        var fixture = Create([Message("one", "合成通知")]);
+        var client = new Client { ReportedUsage = null };
+        var service = new FullReadAiService(client, fixture.Planner);
+
+        var result = await service.AnswerAsync(fixture.Active.Generation, Model, "总结", budgetSettings: new());
+
+        Assert.Equal(AiCompletionStatus.Completed, result.Completion.Status);
+        Assert.Contains("合成发现", result.Completion.Answer, StringComparison.Ordinal);
+        Assert.Single(result.SourceEvidence);
+        Assert.Single(client.Requests);
+        Assert.True(result.BudgetStatus!.HasUncertainUsage);
+        Assert.Null(result.TokenUsage);
+        Assert.Equal(0, result.UsageReportedRequests);
+
+        var reviewed = await Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot).ReviewAsync();
+        Assert.Equal(AiCompletionStatus.Completed, reviewed.Completion.Status);
+        Assert.True(reviewed.BudgetStatus!.HasUncertainUsage);
+        Assert.True(client.Requests[1].IsEvidenceReview);
+        Assert.Equal(2, client.Requests.Count);
+    }
+
+    [Fact]
+    public async Task ManualReviewStopsBeforeTheSecondBatchWhenTheFirstReportHasNoUsage()
+    {
+        var messages = Enumerable.Range(1, 3).Select(index => Message(index.ToString(), new string('a', 5000), index)).ToArray();
+        var fixture = Create(messages, 26_000);
+        var client = new Client { SkipReviewUsage = true };
+        var service = new FullReadAiService(client, fixture.Planner);
+        var result = await service.AnswerAsync(fixture.Active.Generation, Model, "总结", budgetSettings: new());
+        Assert.True(result.PlannedBatchCount > 1);
+
+        var failure = await Assert.ThrowsAsync<AiQuestionBudgetException>(() =>
+            Assert.IsType<FullReadReviewSnapshot>(result.ReviewSnapshot).ReviewAsync());
+
+        Assert.Equal("full_read_token_usage_unknown", failure.Code);
+        Assert.Single(client.Requests, request => request.IsEvidenceReview);
+        Assert.Equal(1, failure.BudgetStatus.StartedRequests);
+        Assert.Equal(0, failure.BudgetStatus.UsageReportedRequests);
+        Assert.Equal(AiCompletionStatus.Completed, result.Completion.Status);
+    }
+
+    [Fact]
     public async Task FailedManualReviewRetainsItsReservationWithoutChangingTheAnswerBudget()
     {
         var fixture = Create([Message("one", "合成通知")], 26_000);
@@ -301,6 +371,7 @@ public sealed class AiQuestionBudgetTests
         public List<AiRequest> Requests { get; } = [];
         public int SizerCalls { get; private set; }
         public AiTokenUsage? ReportedUsage { get; init; } = new(90, 10, 100);
+        public bool SkipReviewUsage { get; init; }
         public int FailAtCall { get; init; }
         public CancellationTokenSource? CancelBeforeReply { get; init; }
         public long GetInputUtf8ByteUpperBound(AiRequest request) { SizerCalls++; return 10_000; }
@@ -312,7 +383,7 @@ public sealed class AiQuestionBudgetTests
             if (Requests.Count == FailAtCall) throw new LocalAiException("connection_failed", "合成连接失败");
             CancelBeforeReply?.Cancel();
             if (request.IsEvidenceReview)
-                return Task.FromResult(FullReadReviewTestReply.NoChanges(request, ReportedUsage));
+                return Task.FromResult(FullReadReviewTestReply.NoChanges(request, SkipReviewUsage ? null : ReportedUsage));
             var answer = request.FullReadResponse == FullReadResponseKind.Arrangement
                 ? JsonSerializer.Serialize(new { sections = new[] { new { title = "合成分组",
                     finding_ids = request.Evidence.Select(item => item.MessageId).ToArray() } } })

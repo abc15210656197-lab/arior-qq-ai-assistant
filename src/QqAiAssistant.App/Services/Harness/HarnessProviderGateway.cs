@@ -40,6 +40,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
         internal bool AllowProviderSizeRecovery;
         internal bool Used;
         internal bool InputSizeRejected;
+        internal string? CompleteResponsesReplyWithoutUsage;
     }
     private readonly Func<HarnessQuestionBinding, HarnessProviderRequestKind, HarnessProviderGatewayUpstream> _resolveUpstream;
     private readonly HttpClient _http;
@@ -174,6 +175,15 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
         lock (_lifecycle)
             return _origins.TryGetValue(new(sessionId, userMessageId), out var origin) &&
                 ReferenceEquals(origin.Root.Lease, lease) && origin.InputSizeRejected;
+    }
+    internal string? TakeCompleteResponsesReplyWithoutUsage(HarnessQuestionLease lease, string sessionId, string userMessageId)
+    {
+        lock (_lifecycle)
+        {
+            if (!_origins.TryGetValue(new(sessionId, userMessageId), out var origin) || !ReferenceEquals(origin.Root.Lease, lease))
+                return null;
+            return Interlocked.Exchange(ref origin.CompleteResponsesReplyWithoutUsage, null);
+        }
     }
     internal void SetImageMaterials(HarnessQuestionLease lease, HarnessImageMaterialView? images)
     {
@@ -345,14 +355,23 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                     {
                         await WriteHeadersAsync(stream, 200, "text/event-stream", null, token).ConfigureAwait(false);
                         streaming = true;
-                        await ForwardEventsAsync(input, stream, kind, call, token).ConfigureAwait(false);
+                        await ForwardEventsAsync(input, stream, kind, call,
+                            text => Volatile.Write(ref origin.CompleteResponsesReplyWithoutUsage, text), token).ConfigureAwait(false);
                     }
                     else if (media == "application/json")
                     {
                         var body = await ReadBoundedAsync(input, MaximumResponseBytes, token).ConfigureAwait(false);
                         using var json = JsonDocument.Parse(body);
-                        if (json.RootElement.TryGetProperty("error", out _)) throw new GatewayFailure("harness_upstream_rejected", 502);
-                        call.Complete(ReadUsage(json.RootElement, kind));
+                        if (kind == HarnessProviderRequestKind.Responses ? HasNonNullField(json.RootElement, "error") :
+                            json.RootElement.TryGetProperty("error", out _))
+                            throw new GatewayFailure("harness_upstream_rejected", 502);
+                        var usage = ReadUsage(json.RootElement, kind, out var invalidUsage);
+                        var usageAbsent = usage is null && !invalidUsage && root.Lease.Binding.TokenLimit == 0;
+                        var responsesReply = usageAbsent && kind == HarnessProviderRequestKind.Responses
+                            ? ReadFinalResponsesReply(json.RootElement) : null;
+                        call.Complete(usage, responsesReply is not null ||
+                            usageAbsent && kind == HarnessProviderRequestKind.ChatCompletions && IsFinalChatJsonReply(json.RootElement));
+                        if (responsesReply is not null) Volatile.Write(ref origin.CompleteResponsesReplyWithoutUsage, responsesReply);
                         await WriteJsonAsync(stream, 200, body, token).ConfigureAwait(false);
                     }
                     else throw new GatewayFailure("harness_upstream_format", 502);

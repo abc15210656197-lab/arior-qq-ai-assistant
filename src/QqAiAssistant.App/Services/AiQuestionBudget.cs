@@ -59,7 +59,9 @@ public sealed record AiQuestionBudgetStatus(long TokenLimit, AiTokenUsage? Actua
     public long ActualTotalTokens => ActualUsage?.TotalTokens ?? 0;
     public long RemainingTokens => Math.Max(0, (TokenLimit == 0 ? long.MaxValue : TokenLimit) - ActualTotalTokens -
         UncertainReservedTokens - PendingReservationTokens);
-    public string Summary => $"已报告累计 {ActualTotalTokens:N0} token（{UsageReportedRequests}/{StartedRequests} 次请求）；" +
+    public string Summary => (StartedRequests == 0 ? "未调用模型；" : ActualUsage is null
+        ? $"用量未知（{UsageReportedRequests}/{StartedRequests} 次请求已报告）；"
+        : $"已报告用量 {ActualTotalTokens:N0} token（{UsageReportedRequests}/{StartedRequests} 次请求）；") +
         (HasUncertainUsage ? $"另有消耗未确定，保留 {UncertainReservedTokens:N0} 保护量。" : "") +
         (TokenLimit == 0 ? "未设置累计用量上限。" : $"剩余保护额度 {RemainingTokens:N0}。");
 }
@@ -116,10 +118,8 @@ public sealed class PreparedFullReadAnswer
     }
 }
 
-internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, Func<AiRequest, long> inputSizer,
-    bool allowUnreportedUsageWithoutLimit = false)
+internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, Func<AiRequest, long> inputSizer)
 {
-    private bool RequiresReportedUsage => !allowUnreportedUsageWithoutLimit || Settings.TokenLimit != 0;
     private readonly Lock _sync = new();
     // Harness usage includes lower-level tool rounds. Snapshot it directly; reserving the
     // same completion in the application ledger would count it twice.
@@ -154,10 +154,28 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
     private long _nextReservationId;
     private long _activeReservation;
     private long _uncertainReservation;
+    private long _completedWithoutUsageReservation;
     private long _lastRequestedReservation;
     private int _startedRequests;
     internal AiQuestionBudgetSettings Settings { get; } = settings;
     internal AiQuestionBudgetStatus Snapshot { get { lock (_sync) return SnapshotCore(); } }
+    internal bool HasVerifiedCompletionWithUnknownUsage
+    {
+        get
+        {
+            lock (_sync)
+                return _completedWithoutUsageReservation != 0 &&
+                    SnapshotCore().UncertainReservedTokens == _completedWithoutUsageReservation;
+        }
+    }
+
+    // Reservations can wait behind preflight work or a transport write gate. Recheck at dispatch
+    // so a sibling's settled but unknown charge stops requests that have not left the process.
+    internal void EnsureCanDispatch()
+    {
+        lock (_sync)
+            if (SnapshotCore().HasUncertainUsage) throw UnknownUsage();
+    }
 
     internal long InputReservation(AiRequest request)
     {
@@ -169,13 +187,13 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
     internal int OutputReservation(AiRequest request) => QwenOutputPolicy.MaximumCompletionTokens(
         request.ModelId, request.ReasoningEffort, request.MaximumOutputTokens ?? Settings.MaximumOutputTokens);
 
-    internal void Reserve(AiRequest request)
+    internal long Reserve(AiRequest request)
     {
         var reservation = checked(InputReservation(request) + OutputReservation(request));
         lock (_sync)
         {
             if (_activeReservations.Count != 0) throw new InvalidOperationException("A model reservation is already active.");
-            ReserveLocked(reservation);
+            return ReserveLocked(reservation);
         }
     }
 
@@ -187,9 +205,10 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
 
     private long ReserveLocked(long reservation)
     {
-        if (_uncertainReservation != 0 && RequiresReportedUsage) throw UnknownUsage();
+        var status = SnapshotCore();
+        if (status.HasUncertainUsage) throw UnknownUsage();
         _lastRequestedReservation = reservation;
-        if (reservation > SnapshotCore().RemainingTokens) throw Exceeded();
+        if (reservation > status.RemainingTokens) throw Exceeded();
         var handle = ++_nextReservationId;
         _activeReservations.Add(handle, reservation);
         _activeReservation = checked(_activeReservation + reservation);
@@ -197,22 +216,25 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
         return handle;
     }
 
+    internal void CompleteResponse(long handle, AiCompletion? completion, bool mayDeliverWithoutUsage = true)
+    {
+        lock (_sync)
+            CompleteLocked(handle, completion?.Usage, mayDeliverWithoutUsage && completion is
+            {
+                Status: AiCompletionStatus.Completed, FinishReason: "stop", Usage: null, HasInvalidTokenUsage: false
+            } && !string.IsNullOrWhiteSpace(completion.Answer));
+    }
+
     internal void Complete(AiTokenUsage? usage)
     {
         lock (_sync)
         {
             if (_activeReservations.Count != 1) throw new InvalidOperationException("No model reservation is active.");
-            var handle = _activeReservations.Keys.First();
-            CompleteLocked(handle, usage);
+            CompleteLocked(_activeReservations.Keys.First(), usage);
         }
     }
 
-    internal void Complete(long handle, AiTokenUsage? usage)
-    {
-        lock (_sync) CompleteLocked(handle, usage);
-    }
-
-    private void CompleteLocked(long handle, AiTokenUsage? usage)
+    private void CompleteLocked(long handle, AiTokenUsage? usage, bool completedWithoutUsage = false)
     {
         if (!_activeReservations.Remove(handle, out var amount))
             throw new InvalidOperationException("No model reservation is active.");
@@ -221,7 +243,8 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
             usage.InputTokens > usage.TotalTokens || usage.OutputTokens != usage.TotalTokens - usage.InputTokens)
         {
             _uncertainReservation = checked(_uncertainReservation + amount);
-            if (RequiresReportedUsage) throw UnknownUsage();
+            if (Settings.TokenLimit != 0 || !completedWithoutUsage) throw UnknownUsage();
+            _completedWithoutUsageReservation = checked(_completedWithoutUsageReservation + amount);
             return;
         }
         _usage.Add(usage);

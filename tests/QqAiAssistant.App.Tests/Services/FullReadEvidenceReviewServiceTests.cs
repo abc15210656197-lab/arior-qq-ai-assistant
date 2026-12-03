@@ -342,7 +342,7 @@ public sealed class FullReadEvidenceReviewServiceTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task ProviderRejectingTheCachedPrefixRetriesTheSameDraftOnceWithTheOriginalEvidence(bool meterUsage)
+    public async Task CachedPrefixRejectedBeforeDispatchRetriesTheSameDraftOnceWithTheOriginalEvidence(bool meterUsage)
     {
         var fixture = Create();
         var client = new Client(request =>
@@ -353,7 +353,8 @@ public sealed class FullReadEvidenceReviewServiceTests
                 return Completed(Draft(request));
             }
             if (request.AppendSession is { HasPriorTurns: true })
-                throw new LocalAiException("input_too_large", "cached history exceeded the window");
+                throw new LocalAiException("input_too_large", "cached history exceeded the local window")
+                    { RejectedBeforeDispatch = true };
             return Completed(Review(request, add: true));
         });
         var initial = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结",
@@ -369,14 +370,14 @@ public sealed class FullReadEvidenceReviewServiceTests
         Assert.Equal(calls[0].Evidence, calls[1].Evidence);
         Assert.Equal(calls[0].ReviewFindings.Select(finding => (finding.Key, finding.Text)),
             calls[1].ReviewFindings.Select(finding => (finding.Key, finding.Text)));
-        Assert.Equal(2, reviewed.RequestCount);
+        Assert.Equal(1, reviewed.RequestCount);
         Assert.Equal(1, reviewed.ReviewAddedFindings);
         if (meterUsage)
         {
-            Assert.Equal(2, reviewed.BudgetStatus!.StartedRequests);
+            Assert.Equal(1, reviewed.BudgetStatus!.StartedRequests);
             Assert.Equal(1, reviewed.BudgetStatus.UsageReportedRequests);
             Assert.Equal(15, reviewed.BudgetStatus.ActualTotalTokens);
-            Assert.True(reviewed.BudgetStatus.HasUncertainUsage);
+            Assert.False(reviewed.BudgetStatus.HasUncertainUsage);
         }
         Assert.Equal(1, fixture.Store.Reads);
     }
@@ -459,9 +460,12 @@ public sealed class FullReadEvidenceReviewServiceTests
     }
 
     [Theory]
-    [InlineData("input_too_large")]
-    [InlineData("response_too_large")]
-    public async Task SentRequestWithUnknownUsageDoesNotRetryOrReleaseProtectedBudget(string providerCode)
+    [InlineData("input_too_large", 0L, "full_read_input_too_large")]
+    [InlineData("response_too_large", 0L, "full_read_output_limit")]
+    [InlineData("input_too_large", 10_000L, "full_read_input_too_large")]
+    [InlineData("response_too_large", 10_000L, "full_read_output_limit")]
+    public async Task SentRequestWithUnknownUsageDoesNotRetryOrReleaseProtectedBudget(string providerCode, long tokenLimit,
+        string expectedFailure)
     {
         var fixture = Create();
         var client = new Client(request =>
@@ -473,10 +477,11 @@ public sealed class FullReadEvidenceReviewServiceTests
         })
         { Size = _ => 100 };
         var initial = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结",
-            budgetSettings: new AiQuestionBudgetSettings(10_000, 1));
+            budgetSettings: new AiQuestionBudgetSettings(tokenLimit, 1));
 
         var error = await Assert.ThrowsAsync<AiQuestionBudgetException>(() => initial.ReviewSnapshot!.ReviewAsync());
 
+        Assert.Equal(expectedFailure, error.Code);
         Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
         Assert.Single(client.Requests, request => request.IsEvidenceReview);
         Assert.Equal(1, error.BudgetStatus.StartedRequests);

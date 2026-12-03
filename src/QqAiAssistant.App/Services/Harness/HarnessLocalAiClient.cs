@@ -306,6 +306,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             try
             {
                 EnsureCurrent();
+                EnsureModelRequestsOpen();
                 var captured = AiRequestPolicy.ValidateAndCapture(request, model => model == options.ModelId, Failure);
                 if (options.ExplicitInputIds is { } allowed &&
                     (allowed.Count == 0 && !captured.IsChatRouting || captured.Evidence.Any(item => !allowed.Contains(item.MessageId)) ||
@@ -395,13 +396,18 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                             ? owner._provider == "qwen" && QwenAiDefaults.IsApprovedModel(options.ModelId)
                                 ? Math.Min(options.MaximumOutputTokens, captured.MaximumOutputTokens ?? FullReadPrompt.NoFindingsAnswerMaximumOutputTokens)
                                 : options.MaximumOutputTokens
-                            : null).ConfigureAwait(false);
+                            : null, allowFinalReplyWithoutUsage: !captured.IsChatRouting).ConfigureAwait(false);
+                    effectiveToken.ThrowIfCancellationRequested();
                     EnsureCurrent();
                     if (selectedImages.Count != 0)
                         _directImageSourceIds = _directImageSourceIds.Concat(selectedImages.Select(asset => asset.SourceEvidenceId))
                             .ToHashSet(StringComparer.Ordinal);
                     var completion = new AiCompletion(answer.Text, answer.FinishReason == "stop" ? AiCompletionStatus.Completed : AiCompletionStatus.Incomplete,
-                        answer.FinishReason) { Usage = Difference(before, BudgetStatus.ActualUsage), PublicWebSources = publicSources };
+                        answer.FinishReason)
+                    {
+                        Usage = BudgetStatus.HasCompletedReplyWithUnknownUsage ? null : Difference(before, BudgetStatus.ActualUsage),
+                        PublicWebSources = publicSources
+                    };
                     var restored = citations?.Restore(completion) ?? completion;
                     activity?.CompleteSucceeded(restored);
                     if (audit is not null)
@@ -446,6 +452,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             try
             {
                 EnsureCurrent();
+                EnsureModelRequestsOpen();
                 if (olderHistory.Count == 0) return null;
                 if (olderHistory.Count > 10000 || olderHistory.Any(turn => turn is null || string.IsNullOrWhiteSpace(turn.Question) || string.IsNullOrWhiteSpace(turn.Answer) || turn.Question.Contains('\0') || turn.Answer.Contains('\0')))
                     throw Failure("invalid_input");
@@ -491,7 +498,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             Func<IHarnessEngineClient, string, string, CancellationToken, Task<HarnessEngineAnswer>> run, CancellationToken token,
             HarnessImageMaterialView? imageView = null, HarnessFileMaterialView? fileView = null,
             bool textOnlyProviderOrigin = false, bool allowSizeRecovery = false, int? singleCallOutputTokens = null,
-            IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null)
+            IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, bool allowFinalReplyWithoutUsage = false)
         {
             EnsureCurrent();
             var isolatedTextTurn = singleCallOutputTokens.HasValue;
@@ -502,6 +509,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             var checkpoint = Hash("checkpoint-v1|" + Fingerprint() + "|" + identity);
             try
             {
+                owner._materials.BindModelRequestState(material, () => !BudgetStatus.HasCompletedReplyWithUnknownUsage);
                 await using var engine = await owner._host.StartAsync(new(owner._provider, options.ModelId, options.ReasoningEffort!,
                     singleCallOutputTokens ?? options.MaximumOutputTokens, owner._gateway.QuestionBaseUri(lease), owner._dummy, material.Url, owner._materialToken,
                     images || imageView is not null && owner._supportsImages(options.ModelId), checkpoint)
@@ -519,23 +527,33 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 try
                 {
                     try { answer = await run(engine, session, message, token).ConfigureAwait(false); }
-                    catch (LocalAiException error) when (allowSizeRecovery && !token.IsCancellationRequested)
+                    catch (LocalAiException error) when (!token.IsCancellationRequested)
                     {
-                        if (owner._gateway.WasInputSizeRejected(lease, session, message))
+                        if (allowSizeRecovery && owner._gateway.WasInputSizeRejected(lease, session, message))
                             throw Failure("input_too_large");
-                        if (error.Code == "engine_response_size")
+                        if (allowSizeRecovery && error.Code == "engine_response_size")
                             throw Failure("response_too_large");
-                        throw;
+                        // The pinned Responses adapter requires usage to parse its terminal event.
+                        // Recover only this origin's independently validated final provider text.
+                        if (!allowFinalReplyWithoutUsage || error.Code != "engine_model" ||
+                            owner._gateway.TakeCompleteResponsesReplyWithoutUsage(lease, session, message) is not { } finalReply)
+                            throw;
+                        answer = new(finalReply, "stop");
                     }
                     if (allowSizeRecovery && owner._gateway.WasInputSizeRejected(lease, session, message))
                         throw Failure("input_too_large");
                 }
                 finally
                 {
+                    _ = owner._gateway.TakeCompleteResponsesReplyWithoutUsage(lease, session, message);
                     if (providerSizeRecovery) owner._gateway.UnregisterAlias(lease, session, message);
                 }
+                token.ThrowIfCancellationRequested();
                 EnsureCurrent();
                 var status = BudgetStatus;
+                if (allowFinalReplyWithoutUsage && status.HasCompletedReplyWithUnknownUsage &&
+                    answer.FinishReason == "stop" && !string.IsNullOrWhiteSpace(answer.Text))
+                    return (answer, options.EnablePublicWeb ? owner._materials.GetPublicWebSources(material) : []);
                 if (status.State != HarnessBudgetState.Open || status.PendingReservationTokens != 0 || status.UncertainReservedTokens != 0)
                     throw Failure("harness_usage_unconfirmed");
                 if (options.EnablePublicWeb) return (answer, owner._materials.GetPublicWebSources(material));
@@ -582,6 +600,10 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (_failed || !owner.ScopeIsActive(options, independentLifetime)) throw Failure("harness_scope_revoked");
             _lifetime.Token.ThrowIfCancellationRequested();
+        }
+        private void EnsureModelRequestsOpen()
+        {
+            if (BudgetStatus.HasCompletedReplyWithUnknownUsage) throw Failure("harness_usage_unconfirmed");
         }
         private void FailQuestion() { _failed = true; owner._gateway.RevokeQuestion(lease); }
         public async ValueTask DisposeAsync()

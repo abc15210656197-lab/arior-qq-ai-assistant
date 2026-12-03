@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +16,15 @@ namespace QqAiAssistant.App.Tests.Services;
 public sealed class HarnessNativeFactAttribute : FactAttribute
 {
     public HarnessNativeFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable("QQAI_RUN_NATIVE_HARNESS_TESTS") != "1")
+            Skip = "Explicit native engine integration; enable QQAI_RUN_NATIVE_HARNESS_TESTS=1. All upstream responses are local synthetic HTTP handler fixtures.";
+    }
+}
+
+public sealed class HarnessNativeTheoryAttribute : TheoryAttribute
+{
+    public HarnessNativeTheoryAttribute()
     {
         if (Environment.GetEnvironmentVariable("QQAI_RUN_NATIVE_HARNESS_TESTS") != "1")
             Skip = "Explicit native engine integration; enable QQAI_RUN_NATIVE_HARNESS_TESTS=1. All upstream responses are local synthetic HTTP handler fixtures.";
@@ -40,6 +50,7 @@ public sealed class HarnessNativeEngineIntegrationTests
     private const string Memory = "SYNTHETIC_NATIVE_DERIVED_MEMORY_NOT_SOURCE_88eb9f14";
     private const string Answer = "SYNTHETIC_NATIVE_FINAL_ANSWER";
     private const string FileText = "SYNTHETIC_NATIVE_ACTUAL_FILE_TEXT_d6f34fe2";
+    private const string CitationAliasPrefix = @"q(?:[0-9a-f]{4}|[0-9a-f]{12})_";
     private static readonly string FileId = new('B', 64);
     private static readonly Lazy<VerifiedRuntimeLayout> Runtime = new(() =>
         WindowsStorageProbe.RunForManagedApplication(AppContext.BaseDirectory));
@@ -83,13 +94,14 @@ public sealed class HarnessNativeEngineIntegrationTests
         catch (LocalAiException error)
         {
             throw new Xunit.Sdk.XunitException("Synthetic native file round failed: " + error.Code +
-                "; upstream calls=" + fixture.Provider.Calls + "; native diagnostics=" + fixture.Host.NativeFailure);
+                "; upstream calls=" + fixture.Provider.Calls + "; mock failure=" + fixture.Provider.Failure +
+                "; native diagnostics=" + fixture.Host.NativeFailure);
         }
 
         Assert.Equal(AiCompletionStatus.Completed, completion.Status);
         Assert.Contains(Answer, completion.Answer, StringComparison.Ordinal);
         Assert.Contains("[message_id:" + sourceId + "]", completion.Answer, StringComparison.Ordinal);
-        Assert.DoesNotMatch(@"\[message_id:q[0-9a-f]{12}_", completion.Answer);
+        Assert.DoesNotMatch(@"\[message_id:" + CitationAliasPrefix, completion.Answer);
         Assert.Equal(220, completion.Usage!.TotalTokens);
         Assert.Equal(330, question.BudgetStatus.ActualTotalTokens);
         Assert.Equal(3, question.BudgetStatus.StartedRequests);
@@ -133,6 +145,7 @@ public sealed class HarnessNativeEngineIntegrationTests
         {
             throw new Xunit.Sdk.XunitException("Synthetic native image failed: " + error.Code +
                 "; upstream calls=" + fixture.Provider.Calls + "; budget=" + question.BudgetStatus +
+                "; mock failure=" + fixture.Provider.Failure +
                 "; native diagnostics=" + fixture.Host.NativeFailure);
         }
 
@@ -178,8 +191,18 @@ public sealed class HarnessNativeEngineIntegrationTests
         using var asset = new HarnessImageAsset(hash, "attachment_" + hash + "_1", "image/png", png, 512, "合成图像");
         fixture.Provider.ExpectedImageHash = hash;
         await using var question = await fixture.Client.BeginQuestionAsync(fixture.Options() with { Assets = [asset] }, timeout.Token);
-        var answer = await question.CompleteAsync(new(LocalAiDefaults.PreferredModelId, "Read synthetic material only.",
-            [new(asset.SourceEvidenceId, CurrentMaterial)]) { ReasoningEffort = "low", MaximumOutputTokens = 256 }, timeout.Token);
+        AiCompletion answer;
+        try
+        {
+            answer = await question.CompleteAsync(new(LocalAiDefaults.PreferredModelId, "Read synthetic material only.",
+                [new(asset.SourceEvidenceId, CurrentMaterial)]) { ReasoningEffort = "low", MaximumOutputTokens = 256 }, timeout.Token);
+        }
+        catch (LocalAiException error)
+        {
+            throw new Xunit.Sdk.XunitException("Synthetic native Responses image failed: " + error.Code +
+                "; upstream calls=" + fixture.Provider.Calls + "; mock failure=" + fixture.Provider.Failure +
+                "; native diagnostics=" + fixture.Host.NativeFailure);
+        }
         Assert.Equal(AiCompletionStatus.Completed, answer.Status);
         Assert.Contains("[message_id:" + asset.SourceEvidenceId + "]", answer.Answer);
         Assert.True(fixture.Provider.SawAuthorizedImage);
@@ -187,18 +210,90 @@ public sealed class HarnessNativeEngineIntegrationTests
         Assert.Equal(1, fixture.Provider.Calls);
     }
 
-    private enum Scenario { CompactAndRead, Image, BudgetDenied, Responses }
+    [HarnessNativeTheory]
+    [InlineData(false, NativeStreamOutcome.MissingUsage, 0L)]
+    [InlineData(true, NativeStreamOutcome.MissingUsage, 0L)]
+    [InlineData(false, NativeStreamOutcome.MissingTerminal, 0L)]
+    [InlineData(true, NativeStreamOutcome.MissingTerminal, 0L)]
+    [InlineData(false, NativeStreamOutcome.Disconnected, 0L)]
+    [InlineData(true, NativeStreamOutcome.Disconnected, 0L)]
+    [InlineData(false, NativeStreamOutcome.MissingUsage, 500_000L)]
+    [InlineData(true, NativeStreamOutcome.MissingUsage, 500_000L)]
+    public async Task NativeFinalReplyWithoutUsageHonorsTerminalAndQuestionLimit(
+        bool responses, NativeStreamOutcome stream, long tokenLimit)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(3));
+        var scenario = responses ? Scenario.ResponsesReply : Scenario.ChatReply;
+        await using var fixture = await NativeFixture.CreateAsync(scenario, timeout.Token, stream);
+        var model = Assert.Single(await fixture.Client.GetModelsAsync(timeout.Token)).Id;
+        var options = fixture.Options() with { TokenLimit = tokenLimit };
+        await using var question = await fixture.Client.BeginQuestionAsync(options, timeout.Token);
+        const string sourceId = "synthetic_native_unknown_usage";
+        var request = new AiRequest(model, "Read the selected synthetic material.",
+            [new(sourceId, CurrentMaterial)])
+        { ReasoningEffort = options.ReasoningEffort, MaximumOutputTokens = 256 };
+
+        var expectComplete = stream == NativeStreamOutcome.MissingUsage && tokenLimit == 0;
+        if (expectComplete)
+        {
+            AiCompletion completion;
+            try { completion = await question.CompleteStreamingAsync(request, cancellationToken: timeout.Token); }
+            catch (LocalAiException error)
+            {
+                throw new Xunit.Sdk.XunitException("Synthetic native answer without usage failed: " + error.Code +
+                    "; upstream calls=" + fixture.Provider.Calls + "; budget=" + question.BudgetStatus +
+                    "; mock failure=" + fixture.Provider.Failure +
+                    "; native diagnostics=" + fixture.Host.NativeFailure);
+            }
+            Assert.Equal(AiCompletionStatus.Completed, completion.Status);
+            Assert.Equal(Answer + " [message_id:" + sourceId + "]", completion.Answer.Trim());
+            Assert.Null(completion.Usage);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<LocalAiException>(() =>
+                question.CompleteStreamingAsync(request, cancellationToken: timeout.Token));
+        }
+
+        Assert.Null(fixture.Provider.Failure);
+        Assert.Equal(1, fixture.Provider.StreamResponses);
+        Assert.Equal(stream == NativeStreamOutcome.Disconnected ? 1 : 0, fixture.Provider.Interruptions);
+        var budget = question.BudgetStatus;
+        Assert.Equal(HarnessBudgetState.UsageUnknown, budget.State);
+        Assert.Equal(expectComplete, budget.HasCompletedReplyWithUnknownUsage);
+        Assert.Equal(tokenLimit, budget.TokenLimit);
+        Assert.Null(budget.ActualUsage);
+        Assert.Equal(0, budget.UsageReportedRequests);
+        Assert.Equal(0, budget.PendingReservationTokens);
+        Assert.True(budget.UncertainReservedTokens > 0);
+        Assert.Equal(1, budget.StartedRequests);
+        var calls = fixture.Provider.Calls;
+        Assert.Equal(1, calls);
+        Assert.Single(fixture.Host.Profiles);
+
+        await Assert.ThrowsAsync<LocalAiException>(() =>
+            question.CompleteStreamingAsync(request with { Question = "A distinct request in the same synthetic question." },
+                cancellationToken: timeout.Token));
+        Assert.Equal(calls, fixture.Provider.Calls);
+        Assert.Equal(1, question.BudgetStatus.StartedRequests);
+    }
+
+    public enum NativeStreamOutcome { ReportedUsage, MissingUsage, MissingTerminal, Disconnected }
+
+    private enum Scenario { CompactAndRead, Image, BudgetDenied, Responses, ChatReply, ResponsesReply }
+
+    private static bool UsesResponses(Scenario scenario) => scenario is Scenario.Responses or Scenario.ResponsesReply;
 
     private sealed class NativeFixture : IAsyncDisposable
     {
         private readonly Guid _scope = Guid.NewGuid();
         private readonly string _chat = "synthetic-native-" + Guid.NewGuid().ToString("N");
-        private NativeFixture(Scenario scenario)
+        private NativeFixture(Scenario scenario, NativeStreamOutcome stream)
         {
-            _provider = scenario == Scenario.Responses ? "codex" : "qwen";
-            _model = scenario == Scenario.Responses ? LocalAiDefaults.PreferredModelId : QwenAiDefaults.ModelId;
+            _provider = UsesResponses(scenario) ? "codex" : "qwen";
+            _model = UsesResponses(scenario) ? LocalAiDefaults.PreferredModelId : QwenAiDefaults.ModelId;
             Catalog = new(_model);
-            Provider = new(scenario);
+            Provider = new(scenario, stream);
             var dummy = "synthetic-native-gateway-" + Guid.NewGuid().ToString("N");
             var materialToken = "synthetic-native-material-" + Guid.NewGuid().ToString("N");
             Gateway = new(new(generation => generation == _scope), (binding, kind) =>
@@ -221,12 +316,13 @@ public sealed class HarnessNativeEngineIntegrationTests
         internal RecordingHost Host { get; }
         internal HarnessLocalAiClient Client { get; }
         internal HarnessQuestionOptions Options() => new(_scope, _model, _provider == "codex" ? "low" : "none", NativeChatId: _chat, MaximumOutputTokens: 256);
-        internal static async Task<NativeFixture> CreateAsync(Scenario scenario, CancellationToken token)
+        internal static async Task<NativeFixture> CreateAsync(Scenario scenario, CancellationToken token,
+            NativeStreamOutcome stream = NativeStreamOutcome.ReportedUsage)
         {
             Assert.Equal("1.19.4-qqai.3", HarnessEngineArtifact.Version);
             await using var executable = File.OpenRead(HarnessEngineArtifact.ExecutablePath);
             Assert.Equal(HarnessEngineArtifact.Sha256, Convert.ToHexString(await SHA256.HashDataAsync(executable, token)));
-            var fixture = new NativeFixture(scenario);
+            var fixture = new NativeFixture(scenario, stream);
             try
             {
                 await fixture.Gateway.StartAsync(token);
@@ -353,11 +449,15 @@ public sealed class HarnessNativeEngineIntegrationTests
         public ValueTask DisposeAsync() => engine.DisposeAsync();
     }
 
-    private sealed class MockProvider(Scenario scenario) : HttpMessageHandler
+    private sealed class MockProvider(Scenario scenario, NativeStreamOutcome stream) : HttpMessageHandler
     {
         internal const string Credential = "sk-synthetic-native-harness-never-a-real-key";
         private int _calls;
         internal int Calls => Volatile.Read(ref _calls);
+        private int _streamResponses, _interruptions;
+        internal int StreamResponses => Volatile.Read(ref _streamResponses);
+        internal int Interruptions => Volatile.Read(ref _interruptions);
+        internal string? Failure { get; private set; }
         internal bool SawCompaction;
         internal bool SawDerivedMemoryInCurrentRequest;
         internal bool SawActualMaterialToolResult;
@@ -366,7 +466,19 @@ public sealed class HarnessNativeEngineIntegrationTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
         {
             var call = Interlocked.Increment(ref _calls);
-            if (scenario == Scenario.Responses)
+            try { return await CreateResponseAsync(request, call, token); }
+            catch (Exception error) when (error is Xunit.Sdk.XunitException or JsonException or
+                KeyNotFoundException or InvalidOperationException)
+            {
+                // Only this fixture's synthetic fields can appear in these assertion details.
+                Failure = error.GetType().Name + ": " + error.Message;
+                throw;
+            }
+        }
+
+        private async Task<HttpResponseMessage> CreateResponseAsync(HttpRequestMessage request, int call, CancellationToken token)
+        {
+            if (UsesResponses(scenario))
             {
                 Assert.Equal(HarnessProviderGateway.GetApprovedEndpoint("codex", HarnessProviderRequestKind.Responses), request.RequestUri);
                 Assert.Equal(new string('A', 64), request.Headers.Authorization!.Parameter);
@@ -374,32 +486,47 @@ public sealed class HarnessNativeEngineIntegrationTests
                 var body = captured.RootElement;
                 Assert.Equal(LocalAiDefaults.PreferredModelId, body.GetProperty("model").GetString());
                 Assert.False(body.GetProperty("store").GetBoolean());
-                Assert.Equal(256, body.GetProperty("max_output_tokens").GetInt32());
-                var alias = Regex.Match(body.GetRawText(), @"q[0-9a-f]{12}_1").Value;
+                Assert.False(body.TryGetProperty("max_output_tokens", out _));
+                var alias = Regex.Match(body.GetRawText(), CitationAliasPrefix + "1").Value;
                 Assert.NotEmpty(alias);
-                var nativeImage = body.GetProperty("input").EnumerateArray()
-                    .Where(item => item.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
-                    .SelectMany(item => item.GetProperty("content").EnumerateArray())
-                    .Single(item => item.TryGetProperty("type", out var type) && type.GetString() == "input_image");
-                var imageUrl = nativeImage.GetProperty("image_url").GetString()!;
-                var imageBytes = Convert.FromBase64String(imageUrl[(imageUrl.IndexOf(',') + 1)..]);
-                Assert.Equal(ExpectedImageHash, Convert.ToHexString(SHA256.HashData(imageBytes)));
-                SawAuthorizedImage = true;
+                if (scenario == Scenario.Responses)
+                {
+                    var nativeImage = body.GetProperty("input").EnumerateArray()
+                        .Where(item => item.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.Array)
+                        .SelectMany(item => item.GetProperty("content").EnumerateArray())
+                        .Single(item => item.TryGetProperty("type", out var type) && type.GetString() == "input_image");
+                    var imageUrl = nativeImage.GetProperty("image_url").GetString()!;
+                    var imageBytes = Convert.FromBase64String(imageUrl[(imageUrl.IndexOf(',') + 1)..]);
+                    Assert.Equal(ExpectedImageHash, Convert.ToHexString(SHA256.HashData(imageBytes)));
+                    SawAuthorizedImage = true;
+                }
                 var responseText = Answer + " [message_id:" + alias + "]";
                 var item = new { id = "msg_synthetic_response", type = "message", role = "assistant", status = "completed",
                     content = new[] { new { type = "output_text", text = responseText, annotations = Array.Empty<object>() } } };
-                var events = new object[]
+                var events = new List<object>
                 {
                     new { type = "response.created", sequence_number = 0, response = new { id = "resp_synthetic", created_at = 1L, model = LocalAiDefaults.PreferredModelId, status = "in_progress" } },
                     new { type = "response.output_item.added", sequence_number = 1, output_index = 0, item = new { id = item.id, type = "message", role = "assistant", status = "in_progress", content = Array.Empty<object>() } },
                     new { type = "response.content_part.added", sequence_number = 2, item_id = item.id, output_index = 0, content_index = 0, part = new { type = "output_text", text = "", annotations = Array.Empty<object>() } },
                     new { type = "response.output_text.delta", sequence_number = 3, item_id = item.id, output_index = 0, content_index = 0, delta = responseText },
                     new { type = "response.output_text.done", sequence_number = 4, item_id = item.id, output_index = 0, content_index = 0, text = responseText },
-                    new { type = "response.output_item.done", sequence_number = 5, output_index = 0, item },
-                    new { type = "response.completed", sequence_number = 6, response = new { id = "resp_synthetic", created_at = 1L, model = LocalAiDefaults.PreferredModelId,
-                        status = "completed", output = new[] { item }, usage = new { input_tokens = 100, output_tokens = 10, total_tokens = 110 } } }
+                    new { type = "response.output_item.done", sequence_number = 5, output_index = 0, item }
                 };
-                return new(HttpStatusCode.OK) { Content = new StringContent(string.Join("", events.Select(value => "data: " + JsonSerializer.Serialize(value) + "\n\n")), Encoding.UTF8, "text/event-stream") };
+                if (stream is NativeStreamOutcome.ReportedUsage or NativeStreamOutcome.MissingUsage)
+                {
+                    var response = new Dictionary<string, object>
+                    {
+                        ["id"] = "resp_synthetic",
+                        ["created_at"] = 1L,
+                        ["model"] = LocalAiDefaults.PreferredModelId,
+                        ["status"] = "completed",
+                        ["output"] = new[] { item }
+                    };
+                    if (stream == NativeStreamOutcome.ReportedUsage)
+                        response["usage"] = new { input_tokens = 100, output_tokens = 10, total_tokens = 110 };
+                    events.Add(new { type = "response.completed", sequence_number = 6, response });
+                }
+                return StreamResponse(string.Concat(events.Select(Chunk)));
             }
             Assert.Equal(HarnessProviderGateway.GetApprovedEndpoint("qwen", HarnessProviderRequestKind.ChatCompletions), request.RequestUri);
             Assert.Equal(Credential, request.Headers.Authorization!.Parameter);
@@ -423,7 +550,7 @@ public sealed class HarnessNativeEngineIntegrationTests
             else
             {
                 Assert.NotEqual(Scenario.BudgetDenied, scenario);
-                var alias = Regex.Match(raw, @"q[0-9a-f]{12}_1").Value;
+                var alias = Regex.Match(raw, CitationAliasPrefix + "1").Value;
                 Assert.NotEmpty(alias);
                 if (scenario == Scenario.Image)
                 {
@@ -436,6 +563,10 @@ public sealed class HarnessNativeEngineIntegrationTests
                     var bytes = Convert.FromBase64String(uri[prefix.Length..]);
                     Assert.Equal(ExpectedImageHash, Convert.ToHexString(SHA256.HashData(bytes)));
                     SawAuthorizedImage = true;
+                    delta = new { content = Answer + " [message_id:" + alias + "]" };
+                }
+                else if (scenario == Scenario.ChatReply)
+                {
                     delta = new { content = Answer + " [message_id:" + alias + "]" };
                 }
                 else if (call == 2)
@@ -461,14 +592,40 @@ public sealed class HarnessNativeEngineIntegrationTests
                     delta = new { content = Answer + " [message_id:" + alias + "]" };
                 }
             }
-            static string Chunk(object value) => "data: " + JsonSerializer.Serialize(value) + "\n\n";
             var text = Chunk(new { id = "chatcmpl_native_synthetic_" + call, @object = "chat.completion.chunk", created = 1, model = QwenAiDefaults.ModelId,
                 choices = new[] { new { index = 0, delta, finish_reason = (string?)null } } }) +
                 Chunk(new { id = "chatcmpl_native_synthetic_" + call, @object = "chat.completion.chunk", created = 1, model = QwenAiDefaults.ModelId,
-                    choices = new[] { new { index = 0, delta = new { }, finish_reason = finish } } }) +
-                Chunk(new { id = "chatcmpl_native_synthetic_" + call, @object = "chat.completion.chunk", created = 1, model = QwenAiDefaults.ModelId,
-                    choices = Array.Empty<object>(), usage = new { prompt_tokens = 100, completion_tokens = 10, total_tokens = 110 } }) + "data: [DONE]\n\n";
-            return new(HttpStatusCode.OK) { Content = new StringContent(text, Encoding.UTF8, "text/event-stream") };
+                    choices = new[] { new { index = 0, delta = new { }, finish_reason = finish } } });
+            if (stream == NativeStreamOutcome.ReportedUsage)
+                text += Chunk(new { id = "chatcmpl_native_synthetic_" + call, @object = "chat.completion.chunk", created = 1,
+                    model = QwenAiDefaults.ModelId, choices = Array.Empty<object>(),
+                    usage = new { prompt_tokens = 100, completion_tokens = 10, total_tokens = 110 } });
+            if (stream is NativeStreamOutcome.ReportedUsage or NativeStreamOutcome.MissingUsage)
+                text += "data: [DONE]\n\n";
+            return StreamResponse(text);
+        }
+
+        private static string Chunk(object value) => "data: " + JsonSerializer.Serialize(value) + "\n\n";
+
+        private HttpResponseMessage StreamResponse(string text)
+        {
+            Interlocked.Increment(ref _streamResponses);
+            HttpContent content = stream == NativeStreamOutcome.Disconnected
+                ? new StreamContent(new InterruptedReadStream(Encoding.UTF8.GetBytes(text),
+                    () => Interlocked.Increment(ref _interruptions)))
+                : new StringContent(text, Encoding.UTF8);
+            content.Headers.ContentType = new MediaTypeHeaderValue("text/event-stream");
+            return new(HttpStatusCode.OK) { Content = content };
+        }
+
+        private sealed class InterruptedReadStream(byte[] bytes, Action recordInterruption) : MemoryStream(bytes, writable: false)
+        {
+            public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+            {
+                if (Position != Length) return base.ReadAsync(buffer, cancellationToken);
+                recordInterruption();
+                return ValueTask.FromException<int>(new IOException("Synthetic provider disconnected before the terminal event."));
+            }
         }
     }
 }

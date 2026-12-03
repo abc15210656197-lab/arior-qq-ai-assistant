@@ -30,7 +30,7 @@ public sealed partial class HarnessMaterialMcpServer
         var set = Own(handle);
         lock (set.Sync)
         {
-            Check(set);
+            Check(set, checkModelTools: false);
             return set.Web?.Delivered.Values.ToArray() ?? [];
         }
     }

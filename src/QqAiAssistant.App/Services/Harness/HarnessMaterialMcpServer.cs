@@ -55,6 +55,7 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
         internal Lock Sync { get; } = new();
         internal CancellationTokenSource Cancellation { get; } = new();
         internal bool Revoked;
+        internal Func<bool>? ModelToolsAllowed;
         // Set for a Codex CLI turn: its model requests bypass the gateway, so read tools return the image itself.
         internal bool InlineImages;
     }
@@ -152,6 +153,9 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
             Check(state); _sets[handle.Id] = state; return handle;
         }
     }
+    internal void BindModelRequestState(HarnessMaterialSetHandle handle, Func<bool> modelToolsAllowed) =>
+        Own(handle).ModelToolsAllowed = modelToolsAllowed;
+
     public void Revoke(HarnessMaterialSetHandle handle)
     {
         ValidateOwner(handle);
@@ -420,13 +424,14 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
         }
         else if (node.ValueKind == JsonValueKind.Array) foreach (var item in node.EnumerateArray()) Unique(item);
     }
-    private void Check(SetState set)
+    private void Check(SetState set, bool checkModelTools = true)
     {
         bool active;
         try
         {
             active = !set.Revoked && (set.Lifetime is { } lifetime
-                ? !lifetime.IsCancellationRequested : _scopeIsActive(set.Handle.ScopeGeneration));
+                ? !lifetime.IsCancellationRequested : _scopeIsActive(set.Handle.ScopeGeneration)) &&
+                (!checkModelTools || set.ModelToolsAllowed?.Invoke() != false);
         }
         catch { active = false; }
         if (!active) throw new HarnessMaterialReadException("material_scope_revoked");

@@ -63,6 +63,7 @@ public sealed record HarnessQuestionBudgetStatus(HarnessBudgetState State, long 
     public int ContextWindowTokens { get; init; }
     public long? CurrentContextTokens { get; init; }
     public bool ContextUsageIsEstimated { get; init; }
+    public bool HasCompletedReplyWithUnknownUsage { get; init; }
     internal string? ProviderFailureCode { get; init; }
     public long ActualTotalTokens => ActualUsage?.TotalTokens ?? 0;
     public long RemainingTokens
@@ -113,6 +114,7 @@ public sealed class HarnessQuestionLease
     internal long Uncertain;
     internal long LastReservation;
     internal int Started;
+    internal bool HasCompletedReplyWithUnknownUsage;
     internal string? ProviderFailureCode;
 }
 
@@ -234,7 +236,7 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
         call.CancellationToken.ThrowIfCancellationRequested();
     }
 
-    internal void Complete(HarnessBudgetCall call, AiTokenUsage? usage)
+    internal void Complete(HarnessBudgetCall call, AiTokenUsage? usage, bool missingUsageOnFinalReply)
     {
         var lease = call.Lease;
         try
@@ -243,12 +245,23 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
             {
                 if (call.Finished || !ReferenceEquals(lease.Active, call) || !call.Sent)
                     throw Error(lease, "harness_question_closed");
+                var preserveReply = usage is null && missingUsageOnFinalReply && lease.Binding.TokenLimit == 0;
+                if (preserveReply)
+                {
+                    call.CancellationToken.ThrowIfCancellationRequested();
+                    EnsureOpenAndScoped(lease);
+                }
                 call.Finished = true;
                 lease.Active = null;
                 if (!ValidUsage(usage))
                 {
                     lease.Uncertain = checked(lease.Uncertain + call.Reservation);
                     if (lease.State != HarnessBudgetState.Revoked) lease.State = HarnessBudgetState.UsageUnknown;
+                    if (preserveReply)
+                    {
+                        lease.HasCompletedReplyWithUnknownUsage = true;
+                        return;
+                    }
                     throw Error(lease, "harness_usage_unknown");
                 }
                 lease.Usage.Add(usage);
@@ -337,6 +350,7 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
         ContextWindowTokens = HarnessModelContextPolicy.Window(lease.Binding.Provider, lease.Binding.Model),
         CurrentContextTokens = lease.Active?.Reservation ?? (lease.Uncertain != 0 ? null : lease.LatestUsage?.TotalTokens),
         ContextUsageIsEstimated = lease.Active is not null,
+        HasCompletedReplyWithUnknownUsage = lease.HasCompletedReplyWithUnknownUsage,
         ProviderFailureCode = lease.ProviderFailureCode
     };
     private static HarnessQuestionBudgetException Error(HarnessQuestionLease lease, string code) => new(code, Snapshot(lease));
@@ -358,7 +372,9 @@ public sealed class HarnessBudgetCall : IDisposable, IAsyncDisposable
     internal bool Sent;
     internal bool Finished;
     public void MarkSent() => _owner.MarkSent(this);
-    public void Complete(AiTokenUsage? usage) => _owner.Complete(this, usage);
+    public void Complete(AiTokenUsage? usage) => Complete(usage, missingUsageOnFinalReply: false);
+    internal void Complete(AiTokenUsage? usage, bool missingUsageOnFinalReply) =>
+        _owner.Complete(this, usage, missingUsageOnFinalReply);
     internal void RejectedByProvider() => _owner.RejectedByProvider(this);
     public void Dispose() => _owner.Abandon(this);
     public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }

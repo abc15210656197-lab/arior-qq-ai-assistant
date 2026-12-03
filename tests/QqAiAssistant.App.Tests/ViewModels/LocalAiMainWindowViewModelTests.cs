@@ -39,6 +39,39 @@ public sealed class LocalAiMainWindowViewModelTests
         Assert.Equal("课程", Assert.Single(test.ViewModel.ChatTurns).Question);
     }
 
+    [Theory]
+    [InlineData(0L, false, true)]
+    [InlineData(0L, true, false)]
+    [InlineData(500_000L, false, false)]
+    public async Task OnlyCompletedQuestionWithAnOmittedUsageReceiptAndNoCumulativeLimitIsDisplayed(
+        long limit, bool invalidUsage, bool displayed)
+    {
+        using var test = new Fixture();
+        test.ViewModel.ConfigureAiBudgetPreferences(limit, null);
+        await PrepareAsync(test);
+        test.Client.CompletionHandler = (_, _) => Task.FromResult(new AiCompletion("合成回答", AiCompletionStatus.Completed, "stop")
+        {
+            HasInvalidTokenUsage = invalidUsage
+        });
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        Assert.Equal(1, test.Client.CompletionCalls);
+        if (displayed)
+        {
+            var turn = Assert.Single(test.ViewModel.ChatTurns);
+            Assert.Equal("合成回答", turn.Answer);
+            Assert.Equal(1, turn.ModelRequests);
+            Assert.Equal(0, turn.UsageReportedRequests);
+            Assert.Contains("用量未知", turn.CompletionSummary, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Empty(test.ViewModel.ChatTurns);
+            Assert.True(test.ViewModel.HasRecoverableAiDraft);
+        }
+    }
+
     [Fact]
     public async Task FailedQuestionIsRecoverableButNeverOverwritesANewerDraft()
     {

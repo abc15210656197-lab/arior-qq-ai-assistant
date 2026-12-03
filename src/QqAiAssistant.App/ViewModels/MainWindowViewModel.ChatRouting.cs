@@ -27,13 +27,14 @@ public sealed partial class MainWindowViewModel
     {
         token.ThrowIfCancellationRequested();
         if (generation is { } active) _chatScopeManager!.GetActive(active);
-        budget?.Reserve(request);
+        var reservation = budget?.Reserve(request);
         try
         {
             var response = progress is not null && client is IStreamingLocalAiClient streaming
                 ? await streaming.CompleteStreamingAsync(request, progress, token)
                 : await client.CompleteAsync(request, token);
-            budget?.Complete(response.Usage);
+            if (reservation is { } handle)
+                budget!.CompleteResponse(handle, response, mayDeliverWithoutUsage: !request.IsChatRouting);
             token.ThrowIfCancellationRequested();
             if (generation is { } current) _chatScopeManager!.GetActive(current);
             return response;

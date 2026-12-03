@@ -20,9 +20,10 @@ public sealed partial class FullReadAiService
     private async Task<ArrangementResult> ArrangeAsync(string model, FullReadPlan plan,
         IReadOnlyList<FullReadFinding> findings, IReadOnlyList<FullReadFindingSection> localSections,
         int originalReadParts, string? reasoningEffort, int maxConcurrency, CompleteArrangement complete,
-        Action<int, int>? progress, CancellationToken cancellationToken)
+        Action<int, int>? progress, CancellationToken cancellationToken, Func<bool>? shouldUseLocalArrangement = null)
     {
         if (originalReadParts <= 1 || findings.Count <= 1) return new(localSections, [], []);
+        if (shouldUseLocalArrangement?.Invoke() == true) return new(localSections, [], []);
 
         var stopwatch = Stopwatch.StartNew();
         var includeOverview = FullReadFindings.ShouldBuildOverview(originalReadParts, findings.Count);
@@ -55,8 +56,13 @@ public sealed partial class FullReadAiService
         async ValueTask ArrangeGroupAsync(int groupIndex, CancellationToken token)
         {
             EnsureCurrent(plan, token);
-            progress?.Invoke(groupIndex + 1, groups.Count);
             var group = groups[groupIndex];
+            if (shouldUseLocalArrangement?.Invoke() == true)
+            {
+                arranged[groupIndex] = Fallback();
+                return;
+            }
+            progress?.Invoke(groupIndex + 1, groups.Count);
             var request = ArrangementRequest(model, plan, group, reasoningEffort, includeOverview);
             // Packing uses the section-only request. The optional overview never adds more turns.
             var fits = Fits(request);
@@ -77,6 +83,12 @@ public sealed partial class FullReadAiService
                 Interlocked.Increment(ref requests);
                 Interlocked.Add(ref tokens, response.Usage?.TotalTokens ?? 0);
                 arranged[groupIndex] = FullReadFindings.ParseArrangement(response.Answer, group, request.IncludeFullReadOverview);
+            }
+            catch (AiQuestionBudgetException exception) when (exception.Code == "full_read_token_usage_unknown" &&
+                shouldUseLocalArrangement?.Invoke() == true)
+            {
+                EnsureCurrent(plan, token);
+                arranged[groupIndex] = Fallback();
             }
             catch (LocalAiException exception) when (exception.Code == "full_read_invalid_arrangement" ||
                 (includeOverview && exception.Code is "full_read_input_too_large" or "full_read_output_limit" or "full_read_invalid_response"))

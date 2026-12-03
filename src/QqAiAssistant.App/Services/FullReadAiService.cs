@@ -409,12 +409,22 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             var batchResults = new BatchReadResult[plannedCount];
             if (usedParallelBatches)
             {
+                AiQuestionBudgetException? unknownUsageStop = null;
                 await Parallel.ForEachAsync(Enumerable.Range(0, plannedCount),
                     new ParallelOptions
                     {
                         MaxDegreeOfParallelism = Math.Min(plannedCount, maxConcurrency),
                         CancellationToken = cancellationToken
-                    }, ReadPreparedBatchAsync).ConfigureAwait(false);
+                    }, async (index, token) =>
+                    {
+                        if (Volatile.Read(ref unknownUsageStop) is not null) return;
+                        try { await ReadPreparedBatchAsync(index, token).ConfigureAwait(false); }
+                        catch (AiQuestionBudgetException error) when (error.Code == "full_read_token_usage_unknown")
+                        {
+                            Interlocked.CompareExchange(ref unknownUsageStop, error, null);
+                        }
+                    }).ConfigureAwait(false);
+                if (unknownUsageStop is not null) throw unknownUsageStop;
             }
             else
             {
@@ -465,7 +475,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         var arrangement = await ArrangeAsync(model, plan, findings, sections, originalReadParts,
             execution.ReasoningEffort, maxConcurrency, CompleteCheckedAsync,
             (index, count) => progress?.Report(new FullReadProgress(processedMessages, totalUnits, index, count, "reducing")),
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken, CanUseLocalAnswerAfterUnknownUsage).ConfigureAwait(false);
         var noFindingsAnswerMs = 0L;
         var noFindingsAnswerRequests = 0;
         if (findings.Count == 0 && !isStandaloneSummary)
@@ -576,6 +586,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             async ValueTask EmitAsync(FullReadPlan stagePlan, FullReadBatch batch, CancellationToken token)
             {
                 EnsureCurrent(stagePlan, token);
+                Volatile.Read(ref firstFailure)?.Throw();
                 if (batch.Index != sealedCount + 1) throw Error("invalid_plan");
                 if (batch.Index > MaximumModelRequests) throw Error("resource_limit");
                 plan ??= stagePlan;
@@ -676,7 +687,13 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                     if (batchIndex > 0 && exception is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
                         ReportReadProgress(batchIndex, "batch_failed", FullReadProgressKind.BatchFailed);
                 }
-                finally { stop.Cancel(); }
+                finally
+                {
+                    // The budget already gates every new dispatch. Let requests that were already sent
+                    // report their receipts before the failed/incomplete result is recorded.
+                    if (exception is not AiQuestionBudgetException { Code: "full_read_token_usage_unknown" })
+                        stop.Cancel();
+                }
             }
 
             void CloseOpenSource()
@@ -757,6 +774,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         async Task<string?> ComposeNoFindingsAnswerAsync()
         {
             EnsureCurrent(plan, cancellationToken);
+            if (CanUseLocalAnswerAfterUnknownUsage()) return null;
             var harnessSession = _client as IHarnessQuestionSession;
             var harnessStatus = harnessSession?.BudgetStatus;
             var requestsBeforeComposition = requestCount;
@@ -815,6 +833,9 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 noFindingsAnswerNotice = "模型未能给出可用答复，已根据分段检查结果显示本地结论。";
             return answer;
         }
+
+        bool CanUseLocalAnswerAfterUnknownUsage() => budget?.HasVerifiedCompletionWithUnknownUsage == true ||
+            _client is IHarnessQuestionSession { BudgetStatus.HasCompletedReplyWithUnknownUsage: true };
 
         async Task<(AiCompletion Completion, long ElapsedMs)> CompleteTimedAsync(AiRequest request, int batchIndex,
             int batchCount, CancellationToken localToken)
@@ -1123,23 +1144,26 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             try
             {
                 EnsureCurrent(plan, localToken);
-                dispatched = true;
+                Action? reportDispatch = null;
                 if (progress is not null)
-                {
-                    Action? reportDispatch = request.FullReadResponse switch
+                    reportDispatch = request.FullReadResponse switch
                     {
                         FullReadResponseKind.Findings when batchIndex > 0 && !request.IsQuoteRepair => ReportExtractionDispatch,
                         FullReadResponseKind.Arrangement or FullReadResponseKind.NoFindingsAnswer => ReportArrangementDispatch,
                         _ => null
                     };
-                    if (reportDispatch is not null)
-                    {
-                        if (_client is IReportsFullReadBatchDispatch)
-                            request = request with { OnFullReadBatchDispatched = reportDispatch };
-                        else
-                            reportDispatch();
-                    }
+                if (_client is IReportsFullReadBatchDispatch && (budget is not null || reportDispatch is not null))
+                    request = request with { OnFullReadBatchDispatched = OnDispatch };
+                else
+                    OnDispatch();
+
+                void OnDispatch()
+                {
+                    budget?.EnsureCanDispatch();
+                    dispatched = true;
+                    reportDispatch?.Invoke();
                 }
+
                 if (_client is IStreamingLocalAiClient streaming)
                 {
                     var accepting = 1;
@@ -1167,6 +1191,12 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 }
                 else completion = await _client.CompleteAsync(request, localToken).ConfigureAwait(false);
             }
+            catch (AiQuestionBudgetException)
+            {
+                if (!dispatched) ReleaseUndispatched();
+                else if (budgetHandle is { } failedHandle) budget?.MarkInterrupted(failedHandle);
+                throw;
+            }
             catch (OperationCanceledException)
             {
                 if (!dispatched)
@@ -1177,7 +1207,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             }
             catch (LocalAiException exception)
             {
-                if (exception.RejectedBeforeDispatch)
+                if (exception.RejectedBeforeDispatch || !dispatched)
                     ReleaseUndispatched();
                 else if (budgetHandle is { } failedHandle)
                     budget?.MarkInterrupted(failedHandle);
@@ -1205,7 +1235,8 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                     read.ReportedInputTokens += inputTokens;
                 }
             }
-            if (budgetHandle is { } completedHandle) budget?.Complete(completedHandle, completion?.Usage);
+            if (budgetHandle is { } completedHandle)
+                budget!.CompleteResponse(completedHandle, completion, mayDeliverWithoutUsage: completion?.DroppedCitations == 0);
             return EnsureCompleted(completion);
 
             void ReportExtractionDispatch()

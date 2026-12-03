@@ -25,14 +25,15 @@ internal static class AiCompletionParser
         if (finishReason is "tool_calls" or "function_call") throw error("unsupported_response");
         var answer = OptionalString(message, "content", MaximumAnswerCharacters, error)?.Trim() ?? string.Empty;
         var refusal = OptionalString(message, "refusal", MaximumAnswerCharacters, error);
+        var usage = AiTokenUsage.ReadOptional(response, out var invalidUsage);
         token.ThrowIfCancellationRequested();
         if (finishReason == "content_filter" || !string.IsNullOrWhiteSpace(refusal))
             return new AiCompletion("模型未提供可用回答；请缩小问题或更换问题。", AiCompletionStatus.Refused,
-                finishReason == "content_filter" ? "content_filter" : "refusal") { Usage = AiTokenUsage.ReadOptional(response) };
+                finishReason == "content_filter" ? "content_filter" : "refusal") { Usage = usage, HasInvalidTokenUsage = invalidUsage };
         if (finishReason is not "stop" and not "length") throw error("unsupported_response");
         if (string.IsNullOrWhiteSpace(answer)) throw error("empty_response");
         return new AiCompletion(answer, finishReason == "stop" ? AiCompletionStatus.Completed :
-            AiCompletionStatus.Incomplete, finishReason) { Usage = AiTokenUsage.ReadOptional(response) };
+            AiCompletionStatus.Incomplete, finishReason) { Usage = usage, HasInvalidTokenUsage = invalidUsage };
     }
 
     private static JsonElement RequiredProperty(JsonElement value, string name, Func<string, LocalAiException> error)

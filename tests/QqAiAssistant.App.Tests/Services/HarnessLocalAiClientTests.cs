@@ -183,6 +183,43 @@ public sealed partial class HarnessLocalAiClientTests
     }
 
     [Fact]
+    public async Task CompleteAnswerWithUnknownUsageIsReturnedWithoutUsingEarlierReceiptsOrStartingAnotherTurn()
+    {
+        await using var fixture = new Fixture();
+        await fixture.Client.GetModelsAsync();
+        await using var question = await fixture.Client.BeginQuestionAsync(new(fixture.Scope, Model, TokenLimit: 0));
+        var first = await question.CompleteAsync(Request());
+        Assert.Equal(15, first.Usage!.TotalTokens);
+        fixture.Upstream.OmitUsage = true;
+        fixture.Host.AfterPromptCharge = async (configuration, token) =>
+        {
+            using var http = new HttpClient(new SocketsHttpHandler { UseProxy = false });
+            http.DefaultRequestHeaders.Authorization = new("Bearer", configuration.MaterialBearerToken);
+            const string toolCall = """
+                {"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"qqai_material_list","arguments":{}}}
+                """;
+            using var content = new StringContent(toolCall, Encoding.UTF8, "application/json");
+            using var result = await http.PostAsync(configuration.MaterialServerUri, content, token);
+            Assert.Equal(HttpStatusCode.Forbidden, result.StatusCode);
+        };
+
+        var answer = await question.CompleteAsync(Request() with { Question = "本题完整回答" });
+        Assert.Equal(AiCompletionStatus.Completed, answer.Status);
+        Assert.Equal(first.Answer, answer.Answer);
+        Assert.Null(answer.Usage);
+        Assert.True(question.BudgetStatus.HasCompletedReplyWithUnknownUsage);
+        Assert.Equal(15, question.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(1, question.BudgetStatus.UsageReportedRequests);
+        Assert.Equal(2, question.BudgetStatus.StartedRequests);
+        Assert.Equal(1, fixture.Host.CheckpointSaves);
+
+        var stopped = await Assert.ThrowsAsync<LocalAiException>(() => question.CompleteAsync(Request()));
+        Assert.Equal("harness_usage_unconfirmed", stopped.Code);
+        Assert.Equal(2, fixture.Upstream.Bodies.Count);
+        Assert.Equal(2, fixture.Host.Configurations.Count);
+    }
+
+    [Fact]
     public async Task DynamicBackgroundStaysOutsideAuthorizedMaterialAndIsCountedByHarnessSizer()
     {
         await using var fixture = new Fixture();
@@ -579,6 +616,7 @@ public sealed partial class HarnessLocalAiClientTests
         internal Exception? SaveFailure, ReadFailure; internal int MemorySaves, CheckpointSaves; internal bool CancelGeneration;
         internal bool ForwardPrompt;
         internal string? OverridePrompt, ArrangementAnswer;
+        internal Func<HarnessRuntimeConfiguration, CancellationToken, Task>? AfterPromptCharge;
         public Task<IHarnessEngineClient> StartAsync(HarnessRuntimeConfiguration configuration, CancellationToken token = default)
         { Configurations.Add(configuration); return Task.FromResult<IHarnessEngineClient>(new Engine(this, configuration)); }
         public Task SaveCheckpointAsync(string checkpointId, IHarnessEngineClient engine, CancellationToken token = default) { CheckpointSaves++; return Save(); }
@@ -599,6 +637,7 @@ public sealed partial class HarnessLocalAiClientTests
             if (host.CancelGeneration) throw new OperationCanceledException(token);
             await Charge(sessionId, messageId, provider, model, token,
                 host.OverridePrompt ?? (configuration.IsolatedTextTurn || host.ForwardPrompt ? text : null));
+            if (host.AfterPromptCharge is { } after) await after(configuration, token);
             if (configuration.EnablePublicWebTools) return new("公开资料合成结果", "stop");
             if (configuration.IsolatedTextTurn)
             {
@@ -667,11 +706,13 @@ public sealed partial class HarnessLocalAiClientTests
     private sealed class Provider : HttpMessageHandler
     {
         internal ConcurrentQueue<string> Bodies { get; } = new();
+        internal bool OmitUsage;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Bodies.Enqueue(await request.Content!.ReadAsStringAsync(cancellationToken));
             return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(
+                OmitUsage ? """{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"合成结果"}}]}""" :
                 request.RequestUri!.AbsolutePath.EndsWith("/responses", StringComparison.Ordinal) ?
                     "{\"status\":\"completed\",\"usage\":{\"input_tokens\":10,\"output_tokens\":5,\"total_tokens\":15}}" :
                     "{\"choices\":[{\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}", Encoding.UTF8, "application/json") };
