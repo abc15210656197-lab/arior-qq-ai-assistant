@@ -86,7 +86,7 @@ internal sealed partial class AcademicWorkflowController
             // Read the durable local arrival times before evaluating deadlines. A late timer still
             // puts a message received before the deadline into the same quiet window.
             var receipts = capacity > 0 && allowed.Count > 0
-                ? _session.ReadAcademicRealtimeReceipts(account, capacity, allowed.Keys.ToArray()) : [];
+                ? _session.ReadAcademicRealtimeReceiptArrivals(account, capacity, allowed.Keys.ToArray()) : [];
             string[] admittedIds = [];
             lock (_gate)
             {
@@ -101,8 +101,9 @@ internal sealed partial class AcademicWorkflowController
                     {
                         var receivedBy = _clock.GetUtcNow();
                         store.EnqueueRealtimeBatch(admitted.Select(receipt =>
-                            (LiveDesktopSession.ToAcademicSource(receipt, allowed[receipt.GroupId]), receipt.FirstObservedAtUtc ?? (DateTimeOffset?)receivedBy)));
-                        admittedIds = admitted.Select(receipt => receipt.MessageId).ToArray();
+                            (LiveDesktopSession.ToAcademicSource(receipt.Message, allowed[receipt.Message.GroupId]),
+                                receipt.FirstObservedAtUtc ?? (DateTimeOffset?)receivedBy)));
+                        admittedIds = admitted.Select(receipt => receipt.Message.MessageId).ToArray();
                     }
                 }
             }

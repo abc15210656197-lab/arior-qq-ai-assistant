@@ -41,7 +41,13 @@ public sealed class ConversationArchiveTests
         using var reopened = directory.Open();
         var receipt = Assert.Single(reopened.ReadAcademicRealtimeReceipts(Account, 12));
         Assert.Equal(new(fresh.Message.MessageId, group.ScopeKey, fresh.Message.ServerTimestampUtc, fresh.Message.SenderId), receipt);
+        var arrival = Assert.Single(reopened.ReadAcademicRealtimeReceiptArrivals(Account, 12));
+        Assert.Equal(receipt, arrival.Message);
+        Assert.Equal(fresh.Message.FirstObservedAtUtc, arrival.FirstObservedAtUtc);
         Assert.Throws<InvalidOperationException>(() => reopened.ReadAcademicRealtimeReceipts("10002", 12));
+        Assert.Throws<InvalidOperationException>(() => reopened.ReadAcademicRealtimeReceiptArrivals("10002", 12));
+        Assert.Throws<InvalidOperationException>(() => reopened.CompleteAcademicRealtimeReceipts("10002", [receipt.MessageId]));
+        Assert.Equal(receipt, Assert.Single(reopened.ReadAcademicRealtimeReceipts(Account, 12)));
         reopened.CompleteAcademicRealtimeReceipts(Account, [receipt.MessageId]);
         Assert.Empty(reopened.ReadAcademicRealtimeReceipts(Account, 12));
         Assert.Equal(new[] { ordinary.Message.MessageId, fresh.Message.MessageId },

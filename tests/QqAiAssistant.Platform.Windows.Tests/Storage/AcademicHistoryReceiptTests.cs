@@ -33,10 +33,10 @@ public sealed class AcademicHistoryReceiptTests
 
         Assert.Equal(1, archive.IngestHistory([fresh], Set(fresh.Message.MessageId)).NewMessages);
         Assert.Equal(0, archive.IngestHistory([fresh], Set(fresh.Message.MessageId)).NewMessages);
-        var receipt = Assert.Single(archive.ReadAcademicRealtimeReceipts(Account, 12));
-        Assert.Equal(fresh.Message.MessageId, receipt.MessageId);
+        var receipt = Assert.Single(archive.ReadAcademicRealtimeReceiptArrivals(Account, 12));
+        Assert.Equal(fresh.Message.MessageId, receipt.Message.MessageId);
         Assert.Equal(fresh.Message.FirstObservedAtUtc, receipt.FirstObservedAtUtc);
-        archive.CompleteAcademicRealtimeReceipts(Account, [receipt.MessageId]);
+        archive.CompleteAcademicRealtimeReceipts(Account, [receipt.Message.MessageId]);
         archive.IngestHistory([fresh], Set(fresh.Message.MessageId));
         Assert.Empty(archive.ReadAcademicRealtimeReceipts(Account, 12));
     }

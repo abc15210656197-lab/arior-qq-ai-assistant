@@ -61,8 +61,9 @@ public sealed partial class LiveDesktopSession
 
     internal AcademicWorkflowStore OpenAcademicWorkflow(string accountId) => new(_archive, accountId);
 
-    internal IReadOnlyList<AcademicArchiveMessageIndex> ReadAcademicRealtimeReceipts(string accountId, int count,
-        IReadOnlyCollection<string> groupIds) => _archive.ReadAcademicRealtimeReceipts(accountId, count, groupIds);
+    internal IReadOnlyList<(AcademicArchiveMessageIndex Message, DateTimeOffset? FirstObservedAtUtc)>
+        ReadAcademicRealtimeReceiptArrivals(string accountId, int count, IReadOnlyCollection<string> groupIds) =>
+        _archive.ReadAcademicRealtimeReceiptArrivals(accountId, count, groupIds);
 
     internal void CompleteAcademicRealtimeReceipts(string accountId, IReadOnlyList<string> ids) =>
         _archive.CompleteAcademicRealtimeReceipts(accountId, ids);

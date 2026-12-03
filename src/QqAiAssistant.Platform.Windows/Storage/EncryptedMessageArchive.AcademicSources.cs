@@ -3,10 +3,7 @@ using QqAiAssistant.Search.Authorization;
 
 namespace QqAiAssistant.Platform.Windows.Storage;
 
-public sealed record AcademicArchiveMessageIndex(string MessageId, string GroupId, DateTimeOffset SentAtUtc, string SenderId)
-{
-    public DateTimeOffset? FirstObservedAtUtc { get; init; }
-}
+public sealed record AcademicArchiveMessageIndex(string MessageId, string GroupId, DateTimeOffset SentAtUtc, string SenderId);
 
 public sealed partial class EncryptedMessageArchive
 {
@@ -75,6 +72,18 @@ public sealed partial class EncryptedMessageArchive
     }
 
     public IReadOnlyList<AcademicArchiveMessageIndex> ReadAcademicRealtimeReceipts(string accountId, int limit,
+        IReadOnlyCollection<string>? groupIds = null) =>
+        ReadAcademicRealtimeReceiptRows(accountId, limit, groupIds).Select(ToAcademicIndex).ToArray();
+
+    public IReadOnlyList<(AcademicArchiveMessageIndex Message, DateTimeOffset? FirstObservedAtUtc)>
+        ReadAcademicRealtimeReceiptArrivals(string accountId, int limit, IReadOnlyCollection<string>? groupIds = null) =>
+        ReadAcademicRealtimeReceiptRows(accountId, limit, groupIds).Select(row => (
+            ToAcademicIndex(row),
+            DateTimeOffset.TryParse(row[4], System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AssumeUniversal, out var observed)
+                ? observed.ToUniversalTime() : (DateTimeOffset?)null)).ToArray();
+
+    private IReadOnlyList<string?[]> ReadAcademicRealtimeReceiptRows(string accountId, int limit,
         IReadOnlyCollection<string>? groupIds = null)
     {
         if (limit is < 1 or > 128) throw new ArgumentOutOfRangeException(nameof(limit));
@@ -88,15 +97,12 @@ public sealed partial class EncryptedMessageArchive
                 $" WHERE m.group_id IN ({string.Join(',', groups.Select(_ => '?'))})";
             var parameters = groups is null ? new object?[] { limit } : groups.Cast<object?>().Append(limit).ToArray();
             return _connection.Query($"""
-                SELECT m.id, m.group_id, m.sent_ticks, m.sender_id, json_extract(m.payload, '$.FirstObservedAtUtc')
+                SELECT m.id, m.group_id, m.sent_ticks, m.sender_id,
+                    CASE WHEN json_valid(m.payload) THEN json_extract(m.payload, '$.FirstObservedAtUtc') END
                 FROM academic_realtime_receipts r JOIN messages m ON m.id=r.message_id
                 {filter}
                 ORDER BY r.rowid LIMIT ?
-                """, parameters).Select(row => ToAcademicIndex(row) with
-                {
-                    FirstObservedAtUtc = DateTimeOffset.TryParse(row[4], System.Globalization.CultureInfo.InvariantCulture,
-                        System.Globalization.DateTimeStyles.AssumeUniversal, out var observed) ? observed.ToUniversalTime() : null
-                }).ToArray();
+                """, parameters);
         }
     }
 
