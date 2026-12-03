@@ -99,6 +99,7 @@ public sealed class PreparedFullReadAnswer
     internal FullReadPlan Plan { get; }
     internal AiQuestionBudgetLedger? Budget { get; }
     internal AiQuestionBudgetSettings? ReviewBudgetSettings { get; }
+    internal bool RejectDuplicateCitations { get; init; }
     public string ModelId { get; }
     public string? ReasoningEffort { get; }
     /// <summary>Optional scope-level append-only session reused across same-scope follow-up questions on single-batch scopes.</summary>

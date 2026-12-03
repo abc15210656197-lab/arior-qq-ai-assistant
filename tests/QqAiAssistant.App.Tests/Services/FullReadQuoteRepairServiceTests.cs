@@ -15,6 +15,49 @@ public sealed class FullReadQuoteRepairServiceTests
     private static readonly AiTokenUsage RepairUsage = new(70, 30, 100);
     private static readonly AiTokenUsage ReviewUsage = new(50, 10, 60);
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task RepairedDuplicateInFinding24FollowsQuestionPolicy(bool streaming, bool strict)
+    {
+        const string original = "下午三点集合。";
+        var source = Message("notice", original);
+        var fixture = Create([source]);
+        var findings = Findings(Enumerable.Range(1, 25).Select(index => index == 24
+            ? Finding("第24条安排", (source.MessageId, original), (source.MessageId, "改写的引文"))
+            : Finding($"第{index}条安排", (source.MessageId, original))).ToArray());
+        var client = new RecordingClient(request => request.IsQuoteRepair
+            ? Completed(RepairReply(request), RepairUsage)
+            : Completed(findings, OriginalUsage));
+        var service = new FullReadAiService(client, fixture.Planner);
+
+        Task<FullReadAiResult> Run() => streaming
+            ? service.AnswerStreamingAsync(fixture.Active.Generation, Model, "总结", null, CancellationToken.None,
+                rejectDuplicateCitations: strict)
+            : service.AnswerAsync(fixture.Active.Generation, Model, "总结", rejectDuplicateCitations: strict);
+
+        if (strict)
+        {
+            var failure = await Assert.ThrowsAsync<LocalAiException>(Run);
+            Assert.Equal("full_read_invalid_findings", failure.Code);
+            Assert.Contains("24", failure.Message);
+            Assert.Contains("重复", failure.Message);
+        }
+        else
+        {
+            var result = await Run();
+            Assert.Equal(25, result.PresentedFindingCount);
+            Assert.Contains("第24条安排 " + Cite(source.MessageId), result.Completion.Answer);
+            Assert.Contains("第25条安排 " + Cite(source.MessageId), result.Completion.Answer);
+            Assert.Equal(2, result.UsageReportedRequests);
+            Assert.Equal(220, result.TokenUsage!.TotalTokens);
+        }
+        Assert.Equal(2, client.Requests.Count);
+        Assert.True(client.Requests[1].IsQuoteRepair);
+    }
+
     [Fact]
     public async Task OneCorrectionPreservesFindingsAndSuppliesTheRepairedDraftToManualReview()
     {

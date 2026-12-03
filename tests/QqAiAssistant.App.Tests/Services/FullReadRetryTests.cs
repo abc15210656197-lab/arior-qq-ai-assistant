@@ -161,6 +161,8 @@ public sealed class FullReadRetryTests
         Assert.NotEqual(key, Identity(request with { ReasoningEffort = "high" }, original));
         Assert.NotEqual(key, Identity(request with { MaximumOutputTokens = 4096 }, original));
         Assert.NotEqual(key, Identity(request, original, new(5000)));
+        Assert.NotEqual(key, FullReadAiService.ComputeRetryIdentity(request, null, [original], CancellationToken.None,
+            rejectDuplicateCitations: true));
         Assert.NotEqual(key, Identity(request with { Evidence = [message with { Text = "周四开会" }, image] }, original));
         Assert.NotEqual(key, Identity(request with { Evidence = [message, image with { FullReadAnchorMessageId = "msg2" }] }, original));
 

@@ -32,6 +32,7 @@ public sealed class ClientPreferences
     public bool ShowTimetable { get; private set; } = true;
     public QuestionMaterialDefaults QuestionDefaults { get; private set; } = new();
     internal bool QuestionAfterMaterials { get; private set; }
+    internal bool StopOnDuplicateFullReadQuotes { get; private set; }
     internal int GroupMemoryParallelism { get; private set; } = DefaultGroupMemoryParallelism;
     internal string GlobalAiProvider { get; private set; } = MainWindowViewModel.CodexProvider;
     internal int QqRequestIntensity { get; private set; } = QqRequestIntensityPolicy.DefaultLevel;
@@ -242,6 +243,7 @@ public sealed class ClientPreferences
                 (preferences.AutoReceiveEnabled, preferences.DisplayName, preferences.ShowTimetable) = ParseState(root);
                 preferences.QuestionDefaults = ParseQuestionDefaults(root);
                 preferences.QuestionAfterMaterials = ParseQuestionAfterMaterials(root);
+                preferences.StopOnDuplicateFullReadQuotes = ParseStopOnDuplicateFullReadQuotes(root);
                 preferences.GroupMemoryParallelism = ParseGroupMemoryParallelism(root);
                 preferences.GlobalAiProvider = ParseGlobalAiProvider(root);
                 preferences.QqRequestIntensity = ParseQqRequestIntensity(root);
@@ -271,6 +273,12 @@ public sealed class ClientPreferences
 
     internal void SaveQuestionAfterMaterials(bool after)
         => Save(questionAfterMaterials: after);
+
+    private static bool ParseStopOnDuplicateFullReadQuotes(JsonElement root) =>
+        root.TryGetProperty("stopOnDuplicateFullReadQuotes", out var value) && value.ValueKind == JsonValueKind.True;
+
+    internal void SaveStopOnDuplicateFullReadQuotes(bool stop)
+        => Save(stopOnDuplicateFullReadQuotes: stop);
 
     internal void SaveGroupMemoryParallelism(int count)
     {
@@ -332,7 +340,7 @@ public sealed class ClientPreferences
         AiRoleModelSetting? chatRoutingModel = null, AiRoleModelSetting? chatAcademicImportModel = null,
         string? preferredCodexModel = null, bool updatePreferredCodexModel = false,
         TimeRangePreference? lastTimeRange = null, bool updateLastTimeRange = false,
-        bool? publicWebEnabled = null, bool? questionAfterMaterials = null)
+        bool? publicWebEnabled = null, bool? questionAfterMaterials = null, bool? stopOnDuplicateFullReadQuotes = null)
     {
         lock (_saveGate)
         {
@@ -341,6 +349,7 @@ public sealed class ClientPreferences
             var showTimetable = timetable ?? ShowTimetable;
             var material = questionDefaults ?? QuestionDefaults;
             var questionAfter = questionAfterMaterials ?? QuestionAfterMaterials;
+            var stopOnDuplicates = stopOnDuplicateFullReadQuotes ?? StopOnDuplicateFullReadQuotes;
             var parallelism = groupMemoryParallelism ?? GroupMemoryParallelism;
             var provider = globalAiProvider ?? GlobalAiProvider;
             var intensity = qqRequestIntensity ?? QqRequestIntensity;
@@ -366,6 +375,7 @@ public sealed class ClientPreferences
                 preferredCodexModel = codexModel,
                 publicWebEnabled = publicWeb,
                 questionAfterMaterials = questionAfter,
+                stopOnDuplicateFullReadQuotes = stopOnDuplicates,
                 lastTimeRange = timeRange is null ? null : new
                 {
                     mode = timeRange.Mode,
@@ -405,7 +415,8 @@ public sealed class ClientPreferences
                     ParseChatRoleModel(root, "chatAcademicImportModel") != academicImport ||
                     ParsePreferredCodexModel(root) != codexModel ||
                     !Equals(ParseLastTimeRange(root), timeRange) ||
-                    ParsePublicWebEnabled(root) != publicWeb || ParseQuestionAfterMaterials(root) != questionAfter)
+                    ParsePublicWebEnabled(root) != publicWeb || ParseQuestionAfterMaterials(root) != questionAfter ||
+                    ParseStopOnDuplicateFullReadQuotes(root) != stopOnDuplicates)
                     throw new IOException("Preference readback failed.");
             }
             AutoReceiveEnabled = enabled;
@@ -413,6 +424,7 @@ public sealed class ClientPreferences
             ShowTimetable = showTimetable;
             QuestionDefaults = material;
             QuestionAfterMaterials = questionAfter;
+            StopOnDuplicateFullReadQuotes = stopOnDuplicates;
             GroupMemoryParallelism = parallelism;
             GlobalAiProvider = provider;
             QqRequestIntensity = intensity;

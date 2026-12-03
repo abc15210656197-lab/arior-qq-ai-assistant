@@ -194,6 +194,56 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
+    public async Task ManualReviewCapturesTheCurrentDuplicateCitationSettingForEachAttempt()
+    {
+        using var test = new Fixture();
+        await PrepareAsync(test);
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        var original = Assert.Single(test.ViewModel.ChatTurns);
+
+        test.ViewModel.FullReadQuoteHandling.SelectedIndex = 1;
+        var requested = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            requested.TrySetResult(request);
+            return reply.Task;
+        };
+
+        var firstReview = test.ViewModel.ReviewAnswerAsync(original);
+        var request = await requested.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.True(request.IsEvidenceReview);
+        var finding = Assert.Single(request.ReviewFindings);
+        var citedSource = Assert.Single(finding.Sources);
+        var source = new { message_id = citedSource.MessageId, quote = citedSource.Quote };
+        const string revisedText = "调整课程安排的表述";
+        var response = JsonSerializer.Serialize(new
+        {
+            findings = new[] { new { key = finding.Key, text = revisedText, sources = new[] { source, source } } },
+            exclude = Array.Empty<object>(),
+            placements = new[] { new { key = finding.Key, topic = finding.Topic } }
+        });
+        test.ViewModel.FullReadQuoteHandling.SelectedIndex = 0;
+        reply.SetResult(new AiCompletion(response, AiCompletionStatus.Completed, "stop"));
+        await firstReview;
+
+        var preserved = Assert.Single(test.ViewModel.ChatTurns);
+        Assert.False(preserved.IsReviewed);
+        Assert.Equal(original.Answer, preserved.Answer);
+        Assert.Contains("复核未完成", preserved.ReviewFeedback);
+        Assert.Same(original.ReviewSnapshot, preserved.ReviewSnapshot);
+
+        await test.ViewModel.ReviewAnswerAsync(preserved);
+
+        var reviewed = Assert.Single(test.ViewModel.ChatTurns);
+        Assert.True(reviewed.IsReviewed);
+        Assert.Contains(revisedText, reviewed.Answer);
+        Assert.Single(reviewed.Presentation.Citations);
+        Assert.Equal(2, test.Client.Requests.Count(item => item.IsEvidenceReview));
+        Assert.Equal(1, test.Store.FullReads);
+    }
+
+    [Fact]
     public async Task CancelledManualReviewIgnoresLateResultAndAllowsRetry()
     {
         using var test = new Fixture();
@@ -251,7 +301,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         var reviews = 0;
         var snapshot = new FullReadReviewSnapshot(
             () => test.Session.ScopeManager.GetCurrent()?.Generation == generation,
-            _ => { reviews++; return provider.Task; });
+            (_, _) => { reviews++; return provider.Task; });
         var original = initial with { ReviewSnapshot = snapshot };
         test.ViewModel.ChatTurns[0] = original;
         var deferredUi = new DeferredReviewContext();

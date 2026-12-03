@@ -53,12 +53,12 @@ public static partial class FullReadFindings
     /// has passed validation, so a rejected reply cannot leave partially accepted findings behind.
     /// </summary>
     public static FullReadFindingBatch Parse(string json, IReadOnlyList<AiEvidence> evidence,
-        IReadOnlySet<string> readMedia, ref int nextId) =>
-        ParseCore(json, evidence, readMedia, ref nextId);
+        IReadOnlySet<string> readMedia, ref int nextId, bool rejectDuplicateCitations = false) =>
+        ParseCore(json, evidence, readMedia, ref nextId, rejectDuplicateCitations: rejectDuplicateCitations);
 
     private static FullReadFindingBatch ParseCore(string json, IReadOnlyList<AiEvidence> evidence,
         IReadOnlySet<string> readMedia, ref int nextId, bool allowOnlyOverlapQuotes = false,
-        IReadOnlySet<int>? incompleteRepairs = null)
+        IReadOnlySet<int>? incompleteRepairs = null, bool rejectDuplicateCitations = false)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         ArgumentNullException.ThrowIfNull(readMedia);
@@ -79,7 +79,8 @@ public static partial class FullReadFindings
             findingIndex++;
             var incompleteRepair = incompleteRepairs?.Contains(findingIndex) == true;
             var (text, sourceRows) = ReadFindingRow(row, findingIndex, allowEmptySources: incompleteRepair);
-            var sources = ReadFindingSources(sourceRows, text, findingIndex, fragments, batchMedia);
+            var sources = ReadFindingSources(sourceRows, text, findingIndex, fragments, batchMedia,
+                rejectDuplicateCitations);
             if (responsibilities is not null && !HasResponsibilitySource(sources, responsibilities))
             {
                 // An unsuccessful repair can remove this finding’s only responsibility citation.
@@ -147,7 +148,7 @@ public static partial class FullReadFindings
 
     private static IReadOnlyList<FullReadFindingSource> ReadFindingSources(JsonElement sourceRows, string text,
         int findingIndex, IReadOnlyDictionary<string, string[]> fragments, IReadOnlySet<string> readMedia,
-        List<FullReadQuoteRepairTarget>? repairTargets = null)
+        bool rejectDuplicateCitations, List<FullReadQuoteRepairTarget>? repairTargets = null)
     {
         var sources = new List<FullReadFindingSource>(sourceRows.GetArrayLength());
         var sourceIndex = 0;
@@ -188,7 +189,10 @@ public static partial class FullReadFindings
                 }
             }
             var source = new FullReadFindingSource(messageId, quote);
-            if (!sources.Contains(source)) sources.Add(source);
+            if (!sources.Contains(source))
+                sources.Add(source);
+            else if (rejectDuplicateCitations)
+                throw InvalidFindings(FindingsFailure.DuplicateCitation, findingIndex, sourceIndex);
         }
         return sources;
     }
@@ -440,6 +444,7 @@ public static partial class FullReadFindings
             FindingsFailure.UnreadMedia => "未读媒体使用 quote:null",
             FindingsFailure.EmptyQuote => "quote 为空",
             FindingsFailure.QuoteMismatch => "quote 非该来源的连续原文",
+            FindingsFailure.DuplicateCitation => "引用与同项其他来源完全重复",
             FindingsFailure.OverlapOnly => "缺少本批责任区来源",
             FindingsFailure.ControlCharacter => "文本含不支持的控制字符",
             _ => "发现编号分配状态无效"
@@ -453,7 +458,7 @@ public static partial class FullReadFindings
     private enum FindingsFailure
     {
         Json, Schema, EmptyText, EmbeddedCitation, EmptySources, EmptySourceId, SourceIdFormat,
-        UnknownSource, UnreadMedia, EmptyQuote, QuoteMismatch, OverlapOnly, ControlCharacter, IdAllocation
+        UnknownSource, UnreadMedia, EmptyQuote, QuoteMismatch, DuplicateCitation, OverlapOnly, ControlCharacter, IdAllocation
     }
 
     private static LocalAiException InvalidArrangement() => new("full_read_invalid_arrangement",

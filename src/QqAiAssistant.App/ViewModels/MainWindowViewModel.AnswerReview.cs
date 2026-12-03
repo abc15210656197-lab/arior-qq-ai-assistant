@@ -33,6 +33,7 @@ public sealed partial class MainWindowViewModel
             return;
         }
 
+        var rejectDuplicateCitations = StopOnDuplicateFullReadQuotes;
         IsAnswerReviewInProgress = true;
         var token = StartAiOperation(review: true);
         var reviewing = turn with { IsReviewing = true, ReviewFeedback = null };
@@ -57,7 +58,7 @@ public sealed partial class MainWindowViewModel
             FullReadAiResult result;
             try
             {
-                result = await snapshot.ReviewAsync(token);
+                result = await snapshot.ReviewAsync(token, rejectDuplicateCitations);
                 token.ThrowIfCancellationRequested();
                 if (!snapshot.IsScopeActive)
                 {

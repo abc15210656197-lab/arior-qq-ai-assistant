@@ -3089,6 +3089,22 @@
                 </Style>
               </TextBlock.Style>
             </TextBlock>
+            <TextBlock Text="全量总结遇到重复引文时" Style="{StaticResource SettingsHeading}" Margin="0,18,0,6"/>
+            <ComboBox AutomationProperties.Name="全量总结遇到重复引文时" HorizontalAlignment="Left"
+                      IsEnabled="{Binding CanChangeAiProvider}" SelectedIndex="{Binding FullReadQuoteHandling.SelectedIndex, Mode=TwoWay}">
+              <ComboBoxItem Content="合并，继续总结（默认）"/>
+              <ComboBoxItem Content="停止并提示"/>
+            </ComboBox>
+            <TextBlock Text="{Binding FullReadQuoteHandling.SaveError}" Foreground="{StaticResource WarningBrush}"
+                       AutomationProperties.LiveSetting="Polite" Margin="0,4,0,0">
+              <TextBlock.Style>
+                <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                  <Style.Triggers>
+                    <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                  </Style.Triggers>
+                </Style>
+              </TextBlock.Style>
+            </TextBlock>
             <Button Content="恢复上次草稿" Command="{Binding RestoreAiDraftCommand}" Style="{StaticResource QuietButton}" HorizontalAlignment="Left" Margin="0,12,0,0"
                     Visibility="{Binding HasRecoverableAiDraft, Converter={StaticResource BooleanVisibility}}"/>
           </StackPanel><StackPanel>

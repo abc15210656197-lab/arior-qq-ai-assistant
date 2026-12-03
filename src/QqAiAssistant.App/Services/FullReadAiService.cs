@@ -121,28 +121,30 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         IProgress<FullReadProgress>? progress = null, CancellationToken cancellationToken = default,
         IReadOnlyList<AiConversationTurn>? conversationTurns = null, AiQuestionBudgetSettings? budgetSettings = null,
         string? reasoningEffort = null, IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null,
-        string? dynamicContextMemory = null)
+        string? dynamicContextMemory = null, bool rejectDuplicateCitations = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         progress?.Report(new FullReadProgress(0, 0, 0, 0, "loading"));
         var prepared = await PrepareAsync(generation, model, question, cancellationToken,
-            conversationTurns, budgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory).ConfigureAwait(false);
+            conversationTurns, budgetSettings, reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory,
+            rejectDuplicateCitations).ConfigureAwait(false);
         return await ExecutePreparedAsync(prepared, progress, cancellationToken).ConfigureAwait(false);
     }
 
     public Task<PreparedFullReadAnswer> PrepareAsync(Guid generation, string model, string question,
         CancellationToken cancellationToken = default, IReadOnlyList<AiConversationTurn>? conversationTurns = null,
         AiQuestionBudgetSettings? budgetSettings = null, string? reasoningEffort = null,
-        IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null) =>
+        IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
+        bool rejectDuplicateCitations = false) =>
         PrepareWithBudgetAsync(generation, model, question, cancellationToken, conversationTurns, budgetSettings,
-            reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory);
+            reasoningEffort, attachmentEvidence, workspaceMemory, dynamicContextMemory, rejectDuplicateCitations: rejectDuplicateCitations);
 
     internal async Task<PreparedFullReadAnswer> PrepareWithBudgetAsync(Guid generation, string model, string question,
         CancellationToken cancellationToken = default, IReadOnlyList<AiConversationTurn>? conversationTurns = null,
         AiQuestionBudgetSettings? budgetSettings = null, string? reasoningEffort = null,
         IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
         AiQuestionBudgetLedger? questionBudget = null, bool questionAfterMaterial = false,
-        bool meteredByHarness = false)
+        bool meteredByHarness = false, bool rejectDuplicateCitations = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
         // Freeze the caller's material selection before the first asynchronous archive read.
@@ -179,7 +181,8 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             {
                 MayComposeNoFindingsAnswer = hasRequests && !ChatQuestionRouting.IsStandaloneSummary(plan.Question)
             }, meteredByHarness ? null : budget, reasoningEffort,
-            budgetSettings ?? (questionBudget?.Settings.TokenLimit > 0 ? questionBudget.Settings : null));
+            budgetSettings ?? (questionBudget?.Settings.TokenLimit > 0 ? questionBudget.Settings : null))
+        { RejectDuplicateCitations = rejectDuplicateCitations };
     }
 
     private bool IsPureVisualEvidence(IReadOnlyList<AiEvidence> batchEvidence) =>
@@ -193,7 +196,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         ArgumentNullException.ThrowIfNull(prepared);
         prepared.BeginExecution(this);
         return await ExecuteWithBudgetAsync(new(prepared.ModelId, prepared.Plan.Question, prepared.Budget,
-            prepared.ReasoningEffort, prepared.ReviewBudgetSettings, Prepared: prepared), progress,
+            prepared.ReasoningEffort, prepared.ReviewBudgetSettings, prepared.RejectDuplicateCitations, Prepared: prepared), progress,
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -207,7 +210,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null,
         Func<FullReadPlan, bool, CancellationToken, AiAppendSession?>? prepareScopeAppendSession = null,
         Func<IReadOnlyList<AiEvidence>, CancellationToken, IAsyncDisposable>? beginMediaPrefetch = null,
-        RetryCheckpoint? retry = null)
+        RetryCheckpoint? retry = null, bool rejectDuplicateCitations = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
         cancellationToken.ThrowIfCancellationRequested();
@@ -218,7 +221,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         var budget = questionBudget ?? (budgetSettings is null ? null : new AiQuestionBudgetLedger(budgetSettings, InputByteUpperBound));
         var reviewBudgetSettings = budgetSettings ?? (questionBudget?.Settings.TokenLimit > 0 ? questionBudget.Settings : null);
         return ExecuteWithBudgetAsync(new(model, question.Trim(), meteredByHarness ? null : budget,
-            reasoningEffort, reviewBudgetSettings,
+            reasoningEffort, reviewBudgetSettings, rejectDuplicateCitations,
             Produce: (emit, token) => activePlanner.BuildStreamingAsync(generation, question,
                 prepareForMessage ?? ((_, _) => AsyncEnumerable.Empty<AiEvidence>()), emit, token, capturedConversation,
                 capturedAttachments, workspaceMemory, dynamicContextMemory, questionAfterMaterial, prepareIndependentAttachments,
@@ -233,7 +236,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
     }
 
     private sealed record ReadExecution(string Model, string Question, AiQuestionBudgetLedger? Budget,
-        string? ReasoningEffort, AiQuestionBudgetSettings? ReviewBudgetSettings,
+        string? ReasoningEffort, AiQuestionBudgetSettings? ReviewBudgetSettings, bool RejectDuplicateCitations,
         PreparedFullReadAnswer? Prepared = null,
         Func<Func<FullReadPlan, FullReadBatch, CancellationToken, ValueTask>, CancellationToken, Task<FullReadPlan>>? Produce = null,
         Func<FullReadPlan, bool, CancellationToken, AiAppendSession?>? PrepareScopeAppendSession = null,
@@ -610,7 +613,8 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 var request = OriginalRequest(stagePlan, model, batch.Index - 1, batch.Evidence,
                     countForPrompt, execution.ReasoningEffort);
                 var identity = execution.Retry is null ? null :
-                    IdentifyRetryRead(request with { AppendSession = wholeRange ? scopeAppendSession : null }, budget, token);
+                    IdentifyRetryRead(request with { AppendSession = wholeRange ? scopeAppendSession : null },
+                        budget, token, execution.RejectDuplicateCitations);
                 EnsureCurrent(stagePlan, token);
                 if (await RestoreReadAsync(request, identity, wholeRange, token).ConfigureAwait(false) is { } saved)
                 {
@@ -888,7 +892,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                     : sealedRequest with { AppendSession = batchSession };
                 var identity = sealedIdentity;
                 if (sealedRequest is null && execution.Retry is not null)
-                    identity = IdentifyRetryRead(request, budget, localToken);
+                    identity = IdentifyRetryRead(request, budget, localToken, execution.RejectDuplicateCitations);
                 EnsureCurrent(plan, localToken);
                 if (sealedRequest is null &&
                     await RestoreReadAsync(request, identity, wholeRange, localToken).ConfigureAwait(false) is { } saved)
@@ -946,11 +950,13 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 FullReadFindingBatch parsed;
                 try
                 {
-                    parsed = FullReadFindings.Parse(response.Answer, evidence, readMedia, ref localFindingNumber);
+                    parsed = FullReadFindings.Parse(response.Answer, evidence, readMedia, ref localFindingNumber,
+                        execution.RejectDuplicateCitations);
                 }
                 catch (LocalAiException exception) when (exception.Code == "full_read_invalid_findings")
                 {
-                    var repair = FullReadFindings.PrepareQuoteRepair(response.Answer, evidence, readMedia);
+                    var repair = FullReadFindings.PrepareQuoteRepair(response.Answer, evidence, readMedia,
+                        execution.RejectDuplicateCitations);
                     if (repair is null) throw;
                     EnsureCurrent(plan, localToken);
                     var repairRequest = repair.CreateRequest(request);
@@ -960,7 +966,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                     quoteRepairTokens += correction.Usage?.TotalTokens ?? 0;
                     EnsureCurrent(plan, localToken);
                     parsed = FullReadFindings.ApplyAvailableQuoteRepairs(repair, correction.Answer, evidence, readMedia,
-                        ref localFindingNumber, out localCorrectedQuotes);
+                        ref localFindingNumber, out localCorrectedQuotes, execution.RejectDuplicateCitations);
                 }
                 EnsureCurrent(plan, localToken);
                 if (identity is { } confirmed && confirmed.Images.All(image => readMedia.Contains(image.SourceEvidenceId)) &&

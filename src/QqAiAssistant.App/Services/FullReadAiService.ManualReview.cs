@@ -11,11 +11,11 @@ public sealed class FullReadReviewSnapshot
 {
     private readonly Lock _gate = new();
     private readonly Func<bool> _scopeIsActive;
-    private Func<CancellationToken, Task<FullReadAiResult>>? _run;
+    private Func<bool, CancellationToken, Task<FullReadAiResult>>? _run;
     private Task<FullReadAiResult>? _pending;
     private FullReadAiResult? _completed;
 
-    internal FullReadReviewSnapshot(Func<bool> scopeIsActive, Func<CancellationToken, Task<FullReadAiResult>> run)
+    internal FullReadReviewSnapshot(Func<bool> scopeIsActive, Func<bool, CancellationToken, Task<FullReadAiResult>> run)
     {
         _scopeIsActive = scopeIsActive;
         _run = run;
@@ -30,7 +30,8 @@ public sealed class FullReadReviewSnapshot
         }
     }
 
-    public async Task<FullReadAiResult> ReviewAsync(CancellationToken cancellationToken = default)
+    public async Task<FullReadAiResult> ReviewAsync(CancellationToken cancellationToken = default,
+        bool rejectDuplicateCitations = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         EnsureScopeIsActive();
@@ -50,7 +51,7 @@ public sealed class FullReadReviewSnapshot
             }
         }
         // Exact request sizing can serialize a large original range before the first network await.
-        if (start is not null) _ = Task.Run(() => CompleteReviewAsync(start, cancellationToken));
+        if (start is not null) _ = Task.Run(() => CompleteReviewAsync(start, rejectDuplicateCitations, cancellationToken));
         var result = start is not null
             ? await operation.ConfigureAwait(false)
             : await operation.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -59,11 +60,12 @@ public sealed class FullReadReviewSnapshot
         return result;
     }
 
-    private async Task CompleteReviewAsync(TaskCompletionSource<FullReadAiResult> operation, CancellationToken token)
+    private async Task CompleteReviewAsync(TaskCompletionSource<FullReadAiResult> operation,
+        bool rejectDuplicateCitations, CancellationToken token)
     {
         try
         {
-            var result = await _run!(token).ConfigureAwait(false);
+            var result = await _run!(rejectDuplicateCitations, token).ConfigureAwait(false);
             lock (_gate)
             {
                 _completed = result;
@@ -120,7 +122,8 @@ public sealed partial class FullReadAiService
             }).ToArray())
         }).ToArray();
         return new FullReadReviewSnapshot(CaptureReviewScope(plan),
-            token => service.ExecuteManualReviewAsync(plan, initial, frozen, settings, readMedia, token));
+            (rejectDuplicateCitations, token) =>
+                service.ExecuteManualReviewAsync(plan, initial, frozen, settings, readMedia, rejectDuplicateCitations, token));
     }
 
     private static Func<bool> CaptureReviewScope(FullReadPlan plan) => () =>
@@ -138,7 +141,7 @@ public sealed partial class FullReadAiService
 
     private async Task<FullReadAiResult> ExecuteManualReviewAsync(FullReadPlan plan, FullReadAiResult initial,
         IReadOnlyList<ReviewBatch> batches, AiQuestionBudgetSettings? settings, IReadOnlySet<string> readMedia,
-        CancellationToken token)
+        bool rejectDuplicateCitations, CancellationToken token)
     {
         EnsureCurrent(plan, token);
         var elapsed = Stopwatch.StartNew();
@@ -261,7 +264,7 @@ public sealed partial class FullReadAiService
                         }
 
                         var reviewed = FullReadFindings.ApplyEvidenceReview(review, response.Answer,
-                            batch.Original.Evidence, ref findingNumber);
+                            batch.Original.Evidence, ref findingNumber, rejectDuplicateCitations);
                         batchFindings.AddRange(reviewed.Batch.Findings);
                         batchSections.AddRange(reviewed.Batch.Sections);
                         replaced += reviewed.Replaced;

@@ -85,7 +85,8 @@ public sealed class FullReadQuoteRepairTests
     [InlineData("bad-quote")]
     [InlineData("outside-source")]
     [InlineData("null-quote")]
-    [InlineData("multiple-sources")]
+    [InlineData("extra-source")]
+    [InlineData("extra-quote")]
     public void InvalidCorrectionsCannotDropAddRewriteOrRedirectTargets(string scenario)
     {
         var plan = FullReadFindings.PrepareQuoteRepair(Original, Evidence, NoMedia)!;
@@ -104,18 +105,63 @@ public sealed class FullReadQuoteRepairTests
             case "outside-source": rows[0] = ("r2s2", "outside-scope", "第二条完整原文。"); break;
             case "null-quote": rows[0] = ("r2s2", "source-two", null); break;
         }
-        var reply = scenario == "multiple-sources" ? JsonSerializer.Serialize(new
+        var reply = scenario is "extra-source" or "extra-quote" ? JsonSerializer.Serialize(new
         {
             findings = rows.Select(row => new
             {
                 text = row.Key,
-                sources = new[] { new { message_id = row.Source, quote = row.Quote }, new { message_id = row.Source, quote = row.Quote } }
+                sources = new[]
+                {
+                    new { message_id = row.Source, quote = row.Quote },
+                    scenario == "extra-source"
+                        ? new { message_id = "source-one", quote = (string?)"第一条完整原文。" }
+                        : new { message_id = row.Source, quote = (string?)(row.Source == "source-one"
+                            ? "第一条补充条件。" : "第二条补充条件。") }
+                }
             }).ToArray()
         }) : Reply(rows.ToArray());
 
         var error = Assert.Throws<LocalAiException>(() => FullReadFindings.ApplyQuoteRepair(plan, reply, Evidence, NoMedia));
 
         Assert.Equal("full_read_invalid_findings", error.Code);
+        if (scenario is "extra-source" or "extra-quote")
+            Assert.Contains("每个修正目标必须恰好有一个来源", error.Message);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void RepairReplyMayRepeatItsOnlyVerifiedCitationUnlessStrictModeIsEnabled(bool rejectDuplicateCitations)
+    {
+        var plan = FullReadFindings.PrepareQuoteRepair(Original, Evidence, NoMedia, rejectDuplicateCitations)!;
+        const string reply = """
+            {"findings":[
+              {"text":"r2s2","sources":[
+                {"message_id":"source-two","quote":"第二条完整原文。"},
+                {"message_id":"source-two","quote":"第二条完整原文。"}]},
+              {"text":"r3s1","sources":[{"message_id":"source-one","quote":"第一条完整原文。"}]}
+            ]}
+            """;
+        var nextId = 7;
+
+        if (rejectDuplicateCitations)
+        {
+            var error = Assert.Throws<LocalAiException>(() => FullReadFindings.ApplyAvailableQuoteRepairs(
+                plan, reply, Evidence, NoMedia, ref nextId, out _, rejectDuplicateCitations));
+            Assert.Equal("full_read_invalid_findings", error.Code);
+            Assert.Contains("findings 第 1 项 / sources 第 2 条", error.Message);
+            Assert.Contains("完全重复", error.Message);
+            Assert.Equal(7, nextId);
+            return;
+        }
+
+        var batch = FullReadFindings.ApplyAvailableQuoteRepairs(
+            plan, reply, Evidence, NoMedia, ref nextId, out var corrected);
+
+        Assert.Equal(2, corrected);
+        Assert.Equal(10, nextId);
+        Assert.Equal("第二条完整原文。", batch.Findings[1].Sources[1].Quote);
+        Assert.All(batch.Findings, finding => Assert.False(finding.HasUnverifiedQuotes));
     }
 
     [Theory]
@@ -209,25 +255,68 @@ public sealed class FullReadQuoteRepairTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void RepairCannotCreateDuplicateSourcesThatTheNormalParserWouldDeduplicate(bool bothQuotesNeedRepair)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void RepairUsesTheSameDuplicatePolicyAndPreservesTheRestOfALargeBatch(
+        bool bothQuotesNeedRepair, bool rejectDuplicateCitations)
     {
-        var firstQuote = bothQuotesNeedRepair ? "第一处失效引文" : "第一条完整原文。";
+        const string sharedQuote = "原文包含：具体条件。";
+        const string separateQuote = "同一消息的另一段原文。";
+        AiEvidence[] evidence = [new("source-one", sharedQuote + separateQuote), new("source-two", sharedQuote)];
+        var firstQuote = bothQuotesNeedRepair ? "第一处失效引文" : sharedQuote;
+        var regularSources = new[] { new { message_id = "source-one", quote = separateQuote } };
+        var sourcesWithCollision = new[]
+        {
+            new { message_id = "source-one", quote = firstQuote },
+            new { message_id = "source-two", quote = sharedQuote },
+            new { message_id = "source-one", quote = separateQuote },
+            new { message_id = "source-one", quote = "第二处失效引文" }
+        };
+        var sectionOrder = Enumerable.Range(1, 25).Reverse().Select(index => index.ToString()).ToArray();
         var original = JsonSerializer.Serialize(new
         {
-            findings = new[] { new { text = "保持两条证据的发现", sources = new[]
+            findings = Enumerable.Range(1, 25).Select(index => new
             {
-                new { message_id = "source-one", quote = firstQuote },
-                new { message_id = "source-one", quote = "第二处失效引文" }
-            } } }
+                text = $"第 {index} 项发现",
+                sources = index == 24 ? sourcesWithCollision : regularSources
+            }).ToArray(),
+            sections = new[] { new { title = "原编排", finding_ids = sectionOrder } }
         });
-        var plan = FullReadFindings.PrepareQuoteRepair(original, Evidence, NoMedia)!;
-        var reply = Reply(plan.Targets.Select(target => (target.Key, target.MessageId, (string?)"第一条完整原文。")).ToArray());
+        var plan = FullReadFindings.PrepareQuoteRepair(original, evidence, NoMedia, rejectDuplicateCitations)!;
+        var reply = Reply(plan.Targets.Reverse().Select(target =>
+            (target.Key, target.MessageId, (string?)"原文包含:具体条件。")).ToArray());
+        var nextId = 7;
 
-        var error = Assert.Throws<LocalAiException>(() => FullReadFindings.ApplyQuoteRepair(plan, reply, Evidence, NoMedia));
+        if (rejectDuplicateCitations)
+        {
+            var error = Assert.Throws<LocalAiException>(() => FullReadFindings.ApplyAvailableQuoteRepairs(
+                plan, reply, evidence, NoMedia, ref nextId, out _, rejectDuplicateCitations));
+            Assert.Equal("full_read_invalid_findings", error.Code);
+            Assert.Contains("findings 第 24 项 / sources 第 4 条", error.Message);
+            Assert.Contains("完全重复", error.Message);
+            Assert.Equal(7, nextId);
+            return;
+        }
 
-        Assert.Contains("完全重复", error.Message);
+        var batch = FullReadFindings.ApplyAvailableQuoteRepairs(
+            plan, reply, evidence, NoMedia, ref nextId, out var corrected, rejectDuplicateCitations);
+
+        Assert.Equal(32, nextId);
+        Assert.Equal(bothQuotesNeedRepair ? 2 : 1, corrected);
+        Assert.Equal(Enumerable.Range(1, 25).Select(index => $"第 {index} 项发现"),
+            batch.Findings.Select(finding => finding.Text));
+        Assert.All(batch.Findings, finding => Assert.False(finding.HasUnverifiedQuotes));
+        Assert.Equal(new FullReadFindingSource[]
+        {
+            new("source-one", sharedQuote),
+            new("source-two", sharedQuote),
+            new("source-one", separateQuote)
+        }, batch.Findings[23].Sources);
+        var section = Assert.Single(batch.Sections);
+        Assert.Equal("原编排", section.Title);
+        Assert.Equal(batch.Findings.Reverse().Select(finding => finding.Id), section.FindingIds);
     }
 
     private static string Reply(params (string Key, string Source, string? Quote)[] rows) => JsonSerializer.Serialize(new

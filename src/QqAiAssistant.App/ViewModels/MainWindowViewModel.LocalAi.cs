@@ -301,6 +301,7 @@ public sealed partial class MainWindowViewModel
             return;
         }
         var model = SelectedAiModel ?? string.Empty;
+        var rejectDuplicateCitations = StopOnDuplicateFullReadQuotes;
         // The advanced options decide whether chat recognizes recording requests, whether it follows the model's
         // judgement that a question is one, and whether "把群里说的……记下来" looks the content up first.
         var chatOptions = ReadChatAdvancedOptions();
@@ -996,7 +997,7 @@ public sealed partial class MainWindowViewModel
                         prepareIndependentAttachments: scopedMedia is null ? null : scopedMedia.PrepareTrailingAsync,
                         prepareScopeAppendSession: AttachScopeSession,
                         beginMediaPrefetch: scopedMedia is null ? null : scopedMedia.BeginPrefetch,
-                        retry: fullReadAttempt?.Checkpoint);
+                        retry: fullReadAttempt?.Checkpoint, rejectDuplicateCitations: rejectDuplicateCitations);
                     full = await AwaitFullReadProgressAsync(answerTask, scopedMedia, harnessQuestion, codexMaterials,
                         preparedAttachmentCount, capturedAttachments, attachedEvidence, generation, operationVersion, token);
                 }

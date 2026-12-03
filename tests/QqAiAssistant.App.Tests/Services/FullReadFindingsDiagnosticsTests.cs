@@ -118,4 +118,42 @@ public sealed class FullReadFindingsDiagnosticsTests
         Assert.Null(Assert.Single(result.Findings[1].Sources).Quote);
         Assert.Equal(new[] { "f000007", "f000006" }, Assert.Single(result.Sections).FindingIds);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void DuplicateVerifiedCitationsFollowTheSamePolicyDuringParsingAndRepairPlanning(bool mediaCitation)
+    {
+        const string mediaId = "private-delivered-media";
+        const string media = """{"message_id":"private-delivered-media","quote":null}""";
+        var duplicate = mediaCitation ? media : ValidSource;
+        var unchanged = mediaCitation ? ValidSource : media;
+        var json = $$"""
+            {"findings":[{{ValidFinding}},{"text":"private-finding-two","sources":[{{duplicate}},{{unchanged}},{{duplicate}}]}]}
+            """;
+        AiEvidence[] evidence = [.. Evidence, new(mediaId, "[已提供画面]")];
+        var readMedia = new HashSet<string>(StringComparer.Ordinal) { mediaId };
+        var nextId = 7;
+
+        var strict = Assert.Throws<LocalAiException>(() => FullReadFindings.Parse(
+            json, evidence, readMedia, ref nextId, rejectDuplicateCitations: true));
+        var planning = Assert.Throws<LocalAiException>(() => FullReadFindings.PrepareQuoteRepair(
+            json, evidence, readMedia, rejectDuplicateCitations: true));
+
+        Assert.Equal("full_read_invalid_findings", strict.Code);
+        Assert.Equal(strict.Message, planning.Message);
+        Assert.Contains("findings 第 2 项 / sources 第 3 条", strict.Message);
+        Assert.Contains("完全重复", strict.Message);
+        Assert.DoesNotContain("private-", strict.Message);
+        Assert.Equal(7, nextId);
+
+        var batch = FullReadFindings.Parse(json, evidence, readMedia, ref nextId);
+
+        Assert.Equal(9, nextId);
+        Assert.Null(FullReadFindings.PrepareQuoteRepair(json, evidence, readMedia));
+        var sources = batch.Findings[1].Sources;
+        Assert.Equal(2, sources.Count);
+        Assert.Equal(mediaCitation ? mediaId : "private-source-one", sources[0].MessageId);
+        Assert.Equal(mediaCitation ? "private-source-one" : mediaId, sources[1].MessageId);
+    }
 }

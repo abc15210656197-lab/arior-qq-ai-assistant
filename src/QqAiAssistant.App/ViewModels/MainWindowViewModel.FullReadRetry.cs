@@ -22,6 +22,7 @@ public sealed partial class MainWindowViewModel
         Effort = CaptureAiReasoningEffort(),
         Budget = IsAiBudgetConfigured ? CaptureAiBudgetSettings() : null,
         QuestionAfterMaterials,
+        StopOnDuplicateFullReadQuotes,
         SyncBeforeAsk,
         PublicWebEnabled,
         MediaGroups = SelectedMediaGroupIds.Order(StringComparer.Ordinal),
