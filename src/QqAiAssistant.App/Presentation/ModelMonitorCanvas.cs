@@ -263,16 +263,16 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             var incoming = planets[i];
             if (current.NodeKey != incoming.NodeKey || current.Kind != incoming.Kind ||
                 current.CallId != incoming.CallId || current.IsActive != incoming.IsActive ||
-                (incoming.IsActive && (current.PreparingMaterial != incoming.PreparingMaterial ||
-                    MaterialKinds(current.Materials) != MaterialKinds(incoming.Materials))))
+                (incoming.IsActive && CapturedMaterialKinds(current.Materials, current.PreparingMaterial) !=
+                    CapturedMaterialKinds(incoming.Materials, incoming.PreparingMaterial)))
                 return false;
         }
         return true;
     }
 
-    private static int MaterialKinds(IReadOnlyList<ModelActivityMaterial> materials)
+    private static int CapturedMaterialKinds(IReadOnlyList<ModelActivityMaterial> materials, ModelMaterialKind? preparing)
     {
-        var kinds = 0;
+        var kinds = preparing is { } kind ? 1 << (int)kind : 0;
         foreach (var material in materials) kinds |= 1 << (int)material.Kind;
         return kinds;
     }
@@ -571,9 +571,11 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
 
         var activePlanets = _planets.Where(p => p.IsActive).ToArray();
         var idlePlanets = _planets.Where(p => !p.IsActive).ToArray();
-        var threeSharedHosts = activePlanets.Length == 3 &&
-            (MaterialKinds(activePlanets[0].Materials) & MaterialKinds(activePlanets[1].Materials) &
-                MaterialKinds(activePlanets[2].Materials)) != 0;
+        var activeMaterialKinds = activePlanets.Select(p => CapturedMaterialKinds(p.Materials, p.PreparingMaterial)).ToArray();
+        var allActiveSharedKinds = activeMaterialKinds.Length is 2 or 3
+            ? activeMaterialKinds.Aggregate((common, kinds) => common & kinds)
+            : 0;
+        var threeSharedHosts = activePlanets.Length == 3 && allActiveSharedKinds != 0;
         var triangleBase = Math.Min(420.0, Math.Min(w * 0.48, h * 0.58));
         var triangleTop = Math.Max(_starDepth + 105.0, h * 0.29);
 
@@ -625,9 +627,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             }
         }
 
-        var dualSharedKinds = activePlanets.Length == 2
-            ? MaterialKinds(activePlanets[0].Materials) & MaterialKinds(activePlanets[1].Materials)
-            : 0;
+        var dualSharedKinds = activePlanets.Length == 2 ? allActiveSharedKinds : 0;
         var dualSharedRadius = _materials.Where(material => (dualSharedKinds & (1 << (int)material.Kind)) != 0)
             .Select(material => material.Radius + MaterialHitPadding).DefaultIfEmpty(0).Max();
         var occupiedPlanets = threeSharedHosts
@@ -684,10 +684,11 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         foreach (var m in _materials)
         {
             m.CapturedBy.Clear();
-            foreach (var p in activePlanets)
+            var kind = 1 << (int)m.Kind;
+            for (var i = 0; i < activePlanets.Length; i++)
             {
-                if (p.PreparingMaterial == m.Kind || p.Materials.Any(material => material.Kind == m.Kind))
-                    m.CapturedBy.Add(p);
+                if ((activeMaterialKinds[i] & kind) != 0)
+                    m.CapturedBy.Add(activePlanets[i]);
             }
         }
 
@@ -992,12 +993,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         // 3. Top Model Star — luminous warm glow horizon with NO harsh solid stroke outline
         DrawStarGlowHorizon(dc, w, timeSec, dpi);
 
-        // 4. Version 2 dashed near-orbit rings around active planets (zero lines to materials!)
-        foreach (var p in activePlanets)
-        {
-            var orbitRadius = p.Radius + NearOrbitOffset;
-            dc.DrawEllipse(null, NearOrbitDashedPen, new Point(p.X, p.Y), orbitRadius, orbitRadius);
-        }
+        // 4. Dashed orbit guides.
+        DrawMaterialOrbitGuides(dc, activePlanets);
 
         // 5. Gold filament bundles from the star to each active planet
         foreach (var p in activePlanets)

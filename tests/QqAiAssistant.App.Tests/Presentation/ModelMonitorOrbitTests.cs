@@ -201,8 +201,12 @@ public sealed class ModelMonitorOrbitTests
         Assert.InRange((left.Y - top.Y) / span, 0.66, 0.76);
     }
 
-    [Fact]
-    public void Two_real_shared_hosts_clear_room_for_both_lobes_at_a_normal_viewport() => InSta(() =>
+    [Theory]
+    [InlineData(false, 1160, 720)]
+    [InlineData(true, 880, 545)]
+    [InlineData(true, 1160, 720)]
+    public void Two_real_shared_hosts_clear_room_for_both_lobes_at_a_normal_viewport(
+        bool chatBackfill, double width, double height) => InSta(() =>
     {
         var canvas = new ModelMonitorCanvas();
         var qq = new ModelActivityMaterial(ModelMaterialKind.QqMessages, "QQ消息", "QQ消息", 100, 1, 10, "摘要");
@@ -210,29 +214,39 @@ public sealed class ModelMonitorOrbitTests
         var memory = new MonitorPlanetVisualState("Memory", ModelPlanetKind.Memory, null, "群聊记忆", false, true, false, 0, "空闲", []);
         var left = new MonitorPlanetVisualState("Chat-1", ModelPlanetKind.Chat, "left", "主对话 1", true, true, false, 1, "处理中", [qq]);
         var right = left with { NodeKey = "Chat-2", CallId = "right", Name = "主对话 2" };
-        var shared = new MonitorCanvasState("test", 2, false, "test", "调用中", [academic, memory, left, right]);
-        var unshared = shared with { Planets = [academic, memory, left, right with { Materials = [], PreparingMaterial = qq.Kind }] };
+        MonitorPlanetVisualState[] idle = [academic, memory];
+        if (chatBackfill)
+        {
+            ModelMaterialKind[] academicOnly = [ModelMaterialKind.Rules, ModelMaterialKind.Dedup, ModelMaterialKind.GroupBackground];
+            var inputs = academicOnly.Select(kind => new ModelActivityMaterial(kind, kind.ToString(), kind.ToString(), 0, 0, 0, ""));
+            left = academic with { IsActive = true, SubLabel = "准备中", Materials = [.. inputs, qq] };
+            right = new MonitorPlanetVisualState("Chat", ModelPlanetKind.Chat, null, "主对话", true, true, false, 0, "补查归档", [], qq.Kind);
+            idle = [memory];
+        }
+        var shared = new MonitorCanvasState("test", 2, false, "test", "调用中", [.. idle, left, right]);
+        var unshared = shared with { Planets = [.. idle, left, right with { Materials = [], PreparingMaterial = null }] };
 
-        var size = new Size(1160, 720);
+        var size = new Size(width, height);
         Resize(size);
         Update(unshared);
         var original = CurrentBodies();
-        Assert.Equal(size.Height * 0.57, original[0].Center.Y);
-        Assert.Equal(size.Height * 0.57, original[1].Center.Y);
+        Assert.All(original[..idle.Length], body => Assert.Equal(size.Height * 0.57, body.Center.Y));
 
         Update(shared);
         var bodies = CurrentBodies();
-        Assert.Equal(original[2..], bodies[2..]);
-        Assert.True(bodies[0].Center.Y > original[0].Center.Y);
-        Assert.True(bodies[1].Center.Y > original[1].Center.Y);
+        Assert.Equal(original[idle.Length..], bodies[idle.Length..]);
+        for (var i = 0; i < idle.Length; i++)
+            Assert.True(bodies[i].Center.Y > original[i].Center.Y);
 
-        var hosts = bodies[2..];
+        var hosts = bodies[idle.Length..];
         var starDepth = Math.Clamp(size.Height * 0.115, 58, 74);
         var materials = Enum.GetValues<ModelMaterialKind>().Select(kind =>
         {
             var (center, radius) = canvas.GetSelectionAnchor(new MonitorSelection(MonitorSelectionKind.Material, Material: kind));
             var edge = radius + 6.0;
-            return new Orbits.Material(center, radius + 5.0, kind == qq.Kind ? hosts : [],
+            Orbits.Body[] materialHosts = kind == qq.Kind ? hosts
+                : left.Materials.Any(material => material.Kind == kind) ? [hosts[0]] : [];
+            return new Orbits.Material(center, radius + 5.0, materialHosts,
                 new Rect(new Point(edge, starDepth + 8.0 + edge), new Point(size.Width - edge, size.Height - edge)));
         }).ToArray();
         var track = Orbits.Plan(materials, bodies)[(int)qq.Kind];
@@ -275,6 +289,37 @@ public sealed class ModelMonitorOrbitTests
                 Planet: planet.Kind, CallId: planet.CallId));
             return new Orbits.Body(center, radius + 4.0);
         }).ToArray();
+    });
+
+    [Fact]
+    public void A_preparing_third_host_forms_the_shared_triangle_and_keeps_it_when_reporting_the_same_kind() => InSta(() =>
+    {
+        var canvas = new ModelMonitorCanvas();
+        var size = new Size(1160, 720);
+        canvas.Measure(size);
+        canvas.Arrange(new Rect(size));
+        var qq = new ModelActivityMaterial(ModelMaterialKind.QqMessages, "QQ消息", "本批 QQ 原消息", 0, 8, 0, "");
+        var academic = new MonitorPlanetVisualState("Academic", ModelPlanetKind.Academic, null, "学业整理", true, true, false, 0, "准备中", [qq]);
+        var memory = new MonitorPlanetVisualState("Memory", ModelPlanetKind.Memory, "memory", "群聊记忆", true, true, false, 1, "处理中", [qq]);
+        var chat = new MonitorPlanetVisualState("Chat", ModelPlanetKind.Chat, null, "主对话", true, true, false, 0, "补查归档", [], qq.Kind);
+        var state = new MonitorCanvasState("test", 3, false, "test", "调用中", [academic, memory, chat]);
+
+        canvas.UpdateState(state);
+        canvas.SettleLayoutForTest();
+        var positions = canvas.GetActivePlanetPositions();
+        AssertSharedTriangle(positions, size.Width);
+
+        var layoutChanges = 0;
+        canvas.OrbitLayoutChanged += () => layoutChanges++;
+        canvas.UpdateState(state with { Planets = [academic, memory, chat with { Materials = [qq], PreparingMaterial = null }] });
+        Assert.Equal(0, layoutChanges);
+        Assert.Equal(positions, canvas.GetActivePlanetPositions());
+
+        canvas.UpdateState(state with { Planets = [academic, memory, chat with { PreparingMaterial = null }] });
+        Assert.Equal(1, layoutChanges);
+        canvas.SettleLayoutForTest();
+        var unshared = canvas.GetActivePlanetPositions();
+        Assert.True(unshared[1].Y > unshared[0].Y);
     });
 
     private static void InSta(Action action)

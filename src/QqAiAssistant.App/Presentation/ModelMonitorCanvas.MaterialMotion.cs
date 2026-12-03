@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Windows;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace QqAiAssistant.App.Presentation;
@@ -11,8 +12,11 @@ public sealed partial class ModelMonitorCanvas
     private Window? _renderWindow;
     private bool _orbitCanvasLoaded;
     private ModelMonitorMaterialOrbits.Track[]? _materialTracks;
+    private static readonly Pen SharedOrbitPen = FreezeDashedPen(Color.FromArgb(0xAF, 0xC8, 0xA4, 0x60), 1.0, 3.5, 4.5);
+    private StreamGeometry? _sharedOrbitGuide;
+    private readonly HashSet<PlanetNode> _sharedGuideHosts = [];
     private bool _hasMovingMaterialTrack;
-    private bool _materialPlanPending;
+    private CancellationTokenSource? _materialPlan;
     private int _materialLayoutRevision;
     private bool _detailPaneClosing;
     private double _materialOrbitSeconds;
@@ -60,6 +64,7 @@ public sealed partial class ModelMonitorCanvas
     private void DetachRenderWindow()
     {
         _orbitCanvasLoaded = false;
+        _materialPlan?.Cancel();
         SystemParameters.StaticPropertyChanged -= OnOrbitSystemParametersChanged;
         if (_renderWindow is { } window)
         {
@@ -83,18 +88,22 @@ public sealed partial class ModelMonitorCanvas
 
     private void ResetMaterialTracks()
     {
+        _materialPlan?.Cancel();
         _materialLayoutRevision++;
         _materialTracks = null;
+        _sharedOrbitGuide = null;
+        _sharedGuideHosts.Clear();
         _hasMovingMaterialTrack = false;
         _materialOrbitSeconds = 0;
         _materialResumeSeconds = 0;
     }
 
-    private bool PrepareMaterialOrbits()
+    private bool PrepareMaterialOrbits(bool forStaticGuide = false)
     {
-        if (!CanAdvanceMaterialOrbits()) return false;
-        if (_materialTracks is not null) return _hasMovingMaterialTrack;
-        if (_materialPlanPending) return false;
+        var canAdvance = CanAdvanceMaterialOrbits();
+        if (!canAdvance && !(forStaticGuide && _hasLaidOut && !_orbitIsSettling && !_dragMoved)) return false;
+        if (_materialTracks is not null) return canAdvance && _hasMovingMaterialTrack;
+        if (_materialPlan is not null) return false;
 
         var bodies = new Dictionary<PlanetNode, ModelMonitorMaterialOrbits.Body>(_planets.Count);
         foreach (var planet in _planets)
@@ -111,32 +120,78 @@ public sealed partial class ModelMonitorCanvas
         }
 
         // Only one calculation can run at a time. The next layout schedules its own plan when this one finishes.
-        _materialPlanPending = true;
+        var plan = _materialPlan = new CancellationTokenSource();
         var revision = _materialLayoutRevision;
         var obstacles = bodies.Values.ToArray();
         _ = Task.Run(() =>
         {
-            ModelMonitorMaterialOrbits.Track[] tracks;
-            try { tracks = ModelMonitorMaterialOrbits.Plan(materials, obstacles); }
+            ModelMonitorMaterialOrbits.Track[]? tracks = null;
+            try { tracks = ModelMonitorMaterialOrbits.Plan(materials, obstacles, plan.Token); }
+            catch (OperationCanceledException) when (plan.IsCancellationRequested) { }
             catch (Exception error)
             {
                 Debug.WriteLine(error);
                 tracks = materials.Select(material => new ModelMonitorMaterialOrbits.Track(material.Rest)).ToArray();
             }
 
+            var guide = tracks is null || plan.IsCancellationRequested ? null : CreateSharedOrbitGuide(tracks);
             if (Dispatcher.HasShutdownStarted) return;
             _ = Dispatcher.InvokeAsync(() =>
             {
-                _materialPlanPending = false;
-                if (revision == _materialLayoutRevision)
+                _materialPlan = null;
+                var apply = !plan.IsCancellationRequested && revision == _materialLayoutRevision;
+                plan.Dispose();
+                if (apply && tracks is not null)
                 {
                     _materialTracks = tracks;
                     _hasMovingMaterialTrack = tracks.Any(track => track.IsMoving);
+                    _sharedOrbitGuide = guide;
+                    for (var i = 0; i < tracks.Length; i++)
+                        if (tracks[i].HostCount is 2 or 3)
+                            _sharedGuideHosts.UnionWith(_materials[i].CapturedBy);
                 }
+                if (HasVisibleOrbitCanvas()) DrawOrbitFrame();
                 UpdateRenderingSubscription();
             }, DispatcherPriority.Background);
         });
         return false;
+    }
+
+    private static StreamGeometry? CreateSharedOrbitGuide(ModelMonitorMaterialOrbits.Track[] tracks)
+    {
+        var paths = tracks.Where(track => track.HostCount is 2 or 3).DistinctBy(track => track.Orbit).ToArray();
+        if (paths.Length == 0) return null;
+
+        var geometry = new StreamGeometry();
+        using (var context = geometry.Open())
+        {
+            foreach (var track in paths)
+            {
+                var points = track.GuidePoints;
+                context.BeginFigure(points[0], isFilled: false, isClosed: true);
+                for (var i = 1; i < points.Count - 1; i++)
+                    context.LineTo(points[i], isStroked: true, isSmoothJoin: true);
+            }
+        }
+        geometry.Freeze();
+        return geometry;
+    }
+
+    private void DrawMaterialOrbitGuides(DrawingContext dc, PlanetNode[] activePlanets)
+    {
+        // A static or paused canvas still shows the shared route. The geometry is
+        // frozen off-thread and reused until the host layout actually changes.
+        if (_materialTracks is null && _materialPlan is null && HasVisibleOrbitCanvas() &&
+            _materials.Any(material => material.CapturedBy.Count is 2 or 3))
+            PrepareMaterialOrbits(forStaticGuide: true);
+
+        foreach (var planet in activePlanets)
+        {
+            if (_sharedGuideHosts.Contains(planet)) continue;
+            var radius = planet.Radius + NearOrbitOffset;
+            dc.DrawEllipse(null, NearOrbitDashedPen, new Point(planet.X, planet.Y), radius, radius);
+        }
+        if (_sharedOrbitGuide is not null) dc.DrawGeometry(null, SharedOrbitPen, _sharedOrbitGuide);
     }
 
     private Rect GetMaterialMotionBounds(MaterialNode material)
