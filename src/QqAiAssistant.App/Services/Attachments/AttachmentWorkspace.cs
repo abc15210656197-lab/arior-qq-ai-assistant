@@ -320,6 +320,28 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
     internal static bool IsImageFormat(string format) => format is "png" or "jpg" or "jpeg" or "bmp" or "webp" or "gif" or "tif" or "tiff";
     private static bool IsVisualDocumentFormat(string format) => format is "pdf" or "docx" or "pptx" or "xlsx";
 
+    internal AttachmentDocumentInfo? TryReadCompleteQqTextCache(string sourceId, int sourcePosition, string displayName,
+        string originalFingerprint, Guid generation, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var scope = CheckSource(sourceId, generation);
+        var account = Account();
+        var asset = archive.ReadRetainedQqAttachment(account, sourceId, sourcePosition);
+        if (asset is null || asset.BlobId != originalFingerprint || asset.ParsedUnits == 0)
+            asset = archive.ReadScopedPreparedQqAttachment(account, scope, sourceId, sourcePosition);
+        if (asset is null || asset.BlobId != originalFingerprint || asset.SourcePosition != sourcePosition || asset.ParsedUnits == 0)
+            return null;
+        var cached = archive.ReadAttachmentInfo(account, asset.Id);
+        if (cached is null || cached.UnitCount != asset.ParsedUnits) return null;
+        var info = DecodeManifest(cached);
+        if (info.IsStatusOnly || info.IsStreamingText || IsImageFormat(info.Format) || info.SourceMessageId != sourceId ||
+            !string.Equals(info.DisplayName, displayName, StringComparison.Ordinal)) return null;
+        token.ThrowIfCancellationRequested();
+        CheckSource(sourceId, generation);
+        if (Account() != account) throw Error("outside_scope", "当前归档账号已切换。");
+        return info;
+    }
+
     internal async Task<AttachmentDocumentInfo?> TryReadPreparedQqAsync(string sourceId, int sourcePosition, Guid generation,
         CancellationToken token, bool allowDeferredDocument = false)
     {
@@ -363,7 +385,7 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
     {
         if (originals is null) return;
         var account = Account();
-        var blobId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account + "\nraw\n" + contentHash)));
+        var blobId = OriginalFingerprint(account, contentHash);
         // Reading an already retained copy needs no new storage allowance.
         if (newParsedBytes == 0 && originals.Contains(blobId) && archive.HasLibraryBlob(account, info.Id, blobId)) return;
         var currentParsed = archive.GetParsedAttachmentBytes(account);
@@ -390,6 +412,9 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
         var name = new string(displayName.Where(character => !char.IsControl(character)).Take(180).ToArray());
         return string.IsNullOrWhiteSpace(name) ? "附件" : name;
     }
+
+    internal static string OriginalFingerprint(string account, string contentHash) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account + "\nraw\n" + contentHash)));
 
     private static string AttachmentId(string account, string? sourceId, string name, string contentHash, int? sourcePosition) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account + "\n" + (sourceId ?? "local") + "\n" + name +

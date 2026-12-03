@@ -44,13 +44,69 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         var active = fixture.Scopes.Apply(proposal, fixture.Scopes.Confirm(proposal));
         using var bytes = new MemoryStream(Encoding.UTF8.GetBytes(Text));
         var info = await fixture.Workspace.ImportQqSnapshotAsync(bytes, "说明.txt", source.MessageId, active.Generation, default, 0);
+        var original = fixture.Archive.ReadLibraryAsset("10001", info.Id)!.BlobId!;
+        Assert.Equal(info, fixture.Workspace.TryReadCompleteQqTextCache(source.MessageId, 0, info.DisplayName, original, active.Generation, default));
+        Assert.Null(fixture.Workspace.TryReadCompleteQqTextCache(source.MessageId, 1, info.DisplayName, original, active.Generation, default));
+        Assert.Null(fixture.Workspace.TryReadCompleteQqTextCache(source.MessageId, 0, info.DisplayName, new string('0', 64), active.Generation, default));
         await fixture.Library.ClearParsedCacheAsync(info.Id);
+        Assert.Null(fixture.Workspace.TryReadCompleteQqTextCache(source.MessageId, 0, info.DisplayName, original, active.Generation, default));
         Assert.Null(fixture.Archive.ReadRetainedQqAttachment("10001", source.MessageId, 0));
         parser.OnParse = () => fixture.Scopes.Revoke();
 
         await Assert.ThrowsAsync<NoActiveScopeException>(() =>
             fixture.Workspace.TryReadPreparedQqAsync(source.MessageId, 0, active.Generation, default));
         Assert.Equal(0, fixture.Archive.ReadLibraryAsset("10001", info.Id)!.ParsedUnits);
+        Assert.Throws<NoActiveScopeException>(() => fixture.Workspace.TryReadCompleteQqTextCache(source.MessageId, 0,
+            info.DisplayName, original, active.Generation, default));
+    }
+
+    [Fact]
+    public async Task PreparedVisualCacheRebindsExactBytesWithoutSharingEarlierSourceOrPage()
+    {
+        using var fixture = new Fixture();
+        ManagedPathGuard.CreateDirectory(fixture.Runtime.Layout, fixture.Runtime.Temp);
+        var key = new FullReadPreparedVisualCache.Key("10001", new string('a', 64), PdfPage: 3);
+        var bytes = Convert.FromBase64String(TinyPng);
+        var id = new string('b', 64);
+        using var image = new HarnessImageAsset(id, "attachment_" + id + "_1", "image/png", bytes, 32768, "synthetic")
+        { PixelWidth = 1, PixelHeight = 1, QqSource = new("group", "Group", "source-before") };
+        var reboundId = new string('c', 64);
+        var cache = new FullReadPreparedVisualCache(() => new ProtectedReadMediaSpool(fixture.Runtime));
+        await using (cache)
+        {
+            await cache.TryRememberAsync(key, image, default);
+            using var hit = await cache.TryReadAsync(key, default, reboundId);
+            Assert.NotNull(hit);
+            Assert.Equal(bytes, hit.EncodedBytes.ToArray());
+            Assert.Equal(image.Sha256, hit.Sha256);
+            Assert.Equal(reboundId, hit.Id);
+            Assert.Equal((1, 1), (hit.PixelWidth, hit.PixelHeight));
+            Assert.Equal(image.InputTokenUpperBound, hit.InputTokenUpperBound);
+            Assert.Null(hit.QqSource);
+            Assert.Null(hit.VerifySource);
+            Assert.Null(await cache.TryReadAsync(key with { PdfPage = 4 }, default));
+            Assert.Null(await cache.TryReadAsync(key with { Account = "20001" }, default));
+            Assert.Null(await cache.TryReadAsync(key with { OriginalFingerprint = new string('d', 64) }, default));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                cache.TryReadAsync(key, new CancellationToken(canceled: true)).AsTask());
+            Assert.Single(Directory.EnumerateFiles(fixture.Runtime.Temp, "*.media"));
+        }
+        Assert.Empty(Directory.EnumerateFiles(fixture.Runtime.Temp, "*.media"));
+    }
+
+    [Fact]
+    public async Task OptionalSnapshotHashIncludesEveryEncryptedChunkInOrder()
+    {
+        using var fixture = new Fixture();
+        var bytes = Enumerable.Range(0, 80_035).Select(value => (byte)(value % 251)).ToArray();
+        using var input = new MemoryStream(bytes, writable: false);
+        using var hashed = await fixture.Originals.SnapshotAsync(input, default, computeContentHash: true);
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(bytes)), ProtectedArtifactStore.GetSnapshotContentHash(hashed));
+        Assert.Equal(0L, hashed.Position);
+        Assert.Equal(bytes.Length, hashed.Length);
+        input.Position = 0;
+        using var ordinary = await fixture.Originals.SnapshotAsync(input);
+        Assert.Null(ProtectedArtifactStore.GetSnapshotContentHash(ordinary));
     }
 
     [Fact]

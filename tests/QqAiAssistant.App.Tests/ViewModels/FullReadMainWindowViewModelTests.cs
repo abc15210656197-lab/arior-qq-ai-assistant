@@ -435,11 +435,13 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.False(pending.IsCompleted);
         Assert.Empty(test.Client.Requests);
         Assert.Equal(0, test.Client.CompletionCalls);
+        Assert.True(test.ViewModel.ShowFullReadProgress);
+        Assert.Equal("已发送 0 批", test.ViewModel.FullReadDispatchedBatchText);
         test.ViewModel.ContinueWithArchivedCommand.Execute(null);
         await pending.WaitAsync(TimeSpan.FromSeconds(3));
         var turn = Assert.Single(test.ViewModel.ChatTurns);
         Assert.Contains("使用已有归档 · 准备回答", stages);
-        Assert.Contains(stages, label => label.StartsWith("等待模型响应", StringComparison.Ordinal));
+        Assert.Equal("已发送至第 1 批", test.ViewModel.FullReadDispatchedBatchText);
         Assert.False(turn.HasSourceWarning);
         Assert.Contains("基于已有归档", turn.CompletionSummary);
         Assert.Equal(1, test.Client.CompletionCalls);
@@ -673,18 +675,17 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
-    public async Task ManyBatchesCountProcessedMessagesWithoutReview()
+    public async Task ManyBatchesShowDispatchedBatchAndPreserveTheFullAnswer()
     {
         var messages = Enumerable.Range(0, 8).Select(index => Message($"progress-{index}",
             new string((char)('a' + index), 2_000), Start.AddMinutes(index))).ToArray();
         using var test = new Fixture([.. messages, messages[3]], inputByteBudget: 32_000);
         await PrepareAsync(test);
-        var details = new List<string>();
-        var stages = new List<string>();
+        var dispatchedBatches = new List<string>();
         test.ViewModel.PropertyChanged += (_, change) =>
         {
-            if (change.PropertyName == nameof(test.ViewModel.AiLoadingDetail)) details.Add(test.ViewModel.AiLoadingDetail);
-            if (change.PropertyName == nameof(test.ViewModel.AiStageLabel)) stages.Add(test.ViewModel.AiStageLabel);
+            if (change.PropertyName == nameof(test.ViewModel.FullReadDispatchedBatchText))
+                dispatchedBatches.Add(test.ViewModel.FullReadDispatchedBatchText);
         };
         var requested = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondResponse = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -706,13 +707,11 @@ public sealed partial class FullReadMainWindowViewModelTests
         try
         {
             Assert.True(test.ViewModel.IsAiBusy);
-            Assert.Contains("全量阅读进度", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
-            Assert.Contains("/8 条归档消息", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
-            Assert.DoesNotContain("已处理 0/8", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
-            Assert.Contains("已处理 ", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
-            Assert.Contains("/8 条归档消息", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
-            Assert.DoesNotContain("已处理 0/8", test.ViewModel.AiLoadingDetail, StringComparison.Ordinal);
-            Assert.Contains("等待第 2 段模型响应", test.ViewModel.AiRuntimeStatus, StringComparison.Ordinal);
+            Assert.True(test.ViewModel.ShowFullReadProgress);
+            Assert.Equal("已发送至第 2 批", test.ViewModel.FullReadDispatchedBatchText);
+            Assert.Equal("已解析附件 0 个", test.ViewModel.FullReadParsedAttachmentText);
+            Assert.Empty(test.ViewModel.AiLoadingDetail);
+            Assert.DoesNotContain(test.ViewModel.AiLoadingSteps, step => step.Key is "plan" or "read_parallel" or "media");
             Assert.Empty(test.ViewModel.ChatTurns);
         }
         finally
@@ -730,10 +729,10 @@ public sealed partial class FullReadMainWindowViewModelTests
             .SelectMany(request => request.Evidence).Where(item => !item.IsReadOnlyOverlapContext)
             .Select(item => item.MessageId);
         Assert.Equal(messages.Select(item => item.MessageId), sentOriginalIds);
-        Assert.Contains(details, detail => detail.Contains("已处理 0/8", StringComparison.Ordinal));
-        Assert.Contains(details, detail => detail.Contains("已处理 8/8", StringComparison.Ordinal));
-        Assert.DoesNotContain(details, detail => detail.Contains("已复核", StringComparison.Ordinal));
-        Assert.DoesNotContain(stages, stage => stage.Contains("复核", StringComparison.Ordinal));
+        var actualBatchCount = test.Client.Requests.Count(FullReadReviewTestReply.IsExtraction);
+        Assert.Equal(new[] { "已发送 0 批" }.Concat(Enumerable.Range(1, actualBatchCount)
+            .Select(index => $"已发送至第 {index} 批")), dispatchedBatches);
+        Assert.False(test.ViewModel.ShowFullReadProgress);
         Assert.DoesNotContain("文字复核", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
         Assert.Single(test.ViewModel.ChatTurns);
         Assert.False(test.ViewModel.IsAiBusy);
@@ -815,15 +814,11 @@ public sealed partial class FullReadMainWindowViewModelTests
         await PrepareAsync(test);
         var started = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var progressDisplayed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var previews = new List<string>();
         void ObserveProgress(object? sender, System.ComponentModel.PropertyChangedEventArgs args)
         {
             if (args.PropertyName == nameof(MainWindowViewModel.AiStreamingText))
                 previews.Add(test.ViewModel.AiStreamingText);
-            if (args.PropertyName == nameof(MainWindowViewModel.AiStageLabel) &&
-                test.ViewModel.AiStageLabel.Contains("正在生成 · 已接收", StringComparison.Ordinal))
-                progressDisplayed.TrySetResult();
         }
 
         IProgress<AiStreamingProgress>? lateProgress = null;
@@ -842,24 +837,32 @@ public sealed partial class FullReadMainWindowViewModelTests
         try
         {
             captured = await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            await progressDisplayed.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        }
-        finally { test.ViewModel.PropertyChanged -= ObserveProgress; }
-        Assert.True(test.ViewModel.IsAiBusy);
-        Assert.Empty(test.ViewModel.AiStreamingText);
-        Assert.All(previews, preview => Assert.Empty(preview));
-        Assert.Empty(test.ViewModel.AiAnswer);
-        Assert.Empty(test.ViewModel.ChatTurns);
-        Assert.Contains("正在生成 · 已接收", test.ViewModel.AiStageLabel);
-        Assert.Contains("字符", test.ViewModel.AiRuntimeStatus);
-        Assert.DoesNotContain("未复核的生成内容", test.ViewModel.AiRuntimeStatus);
-        if (cancel)
-        {
-            test.ViewModel.CancelAiCommand.Execute(null);
+            Assert.True(test.ViewModel.IsAiBusy);
+            Assert.True(test.ViewModel.ShowFullReadProgress);
+            Assert.Equal("已发送至第 1 批", test.ViewModel.FullReadDispatchedBatchText);
+            Assert.Equal("已解析附件 0 个", test.ViewModel.FullReadParsedAttachmentText);
             Assert.Empty(test.ViewModel.AiStreamingText);
+            Assert.All(previews, preview => Assert.Empty(preview));
+            Assert.Empty(test.ViewModel.AiAnswer);
+            Assert.Empty(test.ViewModel.ChatTurns);
+            Assert.DoesNotContain("未复核的生成内容", test.ViewModel.AiRuntimeStatus);
+            if (cancel)
+            {
+                test.ViewModel.CancelAiCommand.Execute(null);
+                Assert.Empty(test.ViewModel.AiStreamingText);
+            }
+            release.SetResult(CompletionFor(captured));
         }
-        release.SetResult(CompletionFor(captured));
-        await operation;
+        finally
+        {
+            test.ViewModel.PropertyChanged -= ObserveProgress;
+            if (!release.Task.IsCompleted)
+            {
+                test.ViewModel.CancelAiCommand.Execute(null);
+                release.TrySetCanceled();
+            }
+            await operation;
+        }
         Assert.Empty(test.ViewModel.AiStreamingText);
         if (cancel)
         {

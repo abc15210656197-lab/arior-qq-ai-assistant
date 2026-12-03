@@ -17,6 +17,7 @@ public sealed class HarnessFileMaterialTests
         items[0] = File with { Id = new string('B', 64) };
         Assert.Equal(File.Id, Assert.Single(source.Items).Id); Assert.Equal(0, calls);
         Assert.Equal(0, source.ReadStatus.PreparedFiles); Assert.Empty(source.ReturnedSourceMessageIds);
+        Assert.Empty(source.ReadStatus.PreparedAttachmentItems);
     }
 
     [Fact]
@@ -40,10 +41,23 @@ public sealed class HarnessFileMaterialTests
         var source = new HarnessFileMaterialSource(Guid.NewGuid(), [File], true, (_, _, _, _, _) => Task.FromResult(Page("synthetic")));
         await source.ReadAsync(File.Id, 1, 0, 7000, default);
         Assert.Equal(1, source.ReadStatus.PreparedFiles); Assert.Equal(0, source.ReadStatus.ReturnedPages);
+        Assert.Equal(File, Assert.Single(source.ReadStatus.PreparedAttachmentItems));
         Assert.Empty(source.ReturnedSourceMessageIds);
         source.MarkPageReturned(File.Id);
         Assert.Equal(1, source.ReadStatus.ReturnedPages); Assert.Contains(File.SourceMessageId, source.ReturnedSourceMessageIds);
         Assert.Throws<HarnessMaterialReadException>(() => source.MarkPageReturned(new string('B', 64)));
+    }
+
+    [Fact]
+    public async Task EmptyPagesAndRepeatedFragmentsDoNotInflateTheAttachmentCount()
+    {
+        var source = new HarnessFileMaterialSource(Guid.NewGuid(), [File], true, (_, unit, _, _, _) =>
+            Task.FromResult(Page(unit == 1 ? "" : "合成正文") with { UnitNumber = unit, TotalUnits = 2 }));
+        await source.ReadAsync(File.Id, 1, 0, 7000, default);
+        Assert.Empty(source.ReadStatus.PreparedAttachmentItems);
+        await source.ReadAsync(File.Id, 2, 0, 7000, default);
+        await source.ReadAsync(File.Id, 2, 0, 7000, default);
+        Assert.Equal(File, Assert.Single(source.ReadStatus.PreparedAttachmentItems));
     }
 
     [Fact]

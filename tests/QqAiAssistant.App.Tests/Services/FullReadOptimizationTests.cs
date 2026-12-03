@@ -98,11 +98,17 @@ public sealed class FullReadOptimizationTests
         var active = manager.Apply(proposal, manager.Confirm(proposal));
 
         var codexClient = new CodexCliAiClient();
-        var window = HarnessModelContextPolicy.Window("codex", "gpt-6.1-terra");
-        Assert.Equal(RequestTokenEstimator.PlanningInputTokenBudgetForWindow(window),
+        var ordinary = new AiRequest("gpt-6.1-terra", "总结", []);
+        var extraction = ordinary with { FullReadResponse = FullReadResponseKind.Findings };
+        var context = RequestTokenEstimator.ContextForCodex(extraction.ModelId, fullRead: true);
+        Assert.Equal(RequestTokenEstimator.PlanningInputTokenBudgetForWindow(context.EffectiveWindow),
             codexClient.GetPlanningInputTokenBudget("gpt-6.1-terra"));
-        Assert.Equal(RequestTokenEstimator.HardInputTokenLimitForWindow(window),
-            codexClient.GetInputTokenLimit(new AiRequest("gpt-6.1-terra", "总结", [])));
+        Assert.Equal(RequestTokenEstimator.HardInputTokenLimitForWindow(context.EffectiveWindow),
+            codexClient.GetInputTokenLimit(extraction));
+        Assert.Equal(context, CodexCliAiClient.Prepare(extraction).Context);
+        var defaultWindow = HarnessModelContextPolicy.Window("codex", ordinary.ModelId);
+        Assert.Equal(RequestTokenEstimator.HardInputTokenLimitForWindow(defaultWindow), codexClient.GetInputTokenLimit(ordinary));
+        Assert.Null(CodexCliAiClient.Prepare(ordinary).Context.ConfiguredWindow);
         Assert.Equal(RequestTokenEstimator.PlanningInputTokenBudgetSmall,
             codexClient.GetPlanningInputTokenBudget("unknown-small-model"));
 

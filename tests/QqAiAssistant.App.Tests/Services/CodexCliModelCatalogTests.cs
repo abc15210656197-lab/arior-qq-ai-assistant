@@ -38,6 +38,55 @@ public sealed class CodexCliModelCatalogTests
         Assert.True(entry.HasReportedContextWindow);
     }
 
+    [Fact]
+    public void FullReadRequestsApplyTheAdvertisedLargeWindowInBothCodexTransports()
+    {
+        using var response = JsonDocument.Parse("""
+            {"data":[{"id":"gpt-6.1-terra","contextWindow":500000,"maxContextWindow":872000,"effectiveContextWindowPercent":95}]}
+            """);
+        var model = Assert.Single(CodexCliModelCatalog.ParseAppServerModelListResult(response.RootElement));
+
+        var ordinary = RequestTokenEstimator.ContextForModel(model, fullRead: false);
+        Assert.Equal(new CodexRequestContext(475_000), ordinary);
+        var fullRead = RequestTokenEstimator.ContextForModel(model, fullRead: true);
+        Assert.Equal(new CodexRequestContext(828_400, 872_000), fullRead);
+        Assert.Equal(600_000, RequestTokenEstimator.PlanningInputTokenBudgetForWindow(fullRead.EffectiveWindow));
+        Assert.Equal(700_400, RequestTokenEstimator.HardInputTokenLimitForWindow(fullRead.EffectiveWindow));
+
+        var threadStart = CodexCliAppServerPool.BuildThreadStartParameters("work", model.Id, detailedAnswer: true,
+            fullRead.ConfiguredWindow);
+        var config = Assert.IsType<Dictionary<string, object>>(threadStart["config"]);
+        Assert.Equal(872_000, Assert.IsType<int>(config["model_context_window"]));
+        Assert.Equal("high", config["model_verbosity"]);
+        var exec = CodexCliAiClient.BuildTurnArguments("low", model.Id, configuredContextWindow: fullRead.ConfiguredWindow);
+        var setting = Array.IndexOf(exec, "model_context_window=872000");
+        Assert.True(setting > 0);
+        Assert.Equal("-c", exec[setting - 1]);
+
+        Assert.False(CodexCliAppServerPool.BuildThreadStartParameters("work", model.Id,
+            detailedAnswer: false, ordinary.ConfiguredWindow).ContainsKey("config"));
+        Assert.DoesNotContain(CodexCliAiClient.BuildTurnArguments("low", model.Id),
+            argument => argument.StartsWith("model_context_window=", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void FullReadUsesTheSmallWindowWhenRecentRuntimeMetadataDisagreesWithDisk()
+    {
+        using var rpc = JsonDocument.Parse("""
+            {"data":[{"id":"gpt-6.1-terra","contextWindow":64000,"effectiveContextWindowPercent":90}]}
+            """);
+        var live = Assert.Single(CodexCliModelCatalog.ParseAppServerModelListResult(rpc.RootElement));
+        var disk = live with { ContextWindow = 475_000, MaximumContextWindow = 872_000, EffectiveContextWindowPercent = 95 };
+        var merged = CodexCliModelCatalog.ApplyDiskWindowMetadata(live, disk);
+
+        Assert.Equal(new CodexRequestContext(57_600), RequestTokenEstimator.ContextForModel(merged, fullRead: true));
+        Assert.Equal(new CodexRequestContext(57_600), RequestTokenEstimator.ContextForModel(
+            live with { MaximumContextWindow = 64_000 }, fullRead: true));
+        Assert.Equal(new CodexRequestContext(131_072), RequestTokenEstimator.ContextForModel(
+            new CodexCatalogModelInfo("unknown-small", "Unknown", "low", ["low"], 131_072,
+                MaximumContextWindow: 872_000), fullRead: true));
+    }
+
     [Theory]
     [InlineData(64_000, 36_000, 56_000)]
     [InlineData(131_072, 85_000, 114_688)]

@@ -14,7 +14,7 @@ using QqAiAssistant.Platform.Windows.Storage;
 namespace QqAiAssistant.App.Services.LocalAi;
 
 /// <summary>Uses the installed official CLI and its own ChatGPT session for one isolated turn.</summary>
-public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient, ILocalAiVisualBudget, ILocalAiTokenBudget
+public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient, ILocalAiVisualBudget, ILocalAiTokenBudget, IReportsFullReadBatchDispatch
 {
     public const string ModelId = LocalAiDefaults.PreferredModelId;
     public int MaxConcurrentTurns => 3;
@@ -39,8 +39,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     private static readonly JsonSerializerOptions PromptJsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     // Process-scoped random key for stable citation aliases on identical original batches (enables OpenAI prompt caching).
     private static readonly byte[] PromptCacheKey = RandomNumberGenerator.GetBytes(32);
-    private static readonly Lock ExecutableCacheGate = new();
-    private static VerifiedExecutable? _cachedExecutable;
+    private static readonly VerifiedExecutableCache ExecutableCache = new();
+    private static readonly SemaphoreSlim LoginProbeGate = new(1, 1);
     private static readonly Lock LoginCacheGate = new();
     private static (string ExecutablePath, long VerifiedAtTimestamp)? _cachedLogin;
     private readonly IReadOnlyList<HarnessImageAsset> _images;
@@ -217,7 +217,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var availableMaterials = MaterialsFor(request);
         var turn = Prepare(request, images, hasMaterialTools: availableMaterials is not null);
         if (WireInputSize(turn, request, images) > GetMaxWireUtf8Bytes(turn.ModelId) ||
-            EstimateTurnTokensUpperBound(turn, request, images) > GetInputTokenLimit(request))
+            EstimateTurnTokensUpperBound(turn, request, images) >
+                RequestTokenEstimator.HardInputTokenLimitForWindow(turn.Context.EffectiveWindow))
         {
             var error = Error("input_too_large");
             error.RejectedBeforeDispatch = true;
@@ -258,9 +259,9 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                             if (fullAudit is not null)
                                 audit = TokenAuditEvents.ForContinuation(fullAudit, bytes, prompt.Length);
                             activity?.SwitchToContinuation(bytes);
-                        }),
+                        }, onBatchDispatch: request.OnFullReadBatchDispatched),
                     () => CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
-                        effectiveProgress, effectiveToken),
+                        effectiveProgress, effectiveToken, request.OnFullReadBatchDispatched),
                     () =>
                     {
                         audit = fullAudit;
@@ -271,7 +272,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             else
             {
                 rawOutput = await CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
-                    effectiveProgress, effectiveToken).ConfigureAwait(false);
+                    effectiveProgress, effectiveToken, request.OnFullReadBatchDispatched).ConfigureAwait(false);
             }
             RecordLoginVerified(executable.Path);
         }
@@ -364,7 +365,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     private static async Task<AiCompletion> CompleteViaExecAsync(string executablePath, string work, PreparedTurn turn,
         IReadOnlyList<string>? imagePaths, CodexCliMaterialTools? materials, IProgress<AiStreamingProgress>? progress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Action? onBatchDispatch)
     {
         string? schemaPath = null;
         if (turn.OutputSchema is { JsonObjectOnly: false } schemaSpec)
@@ -377,12 +378,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         try
         {
             var start = CreateProcessInfo(executablePath, work,
-                BuildTurnArguments(turn.Effort, turn.ModelId, turn.DetailedAnswer, imagePaths, turn.EnablePublicWeb, materials?.Url, schemaPath));
+                BuildTurnArguments(turn.Effort, turn.ModelId, turn.DetailedAnswer, imagePaths, turn.EnablePublicWeb,
+                    materials?.Url, schemaPath, turn.Context.ConfiguredWindow));
             if (materials is not null) start.Environment[MaterialTokenVariable] = materials.BearerToken;
             var result = await RunAsync(start, turn.Prompt, (reader, token) => ReadTurnAsync(reader, token, progress, turn.EnablePublicWeb,
                     allowMaterialTools: materials is not null),
                 TurnTimeout, captureStatus: false,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken, onBatchDispatch).ConfigureAwait(false);
             if (result.ExitCode != 0) throw new ExecProviderFailureException(result.Output?.Usage);
             return result.Output;
         }
@@ -416,7 +418,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         RequestTokenEstimator.PlanningInputTokenBudgetForCodex(modelId);
 
     public long GetInputTokenLimit(AiRequest request) =>
-        RequestTokenEstimator.HardInputTokenLimitForCodex(request.ModelId);
+        RequestTokenEstimator.HardInputTokenLimitForWindow(ContextFor(request).EffectiveWindow);
 
     public long GetInputTokenUpperBound(AiRequest request)
     {
@@ -477,6 +479,10 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         request.EvidenceKind == AiEvidenceKind.Original &&
         request.FullReadResponse == FullReadResponseKind.Findings && !request.IsQuoteRepair;
 
+    private static CodexRequestContext ContextFor(AiRequest request) =>
+        RequestTokenEstimator.ContextForCodex(request.ModelId,
+            request.EvidenceKind == AiEvidenceKind.Original && (IsFullReadExtraction(request) || request.IsTextOnlyVerification));
+
     private static bool ExceedsImageByteLimit(AiRequest request, IReadOnlyList<HarnessImageAsset> images) =>
         !IsFullReadExtraction(request) && images.Sum(image => (long)image.EncodedByteCount) > MaximumRequestImageBytes;
 
@@ -492,14 +498,14 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     private static long EstimateTurnTokensUpperBound(PreparedTurn turn, AiRequest request, IReadOnlyList<HarnessImageAsset> images) =>
         ExceedsImageByteLimit(request, images)
-            ? RequestTokenEstimator.HardInputTokenLimitForCodex(turn.ModelId) + 1L
+            ? RequestTokenEstimator.HardInputTokenLimitForWindow(turn.Context.EffectiveWindow) + 1L
             : checked(RequestTokenEstimator.CodexCliBasePromptTokenReserve +
                 RequestTokenEstimator.EstimateUpperTokens(turn.Prompt) +
                 images.Sum(image => VisualInputTokenEstimator.ForCodex(image, turn.ModelId)));
 
     internal static string[] BuildTurnArguments(string effort, string modelId = ModelId, bool detailedAnswer = false,
         IReadOnlyList<string>? imagePaths = null, bool enablePublicWeb = false, Uri? materialUrl = null,
-        string? outputSchemaPath = null)
+        string? outputSchemaPath = null, int? configuredContextWindow = null)
     {
         // Only the question's own loopback material service may be mounted; no command, file or other server.
         if (materialUrl is not null && (materialUrl.Scheme != Uri.UriSchemeHttp || !materialUrl.IsLoopback ||
@@ -524,6 +530,11 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         {
             arguments.Add("--output-schema");
             arguments.Add(outputSchemaPath);
+        }
+        if (configuredContextWindow is > 0)
+        {
+            arguments.Add("-c");
+            arguments.Add(FormattableString.Invariant($"model_context_window={configuredContextWindow.Value}"));
         }
         // Ordinary answers need enough detail to retain independent findings. The catalog's
         // low default otherwise remains in effect even when the reading prompt asks for coverage.
@@ -554,6 +565,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         bool hasMaterialTools = false)
     {
         var validated = AiRequestPolicy.ValidateAndCapture(request, IsSupportedModelId, Error);
+        var context = ContextFor(validated);
         if (validated.IsNoFindingsAnswer && (images is { Count: > 0 } || hasMaterialTools)) throw Error("invalid_input");
         string effort;
         try { effort = ReasoningEffortPolicy.Resolve(false, validated.ModelId, validated.ReasoningEffort); }
@@ -573,7 +585,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             return new(publicPrompt, checked(Utf8.GetByteCount(publicPrompt) + 1024), effort, null,
                 validated.ModelId, DetailedAnswer: true, EnablePublicWeb: true,
                 SystemInstructionBytes: Utf8.GetByteCount(publicInstructions),
-                SystemInstructionChars: publicInstructions.Length);
+                SystemInstructionChars: publicInstructions.Length, Context: context);
         }
         CitationAliasTransport? citations = null;
         CitationAliasTransport? reusedCitations = null;
@@ -639,7 +651,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             OutputSchema: outputSchema,
             AppendSessionKey: appendSession?.SessionKey,
             ContinuationPrompt: continuationPrompt,
-            KeepSessionThreadAlive: keepAlive);
+            KeepSessionThreadAlive: keepAlive, Context: context);
     }
 
     private static CitationAliasTransport CreateCitations(AiRequest validated)
@@ -916,62 +928,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         { throw Error("cli_unavailable"); }
-        if (candidates.Length > 0 && TryRentCachedExecutable(candidates[0]) is { } cached)
-            return cached;
-        foreach (var path in candidates)
-        {
-            token.ThrowIfCancellationRequested();
-            FileStream? held = null;
-            try
-            {
-                if (!IsPlainExecutable(path)) continue;
-                held = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (!await HasVerifiedSignatureAsync(path, work, token).ConfigureAwait(false) || !IsPlainExecutable(path)) continue;
-                CacheVerifiedExecutable(path);
-                var result = new VerifiedExecutable(path, held);
-                held = null;
-                return result;
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
-            finally { held?.Dispose(); }
-        }
-        throw Error("cli_unavailable");
-    }
-
-    private static VerifiedExecutable? TryRentCachedExecutable(string newestCandidate)
-    {
-        lock (ExecutableCacheGate)
-        {
-            if (_cachedExecutable is not { } cached ||
-                !string.Equals(cached.Path, newestCandidate, StringComparison.OrdinalIgnoreCase) ||
-                !IsPlainExecutable(cached.Path))
-                return null;
-            try
-            {
-                var turnHeld = File.Open(cached.Path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                return new VerifiedExecutable(cached.Path, turnHeld);
-            }
-            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-            {
-                _cachedExecutable.Dispose();
-                _cachedExecutable = null;
-                return null;
-            }
-        }
-    }
-
-    private static void CacheVerifiedExecutable(string path)
-    {
-        try
-        {
-            var pinned = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            lock (ExecutableCacheGate)
-            {
-                _cachedExecutable?.Dispose();
-                _cachedExecutable = new VerifiedExecutable(path, pinned);
-            }
-        }
-        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        return await ExecutableCache.FindAsync(candidates,
+            (path, probeToken) => HasVerifiedSignatureAsync(path, work, probeToken), token).ConfigureAwait(false);
     }
 
     private static bool IsPlainDirectory(string path)
@@ -990,8 +948,9 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var verifier = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
         if (!IsPlainExecutable(verifier)) return false;
         var start = CreateProcessInfo(verifier, work, ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", SignatureScript]);
-        var result = await RunAsync(start, path, ReadStatusAsync, ProbeTimeout, captureStatus: false, token)
-            .ConfigureAwait(false);
+        var result = await RunPreDispatchProbeAsync(
+            probeToken => RunAsync(start, path, ReadStatusAsync, ProbeTimeout, captureStatus: false, probeToken),
+            "cli_signature_probe_timeout", token).ConfigureAwait(false);
         return result.ExitCode == 0 && result.Output.Trim() == VerifiedSignerMarker;
     }
 
@@ -999,17 +958,44 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         bool allowCached = false)
     {
         if (allowCached && IsLoginCacheFresh(executable)) return;
-        var start = CreateProcessInfo(executable, work,
-            ["login", "status", "-c", "forced_login_method=\"chatgpt\"", "-c", "model_provider=\"openai\"",
-             "-c", "mcp_servers={}", "--disable", "hooks", "--disable", "apps", "--disable", "plugins", "--disable", "memories"]);
-        var result = await RunAsync(start, null, ReadStatusAsync, ProbeTimeout, captureStatus: true, token)
-            .ConfigureAwait(false);
-        if (result.ExitCode != 0 || !HasChatGptLoginMarker(result.Output, result.Status))
+        await LoginProbeGate.WaitAsync(token).ConfigureAwait(false);
+        try
         {
-            InvalidateLoginCache();
-            throw Error("authentication_failed");
+            if (allowCached && IsLoginCacheFresh(executable)) return;
+            var start = CreateProcessInfo(executable, work,
+                ["login", "status", "-c", "forced_login_method=\"chatgpt\"", "-c", "model_provider=\"openai\"",
+                 "-c", "mcp_servers={}", "--disable", "hooks", "--disable", "apps", "--disable", "plugins", "--disable", "memories"]);
+            var result = await RunPreDispatchProbeAsync(
+                probeToken => RunAsync(start, null, ReadStatusAsync, ProbeTimeout, captureStatus: true, probeToken),
+                "cli_login_probe_timeout", token).ConfigureAwait(false);
+            if (result.ExitCode != 0 || !HasChatGptLoginMarker(result.Output, result.Status))
+            {
+                InvalidateLoginCache();
+                throw Error("authentication_failed");
+            }
+            RecordLoginVerified(executable);
         }
-        RecordLoginVerified(executable);
+        finally { LoginProbeGate.Release(); }
+    }
+
+    // These commands verify the local executable/account and never carry a model prompt.
+    // Retry a local deadline once while continuing to honor caller cancellation.
+    internal static async Task<T> RunPreDispatchProbeAsync<T>(Func<CancellationToken, Task<T>> run,
+        string timeoutCode, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try { return await run(cancellationToken).ConfigureAwait(false); }
+            catch (LocalAiException error) when (error.Code == "timeout")
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (attempt == 0) continue;
+                var timeout = Error(timeoutCode);
+                timeout.RejectedBeforeDispatch = true;
+                throw timeout;
+            }
+        }
     }
 
     private static bool IsLoginCacheFresh(string executable)
@@ -1065,7 +1051,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     private static async Task<(int ExitCode, T Output, string Status)> RunAsync<T>(ProcessStartInfo start,
         string? stdin, Func<StreamReader, CancellationToken, Task<T>> readOutput, TimeSpan deadline,
-        bool captureStatus, CancellationToken caller)
+        bool captureStatus, CancellationToken caller, Action? onBatchDispatch = null)
     {
         caller.ThrowIfCancellationRequested();
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(caller);
@@ -1085,7 +1071,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         catch (Exception exception) when (exception is Win32Exception or InvalidOperationException)
         { throw Error("connection_failed"); }
         using var registration = token.Register(() => Stop(process));
-        var write = WriteInputAsync(process.StandardInput, stdin, token);
+        var write = WriteInputAsync(process.StandardInput, stdin, token, onBatchDispatch);
         var stderr = captureStatus ? ReadStatusAsync(process.StandardError, token) : DrainAsync(process.StandardError, token);
         try
         {
@@ -1113,11 +1099,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         }
     }
 
-    private static async Task WriteInputAsync(StreamWriter writer, string? input, CancellationToken token)
+    private static async Task WriteInputAsync(StreamWriter writer, string? input, CancellationToken token, Action? onBatchDispatch)
     {
         using (writer)
             if (input is not null)
             {
+                token.ThrowIfCancellationRequested();
+                onBatchDispatch?.Invoke();
                 await writer.WriteAsync(input.AsMemory(), token).ConfigureAwait(false);
                 await writer.WriteAsync("\n".AsMemory(), token).ConfigureAwait(false);
                 await writer.FlushAsync(token).ConfigureAwait(false);
@@ -1426,7 +1414,75 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             ? status : null;
     }
 
-    private sealed class VerifiedExecutable(string path, FileStream held) : IDisposable
+    internal sealed class VerifiedExecutableCache : IDisposable
+    {
+        private readonly SemaphoreSlim _probeGate = new(1, 1);
+        private VerifiedExecutable? _pinned;
+
+        internal async Task<VerifiedExecutable> FindAsync(IReadOnlyList<string> candidates,
+            Func<string, CancellationToken, Task<bool>> verify, CancellationToken token)
+        {
+            await _probeGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                foreach (var path in candidates)
+                {
+                    token.ThrowIfCancellationRequested();
+                    FileStream? held = null;
+                    try
+                    {
+                        if (!IsPlainExecutable(path)) continue;
+                        // The first directory may be incomplete. Reuse only a candidate encountered in priority order.
+                        if (TryRent(path) is { } cached) return cached;
+                        held = OpenExecutable(path);
+                        if (!await verify(path, token).ConfigureAwait(false) || !IsPlainExecutable(path)) continue;
+                        Pin(path);
+                        var result = new VerifiedExecutable(path, held);
+                        held = null;
+                        return result;
+                    }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+                    finally { held?.Dispose(); }
+                }
+                throw Error("cli_unavailable");
+            }
+            finally { _probeGate.Release(); }
+        }
+
+        private VerifiedExecutable? TryRent(string path)
+        {
+            if (_pinned is not { } cached || !string.Equals(cached.Path, path, StringComparison.OrdinalIgnoreCase))
+                return null;
+            try { return new VerifiedExecutable(path, OpenExecutable(path)); }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+                cached.Dispose();
+                _pinned = null;
+                return null;
+            }
+        }
+
+        private void Pin(string path)
+        {
+            try
+            {
+                var held = OpenExecutable(path);
+                _pinned?.Dispose();
+                _pinned = new VerifiedExecutable(path, held);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException) { }
+        }
+
+        private static FileStream OpenExecutable(string path) => File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+
+        public void Dispose()
+        {
+            _pinned?.Dispose();
+            _probeGate.Dispose();
+        }
+    }
+
+    internal sealed class VerifiedExecutable(string path, FileStream held) : IDisposable
     {
         public string Path => path;
         public void Dispose() => held.Dispose();
@@ -1436,7 +1492,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         string ModelId = CodexCliAiClient.ModelId, bool DetailedAnswer = false, bool EnablePublicWeb = false,
         int SystemInstructionBytes = 0, int SystemInstructionChars = 0, string SystemPrompt = "",
         StructuredOutputSpec? OutputSchema = null, string? AppendSessionKey = null,
-        string? ContinuationPrompt = null, bool KeepSessionThreadAlive = false);
+        string? ContinuationPrompt = null, bool KeepSessionThreadAlive = false, CodexRequestContext Context = default);
 
     internal static LocalAiException Error(string code) => new(code, code switch
     {
@@ -1451,6 +1507,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         "unsupported_response" => "Codex CLI 返回了工具调用或不支持的事件，本次结果未采用。",
         "empty_response" => "Codex CLI 没有返回有效正文。",
         "invalid_response" => "Codex CLI 的响应未完整通过校验。",
+        "cli_signature_probe_timeout" => "验证 Codex CLI 程序签名超时，模型请求尚未提交。",
+        "cli_login_probe_timeout" => "检查 Codex 登录状态超时，模型请求尚未提交。",
         "timeout" => "Codex CLI 请求超时，请重试。",
         "connection_failed" => "无法启动或连接本机 Codex CLI。",
         "provider_rate_limited" => "Codex 模型服务达到使用额度或请求频率限制。",

@@ -60,6 +60,7 @@ public sealed class HarnessImageAsset : IDisposable
     internal int PixelWidth { get; init; }
     internal int PixelHeight { get; init; }
     internal AiQqMessageSource? QqSource { get; set; }
+    internal Action<CancellationToken>? VerifySource { get; set; }
     internal string? AcademicEvidenceAlias { get; init; }
     internal HarnessImageAsset WithAcademicAlias(string alias) =>
         new(Id, SourceEvidenceId, MimeType, EncodedBytes, InputTokenUpperBound, Notice)

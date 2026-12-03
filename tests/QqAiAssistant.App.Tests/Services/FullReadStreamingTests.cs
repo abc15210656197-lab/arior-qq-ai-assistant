@@ -24,6 +24,7 @@ public sealed class FullReadStreamingTests
         var secondStarted = Gate();
         var thirdStarted = Gate();
         var thirdSealed = Gate();
+        var dispatched = new ConcurrentQueue<int>();
         var preparingFourth = Gate();
         var releaseFirst = Gate();
         var releaseSecond = Gate();
@@ -53,6 +54,7 @@ public sealed class FullReadStreamingTests
         });
         var progress = new InlineProgress(update =>
         {
+            if (update.DispatchedBatchIndex > 0) dispatched.Enqueue(update.DispatchedBatchIndex);
             if (update.Stage == "prepared_segment" && update.BatchIndex == 3)
                 thirdSealed.TrySetResult();
         });
@@ -65,6 +67,7 @@ public sealed class FullReadStreamingTests
         allowSecondMaterial.SetResult();
         await secondStarted.Task.WaitAsync(Deadline);
         await thirdSealed.Task.WaitAsync(Deadline);
+        Assert.Equal(new[] { 1, 2 }, dispatched.ToArray());
         Assert.False(thirdStarted.Task.IsCompleted);
         await Assert.ThrowsAsync<TimeoutException>(() => preparingFourth.Task.WaitAsync(TimeSpan.FromMilliseconds(100)));
 
@@ -79,6 +82,7 @@ public sealed class FullReadStreamingTests
         Assert.Equal(4, result.PlannedBatchCount);
         Assert.Equal(5, result.RequestCount);
         Assert.Equal(2, client.PeakActive);
+        Assert.Equal(new[] { 1, 2, 3, 4 }, dispatched.ToArray());
 
         async IAsyncEnumerable<AiEvidence> PrepareAsync(AiEvidence message,
             [EnumeratorCancellation] CancellationToken token)
@@ -142,6 +146,7 @@ public sealed class FullReadStreamingTests
     {
         var (active, planner) = Scope(1, messagesPerGroup: 3);
         var original = 0;
+        var dispatched = new List<int>();
         var client = new ConcurrentClient(2, (request, token) =>
         {
             if (request.FullReadResponse == FullReadResponseKind.Arrangement)
@@ -149,11 +154,17 @@ public sealed class FullReadStreamingTests
             if (Interlocked.Increment(ref original) == 1)
                 throw new LocalAiException("input_too_large", "test request size rejection")
                     { RejectedBeforeDispatch = true };
+            request.OnFullReadBatchDispatched?.Invoke();
             return Task.FromResult(Finding(request));
+        }, automaticDispatch: false);
+        var progress = new InlineProgress(update =>
+        {
+            if (update.DispatchedBatchIndex > 0) dispatched.Add(update.DispatchedBatchIndex);
         });
         var result = await new FullReadAiService(client, planner).AnswerStreamingAsync(active.Generation, "test", "总结",
-            null, CancellationToken.None, budgetSettings: new(maximumOutputTokens: 128)).WaitAsync(Deadline);
+            progress, CancellationToken.None, budgetSettings: new(maximumOutputTokens: 128)).WaitAsync(Deadline);
         Assert.Equal(3, original);
+        Assert.Equal(new[] { 1, 1 }, dispatched);
         Assert.Equal(2, result.OriginalReadParts);
         Assert.Equal(3, result.RequestCount);
         Assert.Equal(3, result.BudgetStatus?.StartedRequests);
@@ -253,8 +264,9 @@ public sealed class FullReadStreamingTests
         public void Report(FullReadProgress value) => report(value);
     }
 
-    private sealed class ConcurrentClient(int concurrency, Func<AiRequest, CancellationToken, Task<AiCompletion>> complete)
-        : ILocalAiClient, IConcurrentLocalAiClient, ILocalAiRequestInputSizer
+    private sealed class ConcurrentClient(int concurrency, Func<AiRequest, CancellationToken, Task<AiCompletion>> complete,
+        bool automaticDispatch = true)
+        : ILocalAiClient, IConcurrentLocalAiClient, ILocalAiRequestInputSizer, IReportsFullReadBatchDispatch
     {
         private int _active;
         private int _peak;
@@ -269,6 +281,7 @@ public sealed class FullReadStreamingTests
 
         public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
+            if (automaticDispatch) request.OnFullReadBatchDispatched?.Invoke();
             Requests.Enqueue(request);
             var count = Interlocked.Increment(ref _active);
             var peak = PeakActive;

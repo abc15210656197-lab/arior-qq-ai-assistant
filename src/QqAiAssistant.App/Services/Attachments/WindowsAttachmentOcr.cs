@@ -149,15 +149,17 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
             preserveLines ? string.Join('\n', result.Lines.Select(line => line.Text)) : result.Text;
     }
 
-    internal static bool CanDecode(uint width, uint height)
+    internal static bool CanDecode(uint width, uint height) =>
+        width != 0 && height != 0 && (ulong)width * height <= AvailableDecodePixels();
+
+    internal static ulong AvailableDecodePixels()
     {
-        if (width == 0 || height == 0) return false;
         var memory = new NativeMemoryStatus { Length = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeMemoryStatus>() };
         var budget = GlobalMemoryStatusEx(ref memory)
             ? Math.Min(memory.AvailablePhysical, memory.AvailableCommit) / 2
             : (ulong)Math.Max(0, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes) / 3;
         // WIC may decode the whole source before applying the scaled transform.
-        return (ulong)width * height <= budget / 8;
+        return budget / 8;
     }
 
     [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]

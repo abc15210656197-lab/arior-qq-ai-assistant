@@ -14,7 +14,7 @@ namespace QqAiAssistant.App.Services.LocalAi;
 /// Tool-free client for the user's OpenAI-compatible API connection (Aliyun Bailian, DeepSeek, OpenAI or another
 /// service). No credential persistence, automatic retry, provider fallback or billing-setting API.
 /// </summary>
-public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient, IDisposable
+public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient, IReportsFullReadBatchDispatch, IDisposable
 {
     public int MaxConcurrentTurns => 3;
     private static readonly TimeSpan DefaultRequestTimeout = LocalAiClient.DefaultRequestTimeout;
@@ -175,6 +175,8 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             AiTokenUsage? recordedUsage = null;
             try
             {
+                timeout.Token.ThrowIfCancellationRequested();
+                request.OnFullReadBatchDispatched?.Invoke();
                 using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 if (RecordRejectedStructuredOutput(response.StatusCode, request, prepared) is { } nextTier)
                 {
@@ -286,6 +288,8 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             AiTokenUsage? recordedUsage = null;
             try
             {
+                timeout.Token.ThrowIfCancellationRequested();
+                request.OnFullReadBatchDispatched?.Invoke();
                 using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 if (RecordRejectedStructuredOutput(response.StatusCode, request, prepared) is { } nextTier)
                 {

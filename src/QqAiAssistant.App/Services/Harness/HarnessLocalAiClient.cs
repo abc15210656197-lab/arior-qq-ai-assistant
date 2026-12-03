@@ -194,7 +194,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
 
     private class Question(HarnessLocalAiClient owner, HarnessQuestionOptions options,
         HarnessQuestionLease lease, string identity, CancellationToken? independentLifetime) :
-        IHarnessQuestionSession, ILocalAiRequestInputLimit
+        IHarnessQuestionSession, ILocalAiRequestInputLimit, IReportsFullReadBatchDispatch
     {
         private readonly SemaphoreSlim _calls = new(1, 1);
         private readonly CancellationTokenSource _lifetime = new();
@@ -376,15 +376,18 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 try
                 {
                     var (answer, publicSources) = await ExecuteAsync(wire.Evidence, selectedImages.Count != 0, async (engine, session, message, token) =>
-                        await engine.PromptAsync(session, message, owner._provider, options.ModelId, parts,
+                    {
+                        token.ThrowIfCancellationRequested();
+                        request.OnFullReadBatchDispatched?.Invoke();
+                        return await engine.PromptAsync(session, message, owner._provider, options.ModelId, parts,
                             systemText,
                             options.ReasoningEffort, effectiveProgress is null ? null : new InlineProgress<HarnessEngineProgress>(value =>
                             {
                                 if (value.Stage == "streaming") effectiveProgress.Report(new(value.Text.Length, value.Text));
                                 else if (value.Stage == "tool" && ((wire.EnablePublicWeb && value.ToolName is WebSearchTool or WebReadTool) || activity is not null))
                                     effectiveProgress.Report(new(0, "") { Stage = value.Text });
-                            }), token).ConfigureAwait(false),
-                        effectiveToken, imageView, fileView,
+                            }), token).ConfigureAwait(false);
+                    }, effectiveToken, imageView, fileView,
                          textOnlyProviderOrigin: textOnlyProviderOrigin,
                          allowSizeRecovery: AllowsSizeRecovery(captured),
                         fullReadImages: fullReadImages.Count == 0 ? null : fullReadImages,

@@ -10,10 +10,10 @@ public sealed class VisualInputTokenEstimatorTests
     private const string Terra = "gpt-6.1-terra";
 
     [Theory]
-    [InlineData(1, 1, 1026)]
-    [InlineData(33, 64, 1032)]
-    [InlineData(2048, 32, 1152)]
-    [InlineData(2048, 2048, 9216)]
+    [InlineData(1, 1, 66)]
+    [InlineData(33, 64, 69)]
+    [InlineData(2048, 32, 141)]
+    [InlineData(2048, 2048, 4980)]
     [InlineData(2049, 2048, 32768)]
     [InlineData(0, 2048, 32768)]
     public void UsesEncodedDimensionsAndKeepsTheFallbackOutsideTheNormalizedRange(
@@ -48,7 +48,7 @@ public sealed class VisualInputTokenEstimatorTests
         var visualBudget = (ILocalAiVisualBudget)client;
         Assert.True(visualBudget.TryGetVisualWeight(image.SourceEvidenceId, out var bytes, out var tokens, Terra));
         Assert.Equal(image.EncodedByteCount, bytes);
-        Assert.Equal(2024, tokens);
+        Assert.Equal(664, tokens);
         Assert.False(visualBudget.TryGetVisualWeight("other-source", out _, out _, Terra));
         Assert.Same(image, Assert.Single(client.ImagesFor(request)));
 

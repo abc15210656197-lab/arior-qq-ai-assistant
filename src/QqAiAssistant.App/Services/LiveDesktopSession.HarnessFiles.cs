@@ -7,6 +7,7 @@ using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Platform.Windows.Storage;
+using AttachmentCache = QqAiAssistant.App.Services.Attachments.AttachmentWorkspace;
 
 namespace QqAiAssistant.App.Services;
 
@@ -116,6 +117,8 @@ public sealed partial class LiveDesktopSession
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
         Stream? pending = null;
         MessageElement? expected = null;
+        string? originalFingerprint = null;
+        var isPdf = item.DisplayName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
         try
         {
             var token = deadline.Token;
@@ -123,17 +126,32 @@ public sealed partial class LiveDesktopSession
             if (selected is not null)
             {
                 _ = FileLibrary;
-                pending = _fileLibrary!.OpenOriginal(selected.Id, token);
+                pending = _fileLibrary!.OpenOriginal(selected.Id, token, out originalFingerprint);
             }
             else
             {
                 expected = source!.Elements[item.ElementPosition];
-                pending = TryOpenAutomaticallyRetainedQqAttachment(source, expected, token) ??
-                    await ReadQqFileSnapshotAsync(generation, source, expected, token).ConfigureAwait(false);
+                pending = TryOpenAutomaticallyRetainedQqAttachment(source, expected, token, out originalFingerprint) ??
+                    await ReadQqFileSnapshotAsync(generation, source, expected, token, computeContentHash: isPdf).ConfigureAwait(false);
             }
             _ = CheckSource(token);
             var original = pending;
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
+            // The bounded parser records all successfully parsed text, but PDF pages also need the
+            // original page numbers and scan flags. Keep the native per-page PDF path for those.
+            if (selected is null && originalFingerprint is not null && !isPdf &&
+                workspace.TryReadCompleteQqTextCache(item.SourceMessageId, item.ElementPosition, item.DisplayName,
+                    originalFingerprint, generation, token) is { } cached)
+            {
+                return new HarnessFileReadLease((unit, offset, maxBytes, readToken) =>
+                {
+                    _ = CheckSource(readToken);
+                    if (unit < 1 || unit > cached.UnitCount) throw new HarnessMaterialReadException("invalid_file_page");
+                    var text = workspace.ReadUnit(cached.Id, unit);
+                    _ = CheckSource(readToken);
+                    return Task.FromResult(HarnessFileMaterialPageBuilder.Build(item, cached, text, offset, maxBytes));
+                }, (_, _) => throw new HarnessMaterialReadException("file_page_image_unsupported"), unitCount: cached.UnitCount);
+            }
             if (FullReadPlainTextFile.Supports(item.DisplayName))
             {
                 var textLease = await FullReadPlainTextFile.OpenAsync(original, item, ct => _ = CheckSource(ct),
@@ -143,6 +161,8 @@ public sealed partial class LiveDesktopSession
             }
             if (LocalAttachmentParser.SupportsFullReadDocument(item.DisplayName))
             {
+                if (originalFingerprint is null && ProtectedArtifactStore.GetSnapshotContentHash(original) is { } contentHash)
+                    originalFingerprint = AttachmentCache.OriginalFingerprint(account, contentHash);
                 var format = Path.GetExtension(item.DisplayName).TrimStart('.').ToLowerInvariant();
                 var sourceInfo = new AttachmentDocumentInfo(selected?.Id ?? item.Id, item.DisplayName, format, 1,
                     0, false, string.Empty, item.SourceMessageId);
@@ -150,15 +170,29 @@ public sealed partial class LiveDesktopSession
                     ct => _ = CheckSource(ct), async (page, readToken) =>
                     {
                         _ = CheckSource(readToken);
-                        var visual = await AttachmentPdfPageReader.PrepareAsync(sourceInfo, original, page, readToken,
-                            item.SourceMessageId, fullRead: true).ConfigureAwait(false);
+                        _ = AttachmentPdfPageReader.ValidateRequest(sourceInfo, original, page, readToken,
+                            item.SourceMessageId, fullRead: true);
+                        FullReadPreparedVisualCache.Key? cacheKey = originalFingerprint is { } fingerprint
+                            ? new(account, fingerprint, page) : null;
+                        var image = cacheKey is { } key
+                            ? await _fullReadPreparedVisuals.TryReadAsync(key, readToken,
+                                AttachmentPdfPageReader.ImageId(sourceInfo.Id, page)).ConfigureAwait(false) : null;
                         try
                         {
+                            if (image is null)
+                            {
+                                var visual = await AttachmentPdfPageReader.PrepareAsync(sourceInfo, original, page, readToken,
+                                    item.SourceMessageId, fullRead: true).ConfigureAwait(false);
+                                image = visual.Image;
+                                _ = CheckSource(readToken);
+                                if (cacheKey is { } pendingKey)
+                                    await _fullReadPreparedVisuals.TryRememberAsync(pendingKey, image, readToken).ConfigureAwait(false);
+                            }
                             if (CheckSource(readToken) is { } verified)
-                                visual.Image.QqSource = new(verified.GroupId, verified.GroupDisplayName, verified.MessageId);
-                            return visual.Image;
+                                image.QqSource = new(verified.GroupId, verified.GroupDisplayName, verified.MessageId);
+                            return image;
                         }
-                        catch { visual.Image.Dispose(); throw; }
+                        catch { image?.Dispose(); throw; }
                     }, cancellationToken), token).ConfigureAwait(false);
                 pending = null;
                 return structuredLease;

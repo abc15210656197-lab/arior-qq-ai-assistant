@@ -693,6 +693,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
 
     private void RevokeScope(bool preserveAnswer = false)
     {
+        ClearFullReadRetry();
         _nextQuestionScopeChanged = false;
         InvalidateArchiveReadiness();
         if (!preserveAnswer) InvalidateLocalAiAnswer(clearHistory: true);

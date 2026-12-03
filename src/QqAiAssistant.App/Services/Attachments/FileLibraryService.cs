@@ -224,11 +224,14 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
         }, token);
     }
 
-    internal Stream OpenOriginal(string id, CancellationToken token)
+    internal Stream OpenOriginal(string id, CancellationToken token) => OpenOriginal(id, token, out _);
+
+    internal Stream OpenOriginal(string id, CancellationToken token, out string originalFingerprint)
     {
         var asset = RequireAsset(id);
         if (asset.BlobId is null || !originals.Contains(asset.BlobId)) throw new AttachmentReadException("original_unavailable", "原件副本不存在，请从来源重新添加。");
-        return originals.OpenOriginal(asset.BlobId, token);
+        originalFingerprint = asset.BlobId;
+        return originals.OpenOriginal(originalFingerprint, token);
     }
 
     public Task<string> MaterializeForOpeningAsync(string id, CancellationToken token = default)

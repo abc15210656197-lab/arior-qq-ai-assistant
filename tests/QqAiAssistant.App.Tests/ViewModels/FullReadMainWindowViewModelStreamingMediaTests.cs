@@ -15,7 +15,7 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 public sealed partial class FullReadMainWindowViewModelTests
 {
     [Fact]
-    public async Task AskShowsLiveScopedMediaInOneRowAndResetsItForTheNextQuestion()
+    public async Task AskShowsSuccessfulAttachmentCountAndResetsItForTheNextQuestion()
     {
         var original = Message("media-round", "合成归档原文", Start.AddHours(1));
         using var test = new Fixture([original], harness: true);
@@ -27,7 +27,6 @@ public sealed partial class FullReadMainWindowViewModelTests
             Task.FromResult(new HarnessFileMaterialSource(generation, [], true,
                 (_, _, _, _, _) => throw new InvalidOperationException("The synthetic file catalog is empty."))));
         var timeout = TimeSpan.FromSeconds(5);
-        AiLoadingStepViewModel? previousStep = null;
 
         for (var round = 1; round <= 2; round++)
         {
@@ -35,7 +34,6 @@ public sealed partial class FullReadMainWindowViewModelTests
             var candidateCount = 1 + readyCount;
             var catalogStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var allowCatalog = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            var observedProgress = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var blockedReadStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var finishRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             var images = Enumerable.Range(0, candidateCount).Select(index =>
@@ -61,23 +59,17 @@ public sealed partial class FullReadMainWindowViewModelTests
             try
             {
                 await catalogStarted.Task.WaitAsync(timeout);
-                var step = Assert.Single(vm.AiLoadingSteps, row => row.Key == "media");
-                Assert.NotSame(previousStep, step);
-                Assert.Contains("扫描", step.DisplayText, StringComparison.Ordinal);
-                Assert.Empty(step.MediaProgressText);
-                var expectedCount = $"已处理 {readyCount}/{candidateCount}";
-                step.PropertyChanged += (_, args) =>
-                {
-                    if (args.PropertyName == nameof(AiLoadingStepViewModel.MediaProgressText) &&
-                        step.MediaProgressText.Contains(expectedCount, StringComparison.Ordinal))
-                        observedProgress.TrySetResult();
-                };
+                Assert.True(vm.ShowFullReadProgress);
+                Assert.Equal("已发送 0 批", vm.FullReadDispatchedBatchText);
+                Assert.Equal("已解析附件 0 个", vm.FullReadParsedAttachmentText);
                 allowCatalog.TrySetResult();
-                await observedProgress.Task.WaitAsync(timeout);
                 await blockedReadStarted.Task.WaitAsync(timeout);
-                Assert.Same(step, Assert.Single(vm.AiLoadingSteps, row => row.Key == "media"));
-                Assert.Contains($"就绪 {readyCount} 张图片", step.MediaProgressText, StringComparison.Ordinal);
-                previousStep = step;
+                using var phaseTimeout = new CancellationTokenSource(timeout);
+                while (vm.FullReadParsedAttachmentText != $"已解析附件 {readyCount} 个")
+                    await Task.Delay(20, phaseTimeout.Token);
+                Assert.True(vm.ShowFullReadProgress);
+                Assert.Equal("已发送 0 批", vm.FullReadDispatchedBatchText);
+                Assert.DoesNotContain(vm.AiLoadingSteps, row => row.Key is "media" or "plan");
             }
             finally
             {
@@ -85,8 +77,8 @@ public sealed partial class FullReadMainWindowViewModelTests
                 finishRead.TrySetResult();
                 await operation;
             }
-            Assert.Empty(previousStep!.MediaProgressText);
-            Assert.Contains("未完成", previousStep.DisplayText, StringComparison.Ordinal);
+            Assert.False(vm.ShowFullReadProgress);
+            Assert.True(vm.HasLastAiFailure);
             Assert.Empty(vm.AiLoadingSteps);
         }
 
@@ -130,6 +122,7 @@ public sealed partial class FullReadMainWindowViewModelTests
             fullReadAiService: new FullReadAiService(client, new FullReadPlanner(session.ScopeManager, store)));
 
         var unlockSecond = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var firstFileOpened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondImageLoaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondFileLoaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var selected = new[] { groupA, groupB };
@@ -141,7 +134,9 @@ public sealed partial class FullReadMainWindowViewModelTests
             return Task.FromResult(new HarnessImageMaterialSource(generation, items, true, async (item, token) =>
             {
                 var number = Array.IndexOf(imageIds, item.Id);
-                if (number == 1)
+                if (number == 0)
+                    await firstFileOpened.Task.WaitAsync(token);
+                else
                 {
                     await unlockSecond.Task.WaitAsync(token);
                     secondImageLoaded.TrySetResult();
@@ -156,7 +151,19 @@ public sealed partial class FullReadMainWindowViewModelTests
             Assert.Empty(pdfs);
             var items = originals.Select((item, index) => new HarnessFileMaterialDescriptor(fileIds[index], item.MessageId,
                 $"sample-{index}.txt", "合成文件来源", item.ServerTimestampUtc, 2) { GroupId = item.GroupId }).ToArray();
-            return Task.FromResult(new HarnessFileMaterialSource(generation, items, true, async (item, unit, _, _, token) =>
+            return Task.FromResult(new HarnessFileMaterialSource(generation, items, true,
+                (item, unit, _, _, token) => ReadPageAsync(item, unit, token))
+            {
+                OpenFullReadFile = (item, _) =>
+                {
+                    if (item.Id == fileIds[0]) firstFileOpened.TrySetResult();
+                    return Task.FromResult(new HarnessFileReadLease(
+                        (unit, _, _, token) => ReadPageAsync(item, unit, token),
+                        (_, _) => throw new InvalidOperationException("The synthetic file is plain text.")));
+                }
+            });
+
+            async Task<HarnessFileMaterialPage> ReadPageAsync(HarnessFileMaterialDescriptor item, int unit, CancellationToken token)
             {
                 var number = Array.IndexOf(fileIds, item.Id);
                 if (number == 1)
@@ -165,7 +172,7 @@ public sealed partial class FullReadMainWindowViewModelTests
                     secondFileLoaded.TrySetResult();
                 }
                 return new(item.Id, item.SourceMessageId, unit, "第一段", fileTexts[number], null, null, 1, false, "");
-            }));
+            }
         });
         foreach (var group in model.Groups)
         {
@@ -201,21 +208,18 @@ public sealed partial class FullReadMainWindowViewModelTests
             Assert.Equal(0, first.GroupIndex);
             Assert.Equal(pngs[0], first.Image);
             Assert.True(model.IsAiBusy);
-            var mediaStep = Assert.Single(model.AiLoadingSteps, step => step.Key == "media");
+            Assert.True(model.ShowFullReadProgress);
+            Assert.Equal("已发送至第 1 批", model.FullReadDispatchedBatchText);
             using var phaseTimeout = new CancellationTokenSource(timeout);
-            while (!mediaStep.MediaProgressText.Contains("已处理 2/4", StringComparison.Ordinal))
+            while (model.FullReadParsedAttachmentText != "已解析附件 2 个")
                 await Task.Delay(20, phaseTimeout.Token);
-            Assert.True(mediaStep.IsActive);
-            Assert.Contains("就绪 1 张图片、1 个文件", mediaStep.MediaProgressText, StringComparison.Ordinal);
-            Assert.Contains(model.AiLoadingSteps, step => step.Kind == AiLoadingStepKind.Read && step.IsActive);
+            Assert.DoesNotContain(model.AiLoadingSteps, step => step.Key is "media" or "plan" or "read_parallel");
 
             unlockSecond.SetResult();
             await provider.SecondOriginal.Task.WaitAsync(timeout);
-            while (mediaStep.IsActive)
+            while (model.FullReadParsedAttachmentText != "已解析附件 4 个")
                 await Task.Delay(20, phaseTimeout.Token);
-            Assert.Same(mediaStep, Assert.Single(model.AiLoadingSteps, step => step.Key == "media"));
-            Assert.Contains("已就绪 2 张图片、2 个文件", mediaStep.Detail, StringComparison.Ordinal);
-            Assert.Contains(model.AiLoadingSteps, step => step.Kind == AiLoadingStepKind.Read && step.IsActive);
+            Assert.Equal("已发送至第 2 批", model.FullReadDispatchedBatchText);
             provider.AllowSecondReply.SetResult();
             await completed.Task.WaitAsync(timeout);
             Assert.True(secondImageLoaded.Task.IsCompletedSuccessfully);

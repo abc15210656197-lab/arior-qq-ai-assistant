@@ -164,6 +164,9 @@ internal sealed class AiAppendSession(string sessionKey, bool keepAliveForFollow
     }
 }
 
+// Implemented by transports that can distinguish local preparation from starting the request.
+internal interface IReportsFullReadBatchDispatch { }
+
 public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<AiEvidence> Evidence,
     AiEvidenceKind EvidenceKind = AiEvidenceKind.Original, IReadOnlyList<string>? SourceMessageIds = null)
 {
@@ -171,6 +174,7 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     // Set only on archive chat requests. Other workflows retain their own wire format.
     internal bool? QuestionAfterMaterial { get; init; }
     internal FullReadResponseKind FullReadResponse { get; init; }
+    internal Action? OnFullReadBatchDispatched { get; init; }
     internal bool IncludeFullReadOverview { get; init; }
     internal bool IsStandaloneArchiveSummary { get; init; }
     internal AiAppendSession? AppendSession { get; init; }

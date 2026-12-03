@@ -357,6 +357,24 @@ public sealed class CodexCliScopedMediaTests
     }
 
     [Fact]
+    public void ParsedAttachmentTotalUnionsStagedAndOnDemandOriginals()
+    {
+        var progress = new CodexScopedMediaProgress();
+        var pdf = new FullReadAttachmentSlot("group", "message", 2, IsImage: false);
+        var differentFile = pdf with { Position = 3 };
+        var demand = new HashSet<FullReadAttachmentSlot> { pdf };
+        progress.SetCatalog(2, complete: true);
+        Assert.Equal(1, progress.CountParsedWith(demand));
+        progress.RecordOutcome(image: false, CodexMediaPreparationOutcome.Ready, sourceSlot: pdf);
+        progress.RecordOutcome(image: false, CodexMediaPreparationOutcome.Ready, countsAsNewAttachment: false, sourceSlot: pdf);
+        Assert.Equal(1, progress.CountParsedWith(demand));
+        progress.RecordOutcome(image: false, CodexMediaPreparationOutcome.Failed, sourceSlot: differentFile);
+        Assert.Equal(1, progress.CountParsedWith(demand));
+        progress.RecordOutcome(image: false, CodexMediaPreparationOutcome.Ready, sourceSlot: differentFile);
+        Assert.Equal(2, progress.CountParsedWith(demand));
+    }
+
+    [Fact]
     public async Task CancellationLeavesPendingItemsUncountedAndDoesNotAlterConcurrentProgress()
     {
         var generation = Guid.NewGuid();

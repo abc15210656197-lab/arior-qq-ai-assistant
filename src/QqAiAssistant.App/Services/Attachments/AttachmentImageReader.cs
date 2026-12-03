@@ -13,6 +13,8 @@ internal static class AttachmentImageReader
 {
     internal const uint MaximumDimension = 2048;
     internal const long InputTokenUpperBound = 32768;
+    private static readonly DecodeBudget Decodes = new(WindowsAttachmentOcr.AvailableDecodePixels);
+
     internal static Task<HarnessImageAsset> PrepareAsync(AttachmentDocumentInfo info, byte[] original, CancellationToken token) =>
         PrepareAsync(info, new MemoryStream(original, writable: false), token);
 
@@ -28,7 +30,8 @@ internal static class AttachmentImageReader
                 var decoder = await BitmapDecoder.CreateAsync(input).AsTask(token).ConfigureAwait(false);
                 if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0)
                     throw new AttachmentReadException("image_dimensions", "这张图片的尺寸无效，无法解码，原件未改动。");
-                if (!WindowsAttachmentOcr.CanDecode(decoder.PixelWidth, decoder.PixelHeight))
+                using var reservation = await Decodes.ReserveAsync((ulong)decoder.PixelWidth * decoder.PixelHeight, token)
+                    .ConfigureAwait(false) ??
                     throw new AttachmentReadException("image_dimensions", "本机暂没有足够内存解码此图，原件未改动。");
                 var scale = Math.Min(1d, MaximumDimension / (double)Math.Max(decoder.PixelWidth, decoder.PixelHeight));
                 var transform = new BitmapTransform
@@ -76,4 +79,53 @@ internal static class AttachmentImageReader
                 if (encoded is not null) CryptographicOperations.ZeroMemory(encoded);
             }
         }, token);
+
+    internal sealed class DecodeBudget(Func<ulong> availablePixels)
+    {
+        private readonly Lock _gate = new();
+        private ulong _leasedPixels;
+        private TaskCompletionSource? _released;
+
+        internal async ValueTask<IDisposable?> ReserveAsync(ulong pixels, CancellationToken token)
+        {
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                Task released;
+                lock (_gate)
+                {
+                    var available = availablePixels();
+                    if (pixels <= available && _leasedPixels <= available - pixels)
+                    {
+                        _leasedPixels += pixels;
+                        return new Reservation(this, pixels);
+                    }
+                    // Wait for concurrent conversions before applying the original single-image limit.
+                    if (_leasedPixels == 0) return null;
+                    _released ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                    released = _released.Task;
+                }
+                await released.WaitAsync(token).ConfigureAwait(false);
+            }
+        }
+
+        private void Release(ulong pixels)
+        {
+            TaskCompletionSource? released;
+            lock (_gate)
+            {
+                _leasedPixels -= pixels;
+                released = _released;
+                _released = null;
+            }
+            released?.TrySetResult();
+        }
+
+        private sealed class Reservation(DecodeBudget budget, ulong pixels) : IDisposable
+        {
+            private DecodeBudget? _budget = budget;
+
+            public void Dispose() => Interlocked.Exchange(ref _budget, null)?.Release(pixels);
+        }
+    }
 }

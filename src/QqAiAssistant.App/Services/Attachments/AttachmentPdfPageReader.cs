@@ -15,6 +15,9 @@ internal static class AttachmentPdfPageReader
 {
     internal const int MaximumPages = 10_000;
 
+    internal static string ImageId(string documentId, int page) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
+        documentId + "\npdf-page:" + page.ToString(CultureInfo.InvariantCulture))));
+
     internal static Task<AttachmentPdfPageVisual> PrepareAsync(AttachmentDocumentInfo info, byte[] original,
         int page, CancellationToken token, string? sourceMessageId = null) =>
         PrepareAsync(info, new MemoryStream(original, writable: false), page, token, sourceMessageId);
@@ -22,18 +25,7 @@ internal static class AttachmentPdfPageReader
     internal static Task<AttachmentPdfPageVisual> PrepareAsync(AttachmentDocumentInfo info, Stream original,
         int page, CancellationToken token, string? sourceMessageId = null, bool fullRead = false)
     {
-        ArgumentNullException.ThrowIfNull(info);
-        ArgumentNullException.ThrowIfNull(original);
-        token.ThrowIfCancellationRequested();
-        if (info.Id.Length != 64 || !info.Id.All(char.IsAsciiHexDigit) || info.Format != "pdf")
-            throw new AttachmentReadException("pdf_format_unsupported", "仅支持把已解析的 PDF 页面生成为视觉输入。");
-        if (original.Length < 1)
-            throw new AttachmentReadException("file_empty", "这个 PDF 是空的。");
-        if (page < 1 || !fullRead && page > MaximumPages)
-            throw new AttachmentReadException("invalid_file_page", "PDF 页码范围无效。");
-        var source = sourceMessageId ?? "attachment_" + info.Id + "_" + page.ToString(CultureInfo.InvariantCulture);
-        if (source.Length is < 1 or > 160 || source.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('_' or '-')))
-            throw new AttachmentReadException("outside_scope", "PDF 页面的来源引用无效。");
+        var source = ValidateRequest(info, original, page, token, sourceMessageId, fullRead);
         return Task.Run(async () =>
         {
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -68,8 +60,7 @@ internal static class AttachmentPdfPageReader
                     throw new AttachmentReadException("pdf_page_unavailable", "未能生成 PDF 页面画面，原件仍保留。");
                 rendered.Seek(0);
                 using var renderedStream = rendered.AsStreamForRead();
-                var imageId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(
-                    info.Id + "\npdf-page:" + page.ToString(CultureInfo.InvariantCulture))));
+                var imageId = ImageId(info.Id, page);
                 var imageInfo = info with { Id = imageId, DisplayName = "pdf-page.png", Format = "png", UnitCount = 1,
                     TextCharacters = 0, SourceMessageId = null, IsStatusOnly = false };
                 using var normalized = await AttachmentImageReader.PrepareAsync(imageInfo, renderedStream, cancellation).ConfigureAwait(false);
@@ -87,5 +78,23 @@ internal static class AttachmentPdfPageReader
             catch
             { throw new AttachmentReadException("pdf_page_unavailable", "无法读取这个 PDF 页面，未用文字提取代替看页；原件仍保留。"); }
         }, token);
+    }
+
+    internal static string ValidateRequest(AttachmentDocumentInfo info, Stream original, int page, CancellationToken token,
+        string? sourceMessageId, bool fullRead)
+    {
+        ArgumentNullException.ThrowIfNull(info);
+        ArgumentNullException.ThrowIfNull(original);
+        token.ThrowIfCancellationRequested();
+        if (info.Id.Length != 64 || !info.Id.All(char.IsAsciiHexDigit) || info.Format != "pdf")
+            throw new AttachmentReadException("pdf_format_unsupported", "仅支持把已解析的 PDF 页面生成为视觉输入。");
+        if (original.Length < 1)
+            throw new AttachmentReadException("file_empty", "这个 PDF 是空的。");
+        if (page < 1 || !fullRead && page > MaximumPages)
+            throw new AttachmentReadException("invalid_file_page", "PDF 页码范围无效。");
+        var source = sourceMessageId ?? "attachment_" + info.Id + "_" + page.ToString(CultureInfo.InvariantCulture);
+        if (source.Length is < 1 or > 160 || source.Any(character => !char.IsAsciiLetterOrDigit(character) && character is not ('_' or '-')))
+            throw new AttachmentReadException("outside_scope", "PDF 页面的来源引用无效。");
+        return source;
     }
 }

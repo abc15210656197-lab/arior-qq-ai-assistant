@@ -1236,7 +1236,29 @@
                   <TextBox Text="{Binding AiPendingQuestion, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14"/>
                 </StackPanel>
               </Border>
+              <StackPanel Margin="2,0,0,0" MaxWidth="680" HorizontalAlignment="Left"
+                          Visibility="{Binding ShowFullReadProgress, Converter={StaticResource BooleanVisibility}}"
+                          AutomationProperties.Name="全量总结进度">
+                <StackPanel Orientation="Horizontal" Margin="2,3,0,3">
+                  <p:BrandLoadingView Width="22" Height="22" VerticalAlignment="Center" Margin="0,0,9,0"/>
+                  <TextBlock Text="{Binding AiLoadingHeadline}" FontSize="13.5" FontWeight="SemiBold"
+                             Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
+                </StackPanel>
+                <TextBlock Text="{Binding FullReadDispatchedBatchText}" FontSize="12"
+                           Foreground="{StaticResource MutedInkBrush}" Margin="33,2,0,0" AutomationProperties.LiveSetting="Polite"/>
+                <TextBlock Text="{Binding FullReadParsedAttachmentText}" FontSize="12"
+                           Foreground="{StaticResource MutedInkBrush}" Margin="33,5,0,0"/>
+              </StackPanel>
               <StackPanel Margin="2,0,0,0" MaxWidth="680" HorizontalAlignment="Left">
+                <StackPanel.Style>
+                  <Style TargetType="StackPanel">
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding ShowFullReadProgress}" Value="True">
+                        <Setter Property="Visibility" Value="Collapsed"/>
+                      </DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </StackPanel.Style>
                 <ToggleButton IsChecked="{Binding IsAiLoadingStepsExpanded, Mode=TwoWay}"
                               Cursor="Hand" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Padding="0,2"
                               FocusVisualStyle="{StaticResource DisclosureKeyboardFocus}"

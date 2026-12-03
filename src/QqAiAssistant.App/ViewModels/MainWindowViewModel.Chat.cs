@@ -116,6 +116,7 @@ public sealed partial class MainWindowViewModel
             if (_disposed || _aiBusy || !HasLastAiFailure || string.IsNullOrWhiteSpace(_lastAiFailureQuestion)) return;
             var question = _lastAiFailureQuestion;
             if (!string.IsNullOrEmpty(AiQuestion) && !string.Equals(AiQuestion, question, StringComparison.Ordinal)) return;
+            var retry = Interlocked.Exchange(ref _failedFullReadAttempt, null);
             AiQuestion = question;
             if (string.Equals(_failedAiDraft, question, StringComparison.Ordinal))
             {
@@ -124,7 +125,12 @@ public sealed partial class MainWindowViewModel
             }
             ClearLastAiFailure();
             RefreshLocalAiAvailability();
-            if (AskAiCommand.CanExecute(null)) AskAiCommand.Execute(null);
+            if (AskAiCommand.CanExecute(null))
+            {
+                _requestedFullReadRetry = retry;
+                AskAiCommand.Execute(null);
+            }
+            else retry?.Dispose();
         }, () => !_disposed && !_aiBusy && HasLastAiFailure &&
             !string.IsNullOrWhiteSpace(_lastAiFailureQuestion) &&
             (string.IsNullOrEmpty(AiQuestion) || string.Equals(AiQuestion, _lastAiFailureQuestion, StringComparison.Ordinal)) &&
@@ -160,6 +166,7 @@ public sealed partial class MainWindowViewModel
 
     private void ClearLastAiFailure()
     {
+        ClearFullReadRetry();
         if (string.IsNullOrEmpty(_lastAiFailureMessage) && string.IsNullOrEmpty(_lastAiFailureQuestion)) return;
         _lastAiFailureQuestion = string.Empty;
         _lastAiFailureHeading = string.Empty;

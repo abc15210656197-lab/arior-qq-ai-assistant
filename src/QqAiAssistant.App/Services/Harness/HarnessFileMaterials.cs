@@ -35,6 +35,7 @@ internal sealed class HarnessFileReadLease(
 public sealed record HarnessFileReadStatus(int CandidateFiles, bool ListingIsComplete, int PreparedFiles, int ReturnedPages, int FailedFiles)
 {
     public static HarnessFileReadStatus Empty { get; } = new(0, true, 0, 0, 0);
+    internal IReadOnlyList<HarnessFileMaterialDescriptor> PreparedAttachmentItems { get; init; } = [];
     public string Summary => CandidateFiles == 0 && ListingIsComplete ? string.Empty :
         $"文件材料：目录{(ListingIsComplete ? "共" : "当前列出")} {CandidateFiles} 个，已获取并解析 {PreparedFiles} 个，已向模型返回 {ReturnedPages} 个分段页面。" +
         "返回过分段不代表文件全文已读；未读取的部分和图表画面不能视为已理解。" +
@@ -54,6 +55,7 @@ public sealed class HarnessFileMaterialSource
     private readonly HashSet<string> _prepared = new(StringComparer.Ordinal), _failed = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> _terminalFailures = new(StringComparer.Ordinal);
     private readonly HashSet<string> _returnedSources = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _preparedContent = new(StringComparer.Ordinal);
     private int _returnedPages;
     public HarnessFileMaterialSource(Guid scopeGeneration, IReadOnlyList<HarnessFileMaterialDescriptor> items,
         bool listingIsComplete, Func<HarnessFileMaterialDescriptor, int, int, int, CancellationToken, Task<HarnessFileMaterialPage>> read,
@@ -89,7 +91,15 @@ public sealed class HarnessFileMaterialSource
             (page, cancellation) => ReadPageImageAsync(id, page, cancellation)));
     }
     public HarnessFileReadStatus ReadStatus
-    { get { lock (_sync) return new(Items.Count, ListingIsComplete, _prepared.Count, _returnedPages, _failed.Count); } }
+    {
+        get
+        {
+            lock (_sync) return new(Items.Count, ListingIsComplete, _prepared.Count, _returnedPages, _failed.Count)
+            {
+                PreparedAttachmentItems = _preparedContent.Select(id => _byId[id]).ToArray()
+            };
+        }
+    }
 
     internal async Task<HarnessImageAsset> ReadPageImageAsync(string id, int page, CancellationToken token)
     {
@@ -106,6 +116,11 @@ public sealed class HarnessFileMaterialSource
             return image;
         }
         catch { image.Dispose(); throw; }
+    }
+
+    internal void RecordPreparedPageImage(string id)
+    {
+        lock (_sync) _preparedContent.Add(id);
     }
 
     internal async Task<HarnessFileMaterialPage> ReadAsync(string id, int unit, int offset, int maxBytes, CancellationToken token)
@@ -131,7 +146,12 @@ public sealed class HarnessFileMaterialSource
                     (page.NextOffset.HasValue && (page.NextOffset != offset + page.Text.Length || page.NextOffset <= offset || page.NextUnitNumber.HasValue)) ||
                     (page.NextUnitNumber.HasValue && (page.NextUnitNumber != unit + 1 || page.NextUnitNumber > page.TotalUnits)))
                     throw new HarnessMaterialReadException("invalid_file_page_result");
-                lock (_sync) { _prepared.Add(id); _failed.Remove(id); }
+                lock (_sync)
+                {
+                    _prepared.Add(id);
+                    _failed.Remove(id);
+                    if (!string.IsNullOrWhiteSpace(page.Text)) _preparedContent.Add(id);
+                }
                 return page;
             }
             catch (OperationCanceledException) { throw; }

@@ -172,13 +172,15 @@ public sealed class FullReadPlanner
         Func<FullReadPlan, FullReadBatch, CancellationToken, ValueTask> emitBatch,
         CancellationToken token = default, IReadOnlyList<AiConversationTurn>? conversationTurns = null,
         IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
-        bool questionAfterMaterial = false, Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null)
+        bool questionAfterMaterial = false, Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null,
+        Func<IReadOnlyList<AiEvidence>, CancellationToken, IAsyncDisposable>? beginMediaPrefetch = null,
+        DateTimeOffset? questionTime = null)
     {
         ArgumentNullException.ThrowIfNull(prepareForMessage);
         ArgumentNullException.ThrowIfNull(emitBatch);
         return BuildCoreAsync(generation, question, token, conversationTurns,
             attachmentEvidence, workspaceMemory, dynamicContextMemory, questionAfterMaterial,
-            prepareForMessage, emitBatch, prepareIndependentAttachments);
+            prepareForMessage, emitBatch, prepareIndependentAttachments, beginMediaPrefetch, questionTime);
     }
 
     private async Task<FullReadPlan> BuildCoreAsync(Guid generation, string question, CancellationToken token,
@@ -186,7 +188,9 @@ public sealed class FullReadPlanner
         string? workspaceMemory, string? dynamicContextMemory, bool questionAfterMaterial,
         Func<AiEvidence, CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareForMessage = null,
         Func<FullReadPlan, FullReadBatch, CancellationToken, ValueTask>? emitBatch = null,
-        Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null)
+        Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null,
+        Func<IReadOnlyList<AiEvidence>, CancellationToken, IAsyncDisposable>? beginMediaPrefetch = null,
+        DateTimeOffset? questionTime = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
@@ -258,7 +262,7 @@ public sealed class FullReadPlanner
         long sizingOperations = 0;
         var textCount = 0;
         var trimmedQuestion = question.Trim();
-        var background = QuestionBackground.Build(_timeProvider.GetUtcNow(), scope, unique.Values);
+        var background = QuestionBackground.Build(questionTime ?? _timeProvider.GetUtcNow(), scope, unique.Values);
         var backgroundScope = activeGroupIds.ToDictionary(id => id, _ => "", StringComparer.Ordinal);
         foreach (var message in unique.Values.DistinctBy(message => message.GroupId, StringComparer.Ordinal))
             backgroundScope[message.GroupId] = message.GroupDisplayName;
@@ -355,6 +359,8 @@ public sealed class FullReadPlanner
                 .ThenBy(item => item.Evidence.FullReadAnchorMessageId ?? item.Evidence.MessageId, StringComparer.Ordinal)
                 .ThenBy(item => ElementPosition(item.Evidence));
         }
+        Check(generation, token);
+        await using var mediaPrefetch = beginMediaPrefetch?.Invoke(messageEntries, token);
         string? currentConversation = null;
         foreach (var entry in orderedEntries)
         {

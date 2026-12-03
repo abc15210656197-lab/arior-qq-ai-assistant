@@ -25,6 +25,8 @@ internal interface ILocalAiTokenBudget
     long GetMaxWireUtf8Bytes(string modelId);
 }
 
+internal readonly record struct CodexRequestContext(int EffectiveWindow, int? ConfiguredWindow = null);
+
 /// <summary>
 /// Fast, offline, conservative upper-bound token estimator aligned with <see cref="SelectionCostEstimator.EstimateText"/>.
 /// Used to pack FullRead requests cleanly inside the model's context window (e.g., 1M tokens) without
@@ -41,14 +43,29 @@ internal static class RequestTokenEstimator
     private const int MaximumCompactWireUtf8Bytes = 2_600_000;
 
     internal static int PlanningInputTokenBudgetForCodex(string? modelId) =>
-        PlanningInputTokenBudgetForWindow(HarnessModelContextPolicy.Window("codex", modelId ?? string.Empty));
+        PlanningInputTokenBudgetForWindow(ContextForCodex(modelId, fullRead: true).EffectiveWindow);
 
     internal static int PlanningInputTokenBudgetForWindow(int window) =>
         Math.Clamp(HardInputTokenLimitForWindow(window) - CodexCliBasePromptTokenReserve, 1,
             window <= CodexCliModelCatalog.FallbackContextWindow ? PlanningInputTokenBudgetSmall : LargeWindowPlanningTarget);
 
-    internal static long HardInputTokenLimitForCodex(string? modelId) =>
-        HardInputTokenLimitForWindow(HarnessModelContextPolicy.Window("codex", modelId ?? string.Empty));
+    internal static CodexRequestContext ContextForCodex(string? modelId, bool fullRead) =>
+        ContextForModel(CodexCliModelCatalog.TryGetModel(modelId), fullRead);
+
+    internal static CodexRequestContext ContextForModel(CodexCatalogModelInfo? model, bool fullRead)
+    {
+        var defaultWindow = model?.ContextWindow ?? CodexCliModelCatalog.FallbackContextWindow;
+        if (fullRead && model is { HasReportedContextWindow: true, MaximumContextWindow: { } maximum } &&
+            PlanningInputTokenBudgetForWindow(defaultWindow) < LargeWindowPlanningTarget)
+        {
+            // Codex clamps the explicit per-thread/per-process setting to the model catalog's raw maximum.
+            // Plan with the corresponding usable window only when there is room for the target and the reserves.
+            var usable = CodexCliModelCatalog.EffectiveWindow(maximum, model.EffectiveContextWindowPercent);
+            if (PlanningInputTokenBudgetForWindow(usable) == LargeWindowPlanningTarget)
+                return new(usable, maximum);
+        }
+        return new(defaultWindow);
+    }
 
     internal static int HardInputTokenLimitForWindow(int window)
     {

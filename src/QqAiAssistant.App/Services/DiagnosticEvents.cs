@@ -60,6 +60,8 @@ public static class DiagnosticEvents
                 DiagnosticFailure.ModelCitationRejected,
             "incomplete" or "incomplete_stream" or "invalid_response" or "refused" => DiagnosticFailure.ModelIncomplete,
             "empty_response" or "unsupported_response" => DiagnosticFailure.ModelIncomplete,
+            "cli_signature_probe_timeout" => DiagnosticFailure.CodexSignatureProbeTimeout,
+            "cli_login_probe_timeout" => DiagnosticFailure.CodexLoginProbeTimeout,
             "timeout" => DiagnosticFailure.ModelTimeout,
             "rate_limited" or "provider_rate_limited" => DiagnosticFailure.ModelRateLimited,
             "provider_unavailable" => DiagnosticFailure.ModelUnavailable,

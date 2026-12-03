@@ -53,6 +53,8 @@ public sealed partial class ProtectedArtifactStore
         private long _position;
         private bool _disposed;
 
+        internal string? SnapshotContentHash { get; init; }
+
         public override bool CanRead => !_disposed;
         public override bool CanSeek => !_disposed;
         public override bool CanWrite => false;

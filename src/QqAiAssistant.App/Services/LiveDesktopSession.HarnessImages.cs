@@ -6,6 +6,7 @@ using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
+using AttachmentCache = QqAiAssistant.App.Services.Attachments.AttachmentWorkspace;
 
 namespace QqAiAssistant.App.Services;
 
@@ -50,32 +51,55 @@ public sealed partial class LiveDesktopSession
         linked.CancelAfter(TimeSpan.FromSeconds(45)); var token = linked.Token;
         try
         {
-            var source = CheckSource();
+            var source = CheckSource(token);
             var element = source.Elements.SingleOrDefault(element => element.Position == item.ElementPosition && element.Kind == MessageElementKind.Image)
                 ?? throw QqAttachmentFailures.Create("qq_source_invalid_reference");
-            using var original = TryOpenAutomaticallyRetainedQqAttachment(source, element, token) ??
+            using var original = TryOpenAutomaticallyRetainedQqAttachment(source, element, token, out var fingerprint) ??
                 (await ReadQqImageSnapshotAsync(source, element,
-                    () => QqImageDownload.VerifySameSource(source, element, CheckSource()), token).ConfigureAwait(false)).Bytes;
-            _ = CheckSource();
-            var id = Convert.ToHexString(await SHA256.HashDataAsync(original, token).ConfigureAwait(false));
-            original.Position = 0;
-            var info = new AttachmentDocumentInfo(id, "QQ授权图片", "image", 0, 0, true, "按本题授权范围读取", item.SourceMessageId);
-            var prepared = await AttachmentImageReader.PrepareAsync(info, original, token).ConfigureAwait(false);
+                    () => VerifySource(token), token).ConfigureAwait(false)).Bytes;
+            VerifySource(token);
+            HarnessImageAsset? prepared = fingerprint is null ? null :
+                await _fullReadPreparedVisuals.TryReadAsync(new(account, fingerprint), token).ConfigureAwait(false);
             try
             {
-                var verified = CheckSource();
-                token.ThrowIfCancellationRequested();
+                if (prepared is null)
+                {
+                    original.Position = 0;
+                    var id = Convert.ToHexString(await SHA256.HashDataAsync(original, token).ConfigureAwait(false));
+                    original.Position = 0;
+                    var key = new FullReadPreparedVisualCache.Key(account, AttachmentCache.OriginalFingerprint(account, id));
+                    if (fingerprint is null)
+                        prepared = await _fullReadPreparedVisuals.TryReadAsync(key, token).ConfigureAwait(false);
+                    if (prepared is null)
+                    {
+                        var info = new AttachmentDocumentInfo(id, "QQ授权图片", "image", 0, 0, true, "按本题授权范围读取", item.SourceMessageId);
+                        prepared = await AttachmentImageReader.PrepareAsync(info, original, token).ConfigureAwait(false);
+                        VerifySource(token);
+                        await _fullReadPreparedVisuals.TryRememberAsync(key, prepared, token).ConfigureAwait(false);
+                    }
+                }
+                var verified = VerifySource(token);
                 prepared.QqSource = new(verified.GroupId, verified.GroupDisplayName, verified.MessageId);
+                prepared.VerifySource = cancellation => _ = VerifySource(cancellation);
                 return prepared;
             }
-            catch { prepared.Dispose(); throw; }
+            catch { prepared?.Dispose(); throw; }
+
+            CanonicalMessage VerifySource(CancellationToken verificationToken)
+            {
+                verificationToken.ThrowIfCancellationRequested();
+                _lifetime.Token.ThrowIfCancellationRequested();
+                var current = CheckSource(verificationToken);
+                QqImageDownload.VerifySameSource(source, element, current);
+                return current;
+            }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_lifetime.IsCancellationRequested)
         { throw QqAttachmentFailures.Create("qq_source_timeout"); }
 
-        CanonicalMessage CheckSource()
+        CanonicalMessage CheckSource(CancellationToken verificationToken)
         {
-            token.ThrowIfCancellationRequested(); var active = GetActiveChatScope(generation);
+            verificationToken.ThrowIfCancellationRequested(); var active = GetActiveChatScope(generation);
             if (_archive.BoundAccountId != account) throw QqAttachmentFailures.Create("outside_scope");
             var source = _archive.ReadScopedMessage(active.Scope, item.SourceMessageId) ?? throw QqAttachmentFailures.Create("outside_scope");
             if (source.ServerTimestampUtc != item.SentAtUtc || item.GroupId is not null && source.GroupId != item.GroupId ||

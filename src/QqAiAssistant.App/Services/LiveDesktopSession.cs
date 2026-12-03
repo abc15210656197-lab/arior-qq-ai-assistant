@@ -1,6 +1,7 @@
 using System.IO;
 using System.Text.Json;
 using QqAiAssistant.App.Models;
+using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Core.Storage;
@@ -21,6 +22,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
     private const string ApprovalPath = StateDirectory + @"\napcat-login-path-verified.json";
     private readonly EncryptedMessageArchive _archive;
     private readonly VerifiedRuntimeLayout _runtime;
+    private readonly FullReadPreparedVisualCache _fullReadPreparedVisuals;
     private readonly Action<Action> _dispatch;
     private readonly CancellationTokenSource _lifetime = new();
     private readonly SemaphoreSlim _operation = new(1, 1);
@@ -38,6 +40,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
     {
         _archive = archive;
         _runtime = runtime;
+        _fullReadPreparedVisuals = new(() => new ProtectedReadMediaSpool(runtime));
         _dispatch = dispatch;
         ScopeManager = new ActiveQueryScopeManager();
         QueryService = new LocalMessageQueryService(archive);
@@ -329,6 +332,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
         RevokeAllChatScopes();
         _lifetime.Cancel();
         StopCollection();
+        await _fullReadPreparedVisuals.DisposeAsync();
         await _operation.WaitAsync();
         try
         {

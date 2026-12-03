@@ -47,6 +47,7 @@ public sealed record HarnessImageReadStatus(int CandidateImages, bool ListingIsC
     int DeliveredImages, int FailedImages, bool LimitReached, bool VisionSupported, IReadOnlySet<string> DeliveredSourceIds)
 {
     public static HarnessImageReadStatus Empty { get; } = new(0, true, 0, 0, 0, false, true, Array.Empty<string>().ToFrozenSet());
+    internal IReadOnlyList<HarnessImageMaterialDescriptor> PreparedAttachmentItems { get; init; } = [];
     public int PreparedFilePages { get; init; }
     public int DeliveredFilePages { get; init; }
     public int FailedFilePages { get; init; }
@@ -139,16 +140,21 @@ internal sealed class HarnessQuestionImageMaterials : IDisposable
     {
         get
         {
-            lock (_sync) return new(_source.Items.Count, _source.ListingIsComplete,
-                _source.Items.Count(item => _images.ContainsKey(item.Id)), _source.Items.Count(item => _delivered.Contains(item.Id)),
-                _source.Items.Count(item => _failures.ContainsKey(item.Id)), _limited, _visionSupported,
-                _source.Items.Concat(_filePages.Values).Where(item => _delivered.Contains(item.Id))
-                    .Select(item => item.SourceMessageId).ToFrozenSet(StringComparer.Ordinal))
+            lock (_sync)
             {
-                PreparedFilePages = _filePages.Keys.Count(_images.ContainsKey),
-                DeliveredFilePages = _filePages.Keys.Count(_delivered.Contains),
-                FailedFilePages = _filePages.Keys.Count(_failures.ContainsKey)
-            };
+                var prepared = _source.Items.Where(item => _images.ContainsKey(item.Id)).ToArray();
+                return new(_source.Items.Count, _source.ListingIsComplete,
+                    prepared.Length, _source.Items.Count(item => _delivered.Contains(item.Id)),
+                    _source.Items.Count(item => _failures.ContainsKey(item.Id)), _limited, _visionSupported,
+                    _source.Items.Concat(_filePages.Values).Where(item => _delivered.Contains(item.Id))
+                        .Select(item => item.SourceMessageId).ToFrozenSet(StringComparer.Ordinal))
+                {
+                    PreparedAttachmentItems = prepared,
+                    PreparedFilePages = _filePages.Keys.Count(_images.ContainsKey),
+                    DeliveredFilePages = _filePages.Keys.Count(_delivered.Contains),
+                    FailedFilePages = _filePages.Keys.Count(_failures.ContainsKey)
+                };
+            }
         }
     }
     internal void EnsureActive()
@@ -183,6 +189,7 @@ internal sealed class HarnessQuestionImageMaterials : IDisposable
             }
         }
         var image = await ReadCoreAsync(key, cancellation => source.ReadPageImageAsync(id, page, cancellation), token).ConfigureAwait(false);
+        source.RecordPreparedPageImage(id);
         return (key, image);
     }
     private async Task<HarnessImageAsset> ReadCoreAsync(string id, Func<CancellationToken, Task<HarnessImageAsset>> load, CancellationToken token)

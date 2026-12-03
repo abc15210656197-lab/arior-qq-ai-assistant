@@ -15,6 +15,7 @@ public sealed record FullReadProgress(int ProcessedMessages, int TotalMessages, 
     public int ReceivedCharacters { get; init; }
     public string PreviewText { get; init; } = string.Empty;
     internal int SealedBatchCount { get; init; }
+    internal int DispatchedBatchIndex { get; init; }
     internal FullReadPreparationPreview? Preparation { get; init; }
 }
 
@@ -57,6 +58,8 @@ public sealed record FullReadAiResult(AiCompletion Completion, string Notice, st
     public FullReadAnswerDraft? AnswerDraft { get; init; }
     internal FullReadPreparationPreview? StreamingPreparation { get; init; }
     internal TimeSpan StreamingPlanningDuration { get; init; }
+    internal int ReusedReadParts { get; init; }
+    internal IReadOnlySet<string> ReusedVisualSourceIds { get; init; } = System.Collections.Frozen.FrozenSet<string>.Empty;
 }
 
 /// <summary>
@@ -183,10 +186,13 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         bool meteredByHarness = false,
         Func<AiEvidence, CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareForMessage = null,
         Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null,
-        Func<FullReadPlan, bool, CancellationToken, AiAppendSession?>? prepareScopeAppendSession = null)
+        Func<FullReadPlan, bool, CancellationToken, AiAppendSession?>? prepareScopeAppendSession = null,
+        Func<IReadOnlyList<AiEvidence>, CancellationToken, IAsyncDisposable>? beginMediaPrefetch = null,
+        RetryCheckpoint? retry = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
         cancellationToken.ThrowIfCancellationRequested();
+        if (retry?.ScopeGeneration != generation) retry = null;
         var capturedAttachments = FullReadPlanner.CaptureAttachmentEvidence(attachmentEvidence);
         var capturedConversation = LocalAiRequestSizer.CaptureConversationTurns(conversationTurns);
         var activePlanner = _planner.WithTokenBudget(_client as ILocalAiTokenBudget, model);
@@ -196,15 +202,17 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             reasoningEffort, reviewBudgetSettings,
             Produce: (emit, token) => activePlanner.BuildStreamingAsync(generation, question,
                 prepareForMessage ?? ((_, _) => AsyncEnumerable.Empty<AiEvidence>()), emit, token, capturedConversation,
-                capturedAttachments, workspaceMemory, dynamicContextMemory, questionAfterMaterial, prepareIndependentAttachments),
-            PrepareScopeAppendSession: prepareScopeAppendSession), progress, cancellationToken);
+                capturedAttachments, workspaceMemory, dynamicContextMemory, questionAfterMaterial, prepareIndependentAttachments,
+                beginMediaPrefetch, retry?.QuestionTime),
+            PrepareScopeAppendSession: prepareScopeAppendSession, Retry: retry), progress, cancellationToken);
     }
 
     private sealed record ReadExecution(string Model, string Question, AiQuestionBudgetLedger? Budget,
         string? ReasoningEffort, AiQuestionBudgetSettings? ReviewBudgetSettings,
         PreparedFullReadAnswer? Prepared = null,
         Func<Func<FullReadPlan, FullReadBatch, CancellationToken, ValueTask>, CancellationToken, Task<FullReadPlan>>? Produce = null,
-        Func<FullReadPlan, bool, CancellationToken, AiAppendSession?>? PrepareScopeAppendSession = null);
+        Func<FullReadPlan, bool, CancellationToken, AiAppendSession?>? PrepareScopeAppendSession = null,
+        RetryCheckpoint? Retry = null);
 
     private async Task<FullReadAiResult> ExecuteWithBudgetAsync(ReadExecution execution,
         IProgress<FullReadProgress>? progress, CancellationToken cancellationToken)
@@ -314,6 +322,8 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         var processedMessages = 0;
         var findingNumber = 0;
         var originalReadParts = 0;
+        var reusedReadParts = 0;
+        var reusedVisualSourceIds = new HashSet<string>(StringComparer.Ordinal);
         var correctedQuotes = 0;
         var usage = new AiTokenUsageAccumulator();
         var droppedCitations = 0;
@@ -543,14 +553,24 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                     return;
                 }
 
+                var countForPrompt = wholeRange ? 1 : Volatile.Read(ref plannedCount);
+                var request = OriginalRequest(stagePlan, model, batch.Index - 1, batch.Evidence,
+                    countForPrompt, execution.ReasoningEffort);
+                var identity = execution.Retry is null ? null :
+                    IdentifyRetryRead(request with { AppendSession = wholeRange ? scopeAppendSession : null }, budget, token);
+                EnsureCurrent(stagePlan, token);
+                if (await RestoreReadAsync(request, identity, wholeRange, token).ConfigureAwait(false) is { } saved)
+                {
+                    lock (stateGate) MarkProcessed(batch);
+                    ordered.Add(batch.Index, saved);
+                    return;
+                }
+
                 // At most one sealed batch can wait on active readers. A worker slot is held only
                 // by a fully prepared batch, never by a task waiting on the media producer.
                 if (active.Count == maxConcurrency)
                     await CollectOneAsync().ConfigureAwait(false);
                 EnsureCurrent(stagePlan, token);
-                var countForPrompt = wholeRange ? 1 : Volatile.Read(ref plannedCount);
-                var request = OriginalRequest(stagePlan, model, batch.Index - 1, batch.Evidence,
-                    countForPrompt, execution.ReasoningEffort);
                 if (budget is not null) request = request with { MaximumOutputTokens = budget.Settings.MaximumOutputTokens };
                 inputs = checked(inputs + (budget?.InputReservation(request) ??
                     checked(InputByteUpperBound(request) + AiQuestionBudgetSettings.InputFramingReserve)));
@@ -558,17 +578,17 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                     outputs = checked(outputs + settings.MaximumOutputTokens);
                 plannedRequests++;
                 usedParallelBatches |= active.Any(task => !task.IsCompleted);
-                active.Add(ReadBatchAsync(batch, countForPrompt, wholeRange, token));
+                active.Add(ReadBatchAsync(batch, countForPrompt, wholeRange, request, identity, token));
             }
 
             async Task<(int Index, BatchReadResult Read)> ReadBatchAsync(FullReadBatch batch,
-                int countForPrompt, bool wholeRange, CancellationToken token)
+                int countForPrompt, bool wholeRange, AiRequest request, RetryReadIdentity? identity, CancellationToken token)
             {
                 try
                 {
                     ReportStreamProgress(batch.Index, "reading");
                     var result = await ReadOriginalAsync(batch.Index - 1, batch.Evidence, 0,
-                        countForPrompt, wholeRange, token).ConfigureAwait(false);
+                        countForPrompt, wholeRange, token, request, identity).ConfigureAwait(false);
                     lock (stateGate) MarkProcessed(batch);
                     EnsureCurrent(plan, token);
                     ReportStreamProgress(batch.Index, "reading");
@@ -721,10 +741,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 try
                 {
                     var completion = await CompleteCheckedAsync(request, batchIndex, batchCount, localToken).ConfigureAwait(false);
-                    // Only an extraction request that completed may contribute a prior user question.
-                    if (!isStandaloneSummary && request.ConversationTurns.LastOrDefault()?.Question is { Length: <= 512 } priorQuestion &&
-                        !priorQuestion.Any(char.IsControl))
-                        Interlocked.CompareExchange(ref previousUserQuestion, priorQuestion, null);
+                    RememberPreviousQuestion(request);
                     sw.Stop();
                     return (completion, sw.ElapsedMilliseconds, attempt);
                 }
@@ -739,8 +756,32 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             }
         }
 
+        void RememberPreviousQuestion(AiRequest request)
+        {
+            if (!isStandaloneSummary && request.ConversationTurns.LastOrDefault()?.Question is { Length: <= 512 } priorQuestion &&
+                !priorQuestion.Any(char.IsControl))
+                Interlocked.CompareExchange(ref previousUserQuestion, priorQuestion, null);
+        }
+
+        async Task<BatchReadResult?> RestoreReadAsync(AiRequest request, RetryReadIdentity? identity, bool wholeRange,
+            CancellationToken token)
+        {
+            if (identity is null || execution.Retry?.Find(identity.Key) is not { } saved) return null;
+            if (!await RetryImagesMatchAsync(identity.Images, token).ConfigureAwait(false)) return null;
+            EnsureCurrent(plan, token);
+            RememberPreviousQuestion(request);
+            lock (stateGate)
+            {
+                reusedReadParts++;
+                reusedVisualSourceIds.UnionWith(saved.DeliveredVisualSources);
+            }
+            return new([new(request with { AppendSession = null }, saved.Draft, wholeRange,
+                !IsPureVisualEvidence(request.Evidence), false)], saved.CorrectedQuotes, default);
+        }
+
         async Task<BatchReadResult> ReadOriginalAsync(int index, IReadOnlyList<AiEvidence> evidence,
-            int depth, int count, bool wholeRange, CancellationToken localToken)
+            int depth, int count, bool wholeRange, CancellationToken localToken,
+            AiRequest? sealedRequest = null, RetryReadIdentity? sealedIdentity = null)
         {
             var scopeSession = wholeRange && depth == 0 ? scopeAppendSession : null;
             // The CLI pool bounds retained threads. Media-equipped clients and question-bound
@@ -750,7 +791,16 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             var retainSession = false;
             try
             {
-                var request = OriginalRequest(plan, model, index, evidence, count, execution.ReasoningEffort, batchSession);
+                var request = sealedRequest is null
+                    ? OriginalRequest(plan, model, index, evidence, count, execution.ReasoningEffort, batchSession)
+                    : sealedRequest with { AppendSession = batchSession };
+                var identity = sealedIdentity;
+                if (sealedRequest is null && execution.Retry is not null)
+                    identity = IdentifyRetryRead(request, budget, localToken);
+                EnsureCurrent(plan, localToken);
+                if (sealedRequest is null &&
+                    await RestoreReadAsync(request, identity, wholeRange, localToken).ConfigureAwait(false) is { } saved)
+                    return saved;
                 AiCompletion response;
                 long extractionMs;
                 int extractionAttempts;
@@ -821,6 +871,10 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                         ref localFindingNumber, out localCorrectedQuotes);
                 }
                 EnsureCurrent(plan, localToken);
+                if (identity is { } confirmed && confirmed.Images.All(image => readMedia.Contains(image.SourceEvidenceId)) &&
+                    parsed.Findings.All(finding => !finding.HasUnverifiedQuotes))
+                    execution.Retry?.Save(confirmed.Key, parsed, localCorrectedQuotes,
+                        confirmed.Images.Select(image => image.SourceEvidenceId).ToArray());
                 var canReviewText = !IsPureVisualEvidence(evidence);
                 retainSession = keepBatchSession && canReviewText && parsed.Findings.Count > 0;
                 return new([new(request with
@@ -869,6 +923,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 readMedia.UnionWith(directCodex.ReadVisualSourceIds.Where(plan.Sources.ContainsKey));
                 readMedia.UnionWith(directCodex.ReadFileSourceIds.Where(plan.Sources.ContainsKey));
             }
+            lock (stateGate) readMedia.UnionWith(reusedVisualSourceIds);
             return readMedia;
         }
 
@@ -899,7 +954,8 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             var citations = string.Join("\n", sourceIds.Select(id =>
                 plan.Sources[id].SourceLabel ?? $"[message_id:{id}]"));
             var notice = CoverageNotice(plan, processedMessages, originalReadParts) +
-                $"，共 {requestCount} 次模型请求。" +
+                $"，本次共 {requestCount} 次模型请求。" +
+                (reusedReadParts == 0 ? "" : $"已复用上次通过校验的 {reusedReadParts} 段结果。") +
                 (locallyCheckedBatches == 0 ? "" : $"其中 {locallyCheckedBatches} 段只有占位消息，由本机检查。") +
                 $"已提取 {completeFindings.Count} 项并列入回答。模型仍可能遗漏或误解信息。" +
                 noFindingsAnswerNotice +
@@ -921,7 +977,9 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 AnswerDraft = answerDraft,
                 PlannedBatchCount = plan.Batches.Count,
                 OriginalReadParts = originalReadParts,
-                StageTimings = stageTimings
+                StageTimings = stageTimings,
+                ReusedReadParts = reusedReadParts,
+                ReusedVisualSourceIds = reusedVisualSourceIds
             };
         }
 
@@ -967,6 +1025,19 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             {
                 EnsureCurrent(plan, localToken);
                 dispatched = true;
+                if (progress is not null && batchIndex > 0 &&
+                    request.FullReadResponse == FullReadResponseKind.Findings && !request.IsQuoteRepair)
+                {
+                    void ReportDispatch() => progress.Report(new(currentProcessed, totalUnits, batchIndex, batchCount, "dispatched")
+                    {
+                        DispatchedBatchIndex = batchIndex,
+                        SealedBatchCount = Volatile.Read(ref sealedCount)
+                    });
+                    if (_client is IReportsFullReadBatchDispatch)
+                        request = request with { OnFullReadBatchDispatched = ReportDispatch };
+                    else
+                        ReportDispatch();
+                }
                 if (_client is IStreamingLocalAiClient streaming)
                 {
                     var accepting = 1;
@@ -1182,6 +1253,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         // Both can be cured by reading the batch as two halves, exactly like the host's own checks.
         "response_too_large" or "output_limit" => "output_limit",
         "authentication_failed" or "model_not_listed" or "credential_unavailable" or "timeout" or "connection_failed"
+            or "cli_signature_probe_timeout" or "cli_login_probe_timeout"
             or "incomplete_stream" or "citation_unknown" or "citation_format_invalid" or "citation_input_invalid"
             or "input_too_large" or "provider_unavailable" or "provider_transport_failed" or "cli_unavailable" => code,
         _ => "request_failed"
@@ -1197,6 +1269,8 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         "credential_unavailable" => "全量阅读未完成：当前入口的凭据尚未配置或无法解锁；请在「模型」设置里登录 Codex 或设置千问 Key，没有切换服务。",
         "model_not_listed" => "全量阅读未完成：所选模型不在当前服务允许的列表中；请刷新模型列表后重试。",
         "timeout" => "全量阅读未完成：其中一次模型请求超时；没有把已读部分当作完整总结，请稍后重试。",
+        "cli_signature_probe_timeout" => "全量阅读未完成：提交原文前，验证 Codex 程序签名超时，请稍后重试。",
+        "cli_login_probe_timeout" => "全量阅读未完成：提交原文前，检查 Codex 登录状态超时，请稍后重试。",
         "incomplete_stream" => "全量阅读未完成：生成连接中断或缺少完成标记；已收起生成中草稿，没有把部分回答当作完整总结，也没有自动重发。",
         "connection_failed" => "全量阅读未完成：无法连接当前模型服务；请检查所选入口的连接状态，没有自动切换或把部分结果当作完整总结。",
         "refused" => "全量阅读未完成：模型拒绝了其中一次请求；没有把部分结果当作完整总结。",

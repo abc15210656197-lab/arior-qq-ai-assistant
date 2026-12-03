@@ -190,20 +190,31 @@ public sealed partial class LiveDesktopSession
         }
     }
 
-    private Stream? TryOpenAutomaticallyRetainedQqAttachment(CanonicalMessage source, MessageElement element, CancellationToken token)
+    private Stream? TryOpenAutomaticallyRetainedQqAttachment(CanonicalMessage source, MessageElement element, CancellationToken token) =>
+        TryOpenAutomaticallyRetainedQqAttachment(source, element, token, out _);
+
+    private Stream? TryOpenAutomaticallyRetainedQqAttachment(CanonicalMessage source, MessageElement element, CancellationToken token,
+        out string? originalFingerprint)
     {
+        originalFingerprint = null;
         token.ThrowIfCancellationRequested();
         if (_disposed || _archive.BoundAccountId is not { } account || source.Conversation?.AccountId != account ||
             source.ServerTimestampUtc == DateTimeOffset.MaxValue || element.Position < 0 || element.Position >= source.Elements.Count ||
             !ReferenceEquals(source.Elements[element.Position], element) || element.Kind is not (MessageElementKind.Image or MessageElementKind.File))
             return null;
         var queuedBlob = _archive.ReadRetainedQqAttachment(account, source.MessageId, element.Position)?.BlobId;
-        if (Open(queuedBlob) is { } queued) return queued;
+        if (Open(queuedBlob) is { } queued)
+        {
+            originalFingerprint = queuedBlob;
+            return queued;
+        }
 
         // The calling preview or question has already authorized this source. Do not enumerate the account's library or archive.
         var exact = new QueryScope([source.GroupId], source.ServerTimestampUtc, source.ServerTimestampUtc.AddTicks(1));
         var libraryBlob = _archive.ReadScopedQqLibraryOriginal(account, exact, source.MessageId, element.Position);
-        return libraryBlob == queuedBlob ? null : Open(libraryBlob);
+        if (libraryBlob == queuedBlob || Open(libraryBlob) is not { } library) return null;
+        originalFingerprint = libraryBlob;
+        return library;
 
         Stream? Open(string? blobId)
         {

@@ -9,10 +9,13 @@ internal enum CodexMediaPreparationOutcome
     Failed
 }
 
+internal readonly record struct FullReadAttachmentSlot(string? GroupId, string MessageId, int Position, bool IsImage);
+
 internal readonly record struct CodexScopedMediaProgressSnapshot(
     int Listed, int? Total, int AwaitingStaging, int ReadyImages, int ReadyFiles, int Skipped, int Failed,
     int FileTextChunks, int ScannedPdfPages, bool IsFinished = false)
 {
+    internal int ParsedAttachments { get; init; }
     internal int Processed => ReadyImages + ReadyFiles + Skipped + Failed;
 
     internal string ActiveText
@@ -52,6 +55,7 @@ internal readonly record struct CodexScopedMediaProgressSnapshot(
 internal sealed class CodexScopedMediaProgress
 {
     private readonly Lock _sync = new();
+    private readonly HashSet<FullReadAttachmentSlot> _countedSlots = [];
     private CodexScopedMediaProgressSnapshot _snapshot;
 
     internal CodexScopedMediaProgressSnapshot Snapshot
@@ -61,7 +65,11 @@ internal sealed class CodexScopedMediaProgress
 
     internal void SetCatalog(int listed, bool complete)
     {
-        lock (_sync) _snapshot = new(listed, complete ? listed : null, 0, 0, 0, 0, 0, 0, 0);
+        lock (_sync)
+        {
+            _countedSlots.Clear();
+            _snapshot = new(listed, complete ? listed : null, 0, 0, 0, 0, 0, 0, 0);
+        }
     }
 
     internal void RecordFileTextChunk()
@@ -82,19 +90,28 @@ internal sealed class CodexScopedMediaProgress
     internal void RecordStaged(bool image, CodexMediaPreparationOutcome outcome)
         => RecordOutcome(image, outcome, wasAwaitingStaging: true);
 
-    internal void RecordOutcome(bool image, CodexMediaPreparationOutcome outcome, bool wasAwaitingStaging = false)
+    internal void RecordOutcome(bool image, CodexMediaPreparationOutcome outcome, bool wasAwaitingStaging = false,
+        bool countsAsNewAttachment = true, FullReadAttachmentSlot? sourceSlot = null)
     {
         lock (_sync)
         {
+            var newAttachment = countsAsNewAttachment && outcome == CodexMediaPreparationOutcome.Ready &&
+                (sourceSlot is not { } slot || _countedSlots.Add(slot));
             _snapshot = _snapshot with
             {
                 AwaitingStaging = _snapshot.AwaitingStaging - (wasAwaitingStaging ? 1 : 0),
+                ParsedAttachments = _snapshot.ParsedAttachments + (newAttachment ? 1 : 0),
                 ReadyImages = _snapshot.ReadyImages + (image && outcome == CodexMediaPreparationOutcome.Ready ? 1 : 0),
                 ReadyFiles = _snapshot.ReadyFiles + (!image && outcome == CodexMediaPreparationOutcome.Ready ? 1 : 0),
                 Skipped = _snapshot.Skipped + (outcome == CodexMediaPreparationOutcome.Skipped ? 1 : 0),
                 Failed = _snapshot.Failed + (outcome == CodexMediaPreparationOutcome.Failed ? 1 : 0)
             };
         }
+    }
+
+    internal int CountParsedWith(IReadOnlySet<FullReadAttachmentSlot> onDemand)
+    {
+        lock (_sync) return _snapshot.ParsedAttachments + onDemand.Count(slot => !_countedSlots.Contains(slot));
     }
 
     internal void MarkFinished()

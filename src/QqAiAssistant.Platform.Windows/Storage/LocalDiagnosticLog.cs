@@ -28,7 +28,8 @@ public enum DiagnosticFailure { None, Cancelled, SourceUnavailable, StorageDenie
     // Same message ID, different content between the archived copy and a history page (not invalid data).
     ContentConflict,
     // The independent review of extracted dates could not be completed; the notices stay pending.
-    ScheduleReviewUnavailable }
+    ScheduleReviewUnavailable,
+    CodexSignatureProbeTimeout, CodexLoginProbeTimeout }
 public enum DiagnosticSourceKind { None, Group, Private }
 
 /// <summary>Closed fields only. There is deliberately no arbitrary text/exception/URL field.</summary>

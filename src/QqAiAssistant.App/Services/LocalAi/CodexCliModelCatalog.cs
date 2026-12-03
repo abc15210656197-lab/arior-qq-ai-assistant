@@ -10,7 +10,9 @@ internal sealed record CodexCatalogModelInfo(
     string DefaultReasoningEffort,
     IReadOnlyList<string> SupportedReasoningEfforts,
     int ContextWindow,
-    bool HasReportedContextWindow = false);
+    bool HasReportedContextWindow = false,
+    int? MaximumContextWindow = null,
+    int EffectiveContextWindowPercent = 95);
 
 /// <summary>
 /// Dynamic Codex CLI model catalog backed by Codex CLI's own <c>models_cache.json</c> and live
@@ -108,9 +110,13 @@ internal static class CodexCliModelCatalog
         {
             RefreshFromDiskLocked();
             if (_liveRpcModels is { Count: > 0 } rpc &&
+                (_cachedFetchedAtUtc is null || _liveRpcFetchedAtUtc >= _cachedFetchedAtUtc.Value) &&
                 rpc.FirstOrDefault(m => m.Id == modelId) is { } fromRpc) return fromRpc;
             if (_fileModels is { Count: > 0 } disk &&
                 disk.FirstOrDefault(m => m.Id == modelId) is { } fromDisk) return fromDisk;
+            if (_liveRpcModels is { Count: > 0 } fallback &&
+                fallback.FirstOrDefault(m => m.Id == modelId) is { } fromOlderRpc)
+                return fromOlderRpc with { MaximumContextWindow = null };
         }
         return BaselineById.GetValueOrDefault(modelId);
     }
@@ -143,8 +149,8 @@ internal static class CodexCliModelCatalog
             RefreshFromDiskLocked();
             var diskById = _fileModels?.ToDictionary(m => m.Id, StringComparer.Ordinal);
             var merged = models.Select(model =>
-                !model.HasReportedContextWindow && diskById is not null && diskById.TryGetValue(model.Id, out var disk)
-                    ? model with { ContextWindow = disk.ContextWindow, HasReportedContextWindow = disk.HasReportedContextWindow }
+                diskById is not null && diskById.TryGetValue(model.Id, out var disk)
+                    ? ApplyDiskWindowMetadata(model, disk)
                     : model).ToArray();
             _liveRpcModels = Array.AsReadOnly(merged);
             _liveRpcFetchedAtUtc = DateTimeOffset.UtcNow;
@@ -203,9 +209,7 @@ internal static class CodexCliModelCatalog
             }
             if (efforts.Count == 0) efforts.Add(defaultEffort);
 
-            var contextWindow = ReadReportedWindow(entry);
-            ranked.Add((priority, order, new CodexCatalogModelInfo(slug!, displayName, defaultEffort,
-                Array.AsReadOnly(efforts.ToArray()), contextWindow ?? BaselineWindow(slug!), contextWindow.HasValue)));
+            ranked.Add((priority, order, ReadModelInfo(entry, slug!, displayName, defaultEffort, efforts)));
         }
 
         return Array.AsReadOnly(ranked
@@ -253,9 +257,7 @@ internal static class CodexCliModelCatalog
             }
             if (efforts.Count == 0) efforts.Add(defaultEffort);
 
-            var window = ReadReportedWindow(entry);
-            list.Add(new CodexCatalogModelInfo(id!, displayName, defaultEffort, Array.AsReadOnly(efforts.ToArray()),
-                window ?? BaselineWindow(id!), window.HasValue));
+            list.Add(ReadModelInfo(entry, id!, displayName, defaultEffort, efforts));
         }
 
         return Array.AsReadOnly(list.ToArray());
@@ -264,18 +266,45 @@ internal static class CodexCliModelCatalog
     private static int BaselineWindow(string modelId) =>
         BaselineById.GetValueOrDefault(modelId)?.ContextWindow ?? FallbackContextWindow;
 
-    private static int? ReadReportedWindow(JsonElement entry)
+    internal static CodexCatalogModelInfo ApplyDiskWindowMetadata(CodexCatalogModelInfo live, CodexCatalogModelInfo disk)
     {
-        // max_context_window is a ceiling for explicit overrides. A normal Codex turn
-        // uses context_window and reserves the margin in effective_context_window_percent.
+        if (!live.HasReportedContextWindow)
+        {
+            var window = live.MaximumContextWindow is { } maximum
+                ? Math.Min(disk.ContextWindow, EffectiveWindow(maximum, disk.EffectiveContextWindowPercent))
+                : disk.ContextWindow;
+            return live with
+            {
+                ContextWindow = window,
+                HasReportedContextWindow = disk.HasReportedContextWindow,
+                MaximumContextWindow = live.MaximumContextWindow ?? disk.MaximumContextWindow,
+                EffectiveContextWindowPercent = disk.EffectiveContextWindowPercent
+            };
+        }
+        return live.MaximumContextWindow is null && live.ContextWindow == disk.ContextWindow &&
+               live.EffectiveContextWindowPercent == disk.EffectiveContextWindowPercent
+            ? live with { MaximumContextWindow = disk.MaximumContextWindow }
+            : live;
+    }
+
+    private static CodexCatalogModelInfo ReadModelInfo(JsonElement entry, string id, string displayName,
+        string defaultEffort, List<string> efforts)
+    {
         var configured = ReadPositiveInt(entry, "context_window", "contextWindow");
-        if (configured is not { } window) return null;
-        if (ReadPositiveInt(entry, "max_context_window", "maxContextWindow") is { } maximum)
-            window = Math.Min(window, maximum);
+        var maximum = ReadPositiveInt(entry, "max_context_window", "maxContextWindow");
         var percent = ReadPositiveInt(entry, "effective_context_window_percent", "effectiveContextWindowPercent");
         var effectivePercent = percent is { } reported && reported <= 100 ? reported : DefaultWindowPercent;
-        return Math.Max(1, (int)((long)window * effectivePercent / 100));
+        var defaultWindow = configured is { } window
+            ? EffectiveWindow(window, effectivePercent)
+            : BaselineWindow(id);
+        if (maximum is { } cap)
+            defaultWindow = Math.Min(defaultWindow, EffectiveWindow(cap, effectivePercent));
+        return new(id, displayName, defaultEffort, Array.AsReadOnly(efforts.ToArray()),
+            defaultWindow, configured.HasValue, maximum, effectivePercent);
     }
+
+    internal static int EffectiveWindow(int rawWindow, int effectivePercent) =>
+        Math.Max(1, (int)((long)rawWindow * effectivePercent / 100));
 
     private static int? ReadPositiveInt(JsonElement entry, string snakeCase, string camelCase) =>
         (entry.TryGetProperty(snakeCase, out var property) || entry.TryGetProperty(camelCase, out property)) &&

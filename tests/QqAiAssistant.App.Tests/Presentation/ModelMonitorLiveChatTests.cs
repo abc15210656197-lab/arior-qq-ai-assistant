@@ -88,6 +88,9 @@ public sealed partial class GroupMemoryManagementRenderTests
             client.ContinueFirstRequest.TrySetResult();
             Assert.True(PumpMonitorMotionUntil(() => betweenSegments.Task.IsCompleted, 10_000), viewModel.AiRuntimeStatus);
             Assert.True(PumpMonitorMotionUntil(() => viewModel.AiStageLabel.Contains("连接模型", StringComparison.Ordinal)));
+            Assert.True(viewModel.ShowFullReadProgress);
+            Assert.Equal("已发送至第 1 批", viewModel.FullReadDispatchedBatchText);
+            Assert.Equal("已解析附件 0 个", viewModel.FullReadParsedAttachmentText);
             Assert.DoesNotContain(hub.GetSnapshot().ActiveCalls, call => call.CallId == providerCallId);
             Click(capsule);
             AssertWorking("分段之间");

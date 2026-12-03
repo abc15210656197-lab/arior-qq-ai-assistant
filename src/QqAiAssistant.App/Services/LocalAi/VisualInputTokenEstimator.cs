@@ -7,6 +7,7 @@ namespace QqAiAssistant.App.Services.LocalAi;
 internal static class VisualInputTokenEstimator
 {
     private const string TerraModelId = "gpt-6.1-terra";
+    private const int CodexImageFramingReserve = 64;
 
     internal static long ForCodex(HarnessImageAsset image, string? modelId)
     {
@@ -23,10 +24,11 @@ internal static class VisualInputTokenEstimator
         if (width > AttachmentImageReader.MaximumDimension || height > AttachmentImageReader.MaximumDimension)
             return image.InputTokenUpperBound;
 
-        // Use the dimensions in the uploaded JPEG. A 32 px patch grid, two tokens per
-        // patch and 1,024 tokens of headroom are a planning allowance for Terra.
-        // No service-side resize or exact per-image usage is assumed.
-        return 1024L + 2L * ((width + 31) / 32) * ((height + 31) / 32);
+        // The published 32 px grid and 1.2 multiplier for the earlier Terra model
+        // also fit sampled Terra turn usage with room for Codex image framing.
+        // Count the entire prepared JPEG grid without assuming any later resize.
+        var patches = (long)((width + 31) / 32) * ((height + 31) / 32);
+        return (6 * patches + 4) / 5 + CodexImageFramingReserve;
     }
 
     internal static bool TryReadJpegDimensions(ReadOnlySpan<byte> jpeg, out int width, out int height)

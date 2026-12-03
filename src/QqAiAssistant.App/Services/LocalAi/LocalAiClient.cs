@@ -13,7 +13,7 @@ namespace QqAiAssistant.App.Services.LocalAi;
 /// A narrowly scoped, tool-free client for the locally installed CLIProxyAPI.
 /// It has no configurable endpoint, credential persistence, file access or QQ actions.
 /// </summary>
-public sealed class LocalAiClient : ILocalAiClient, IDisposable
+public sealed class LocalAiClient : ILocalAiClient, IReportsFullReadBatchDispatch, IDisposable
 {
     // Wire text of one request: the user question (up to 16,000) plus the full-read or review instructions around it.
     public const int MaximumQuestionCharacters = 64_000;
@@ -135,7 +135,7 @@ public sealed class LocalAiClient : ILocalAiClient, IDisposable
             cancellationToken, out var effectiveToken);
         try
         {
-            using var response = await SendAsync(CompletionEndpoint, payload, effectiveToken);
+            using var response = await SendAsync(CompletionEndpoint, payload, effectiveToken, request.OnFullReadBatchDispatched);
             var completion = AiCompletionParser.Parse(response.RootElement, effectiveToken, Error);
             activity?.CompleteSucceeded(completion);
             if (audit is not null)
@@ -177,7 +177,8 @@ public sealed class LocalAiClient : ILocalAiClient, IDisposable
         catch (ArgumentException) { throw Error("invalid_input"); }
     }
 
-    private async Task<JsonDocument> SendAsync(Uri endpoint, byte[]? payload, CancellationToken cancellationToken)
+    private async Task<JsonDocument> SendAsync(Uri endpoint, byte[]? payload, CancellationToken cancellationToken,
+        Action? onBatchDispatch = null)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(_requestTimeout);
@@ -199,6 +200,8 @@ public sealed class LocalAiClient : ILocalAiClient, IDisposable
         }
         try
         {
+            timeout.Token.ThrowIfCancellationRequested();
+            onBatchDispatch?.Invoke();
             using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             if (!response.IsSuccessStatusCode)
             {

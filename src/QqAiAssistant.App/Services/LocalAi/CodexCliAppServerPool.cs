@@ -102,7 +102,7 @@ internal sealed class CodexCliAppServerPool
     internal async Task<AiCompletion> CompleteTurnAsync(string executablePath, string workDirectory,
         CodexCliAiClient.PreparedTurn turn, IReadOnlyList<string>? imagePaths,
         IProgress<AiStreamingProgress>? progress, CancellationToken cancellationToken,
-        Action<string>? onContinuationDispatch = null)
+        Action<string>? onContinuationDispatch = null, Action? onBatchDispatch = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsTemporarilyDisabled)
@@ -110,7 +110,7 @@ internal sealed class CodexCliAppServerPool
 
         await EnsureConnectedAsync(executablePath, workDirectory, cancellationToken).ConfigureAwait(false);
 
-        var lane = new ThreadLaneKey(turn.ModelId, turn.DetailedAnswer);
+        var lane = new ThreadLaneKey(turn.ModelId, turn.DetailedAnswer, turn.Context.ConfiguredWindow);
         var useContinuation = false;
         string? threadId = null;
         if (turn.AppendSessionKey is { Length: > 0 } sessionKey && !string.IsNullOrEmpty(turn.ContinuationPrompt))
@@ -124,7 +124,7 @@ internal sealed class CodexCliAppServerPool
             threadId = TryPopWarmThread(lane);
             if (threadId is null)
             {
-                threadId = await StartThreadAsync(workDirectory, turn.ModelId, turn.DetailedAnswer, cancellationToken)
+                threadId = await StartThreadAsync(workDirectory, lane, cancellationToken)
                     .ConfigureAwait(false);
                 createdFresh = true;
             }
@@ -144,6 +144,7 @@ internal sealed class CodexCliAppServerPool
         void OnTurnWriteStarting()
         {
             session.MarkTurnWriteStarted();
+            onBatchDispatch?.Invoke();
             if (useContinuation) onContinuationDispatch?.Invoke(promptToSend);
         }
         lock (_stateGate)
@@ -379,23 +380,11 @@ internal sealed class CodexCliAppServerPool
             string.Equals(_workDirectory, workDirectory, StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task<string> StartThreadAsync(string workDirectory, string modelId, bool detailedAnswer,
+    private async Task<string> StartThreadAsync(string workDirectory, ThreadLaneKey lane,
         CancellationToken cancellationToken)
     {
-        var parameters = new Dictionary<string, object?>
-        {
-            ["model"] = modelId,
-            ["modelProvider"] = "openai",
-            ["cwd"] = workDirectory,
-            ["approvalPolicy"] = "never",
-            ["sandbox"] = "read-only",
-            ["ephemeral"] = false,
-            ["historyMode"] = "paginated",
-            ["allowProviderModelFallback"] = false
-        };
-        if (detailedAnswer)
-            parameters["config"] = new Dictionary<string, object> { ["model_verbosity"] = "high" };
-
+        var parameters = BuildThreadStartParameters(workDirectory, lane.ModelId, lane.DetailedAnswer,
+            lane.ConfiguredContextWindow);
         using var rpcTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         rpcTimeout.CancelAfter(RpcTimeout);
         JsonElement result;
@@ -415,6 +404,30 @@ internal sealed class CodexCliAppServerPool
 
         RegisterTrackedThread(threadId);
         return threadId;
+    }
+
+    internal static Dictionary<string, object?> BuildThreadStartParameters(string workDirectory, string modelId,
+        bool detailedAnswer, int? configuredContextWindow)
+    {
+        var parameters = new Dictionary<string, object?>
+        {
+            ["model"] = modelId,
+            ["modelProvider"] = "openai",
+            ["cwd"] = workDirectory,
+            ["approvalPolicy"] = "never",
+            ["sandbox"] = "read-only",
+            ["ephemeral"] = false,
+            ["historyMode"] = "paginated",
+            ["allowProviderModelFallback"] = false
+        };
+        if (detailedAnswer || configuredContextWindow is > 0)
+        {
+            var config = new Dictionary<string, object>();
+            if (detailedAnswer) config["model_verbosity"] = "high";
+            if (configuredContextWindow is > 0) config["model_context_window"] = configuredContextWindow.Value;
+            parameters["config"] = config;
+        }
+        return parameters;
     }
 
     private async Task<string?> StartTurnAsync(string threadId, string prompt, string effort,
@@ -1192,7 +1205,7 @@ internal sealed class CodexCliAppServerPool
             count is >= 0 and <= 1_000_000_000_000;
     }
 
-    private readonly record struct ThreadLaneKey(string ModelId, bool DetailedAnswer);
+    private readonly record struct ThreadLaneKey(string ModelId, bool DetailedAnswer, int? ConfiguredContextWindow);
 
     private readonly record struct PooledThread(string ThreadId, long LastUsedTimestamp);
 

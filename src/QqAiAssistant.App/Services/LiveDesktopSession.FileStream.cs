@@ -12,10 +12,15 @@ namespace QqAiAssistant.App.Services;
 
 public sealed partial class LiveDesktopSession
 {
-    private Task<Stream> ReadQqFileSnapshotAsync(Guid generation, CanonicalMessage source, MessageElement element, CancellationToken token) =>
-        ReadQqFileSnapshotAsync(() => GetActiveChatScope(generation).Scope, source, element, token);
+    private Task<Stream> ReadQqFileSnapshotAsync(Guid generation, CanonicalMessage source, MessageElement element, CancellationToken token,
+        bool computeContentHash = false) =>
+        ReadQqFileSnapshotAsync(() => GetActiveChatScope(generation).Scope, source, element, token, computeContentHash);
 
-    private Task<Stream> ReadQqFileSnapshotAsync(Func<QueryScope> readScope, CanonicalMessage source, MessageElement element, CancellationToken token)
+    private Task<Stream> ReadQqFileSnapshotAsync(Func<QueryScope> readScope, CanonicalMessage source, MessageElement element,
+        CancellationToken token) => ReadQqFileSnapshotAsync(readScope, source, element, token, computeContentHash: false);
+
+    private Task<Stream> ReadQqFileSnapshotAsync(Func<QueryScope> readScope, CanonicalMessage source, MessageElement element,
+        CancellationToken token, bool computeContentHash)
     {
         var account = _archive.BoundAccountId ?? throw QqAttachmentFailures.Create("outside_scope");
         Verify();
@@ -26,7 +31,12 @@ public sealed partial class LiveDesktopSession
             _client is LoopbackOneBotClient client && native is not null
             ? async cancellation =>
             {
-                try { return await OriginalStore.SnapshotFromChunksAsync((write, ct) => client.CopyMessageFileStreamAsync(source, native, element.Position, write, ct), cancellation).ConfigureAwait(false); }
+                try
+                {
+                    return await OriginalStore.SnapshotFromChunksAsync((write, ct) =>
+                        client.CopyMessageFileStreamAsync(source, native, element.Position, write, ct), cancellation, computeContentHash)
+                        .ConfigureAwait(false);
+                }
                 catch (OneBotGatewayException failure) { throw QqAttachmentFailures.Source(failure); }
             } : null;
         return QqFileSnapshotReader.ReadAsync(cancellation => ResolveQqFileSourceAsync(source, element, cancellation), Download,
@@ -61,7 +71,7 @@ public sealed partial class LiveDesktopSession
                 using var response = await http.GetAsync(target, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode) throw QqAttachmentFailures.Create("qq_download_rejected");
                 await using var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-                bytes = await OriginalStore.SnapshotAsync(stream, cancellation).ConfigureAwait(false);
+                bytes = await OriginalStore.SnapshotAsync(stream, cancellation, computeContentHash).ConfigureAwait(false);
                 // Without a verified QQ host name or TLS, the exact declared size is the integrity check.
                 if (RequiresDeclaredSizeMatch(target) && !(element.Attributes.TryGetValue("size", out var declared) &&
                     long.TryParse(declared, NumberStyles.None, CultureInfo.InvariantCulture, out var size) && bytes.Length == size))

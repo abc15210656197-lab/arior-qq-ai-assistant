@@ -21,6 +21,7 @@ internal sealed partial class CodexCliScopedMedia
     private ProtectedReadMediaSpool? _streamSpool;
     private bool _streamSupportsImages = true;
     private HashSet<(string? GroupId, string MessageId, int Position)> _cachedCatalogFilePositions = [];
+    private readonly HashSet<(string? GroupId, string MessageId, int Position)> _selectedImagePositions = [];
     private int _unmatchedCatalogItems;
     private readonly List<string> _streamFailedFileDescriptions = [];
     internal CodexScopedMediaProgress StreamProgress { get; } = new();
@@ -74,6 +75,14 @@ internal sealed partial class CodexCliScopedMedia
         };
         var selectedMarkers = attachedEvidence.Select((evidence, index) => (Evidence: evidence, Index: index))
             .ToDictionary(item => item.Evidence.MessageId, StringComparer.Ordinal);
+        var selectedImageIds = result._images.Select(image => image.SourceEvidenceId).ToHashSet(StringComparer.Ordinal);
+        foreach (var image in readyEvidence)
+        {
+            if (image is { FullReadAnchorMessageId: { } anchor, LocalAttachment.IsImage: true, Metadata: { } metadata } &&
+                selectedImageIds.Contains(image.MessageId) &&
+                metadata.Resources.FirstOrDefault(resource => resource.Kind is "image" or "图片")?.ElementPosition is { } position)
+                result._selectedImagePositions.Add((metadata.GroupId, anchor, position));
+        }
         // Catalog order is shared with on-demand discovery. Independent selected files
         // follow the order captured from the question; QQ files later sort by original position.
         var selectedFiles = fileCatalog.Where(file => file.IsExplicitAttachment)
@@ -134,13 +143,30 @@ internal sealed partial class CodexCliScopedMedia
         [EnumeratorCancellation] CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var groupId = message.Metadata?.GroupId;
-        _streamItemsByMessage.Remove((groupId, message.MessageId), out var items);
-        if (groupId is not null && _streamItemsByMessage.Remove((null, message.MessageId), out var legacy))
-            items = items is null ? legacy : OrderMessageMaterials(items.Concat(legacy)).ToArray();
-        foreach (var item in items ?? [])
+        _prefetch?.BeginMessage(message);
+        foreach (var item in GetMessageMaterials(message, remove: true))
+        {
             await foreach (var evidence in PrepareCatalogItemAsync(item, message.Metadata, token).ConfigureAwait(false))
                 yield return evidence;
+            _prefetch?.Fill();
+        }
+    }
+
+    private CatalogItem[] GetMessageMaterials(AiEvidence message, bool remove)
+    {
+        var groupId = message.Metadata?.GroupId;
+        var key = (groupId, message.MessageId);
+        var legacyKey = ((string?)null, message.MessageId);
+        _streamItemsByMessage.TryGetValue(key, out var items);
+        CatalogItem[]? legacy = null;
+        if (groupId is not null) _streamItemsByMessage.TryGetValue(legacyKey, out legacy);
+        if (remove)
+        {
+            _streamItemsByMessage.Remove(key);
+            if (legacy is not null) _streamItemsByMessage.Remove(legacyKey);
+        }
+        if (legacy is null) return items ?? [];
+        return items is null ? legacy : OrderMessageMaterials(items.Concat(legacy)).ToArray();
     }
 
     internal async IAsyncEnumerable<AiEvidence> PrepareTrailingAsync([EnumeratorCancellation] CancellationToken token)
@@ -174,30 +200,44 @@ internal sealed partial class CodexCliScopedMedia
                 _cachedCatalogFilePositions.Contains((item.GroupId, item.MessageId, item.Position)))
                 FileUnits++;
             yield return cached;
+            yield break;
         }
-        else if (item.Image is { } image)
+
+        if (!NeedsCatalogRead(item))
         {
-            if (!_streamSupportsImages)
-            {
+            if (item.Image is not null)
                 StreamProgress.RecordOutcome(image: true, CodexMediaPreparationOutcome.Skipped);
-                yield break;
-            }
-            var evidence = await PrepareStreamingImageAsync(image, parent, token).ConfigureAwait(false);
+            yield break;
+        }
+
+        using var prepared = await (_prefetch?.Take(item) ?? ReadCatalogMaterialAsync(item, token)).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        if (item.Image is { } image)
+        {
+            var evidence = await PrepareStreamingImageAsync(image, prepared.Image, parent, token).ConfigureAwait(false);
             if (evidence is not null) yield return evidence;
         }
         else if (item.File is { } file)
         {
-            await foreach (var evidence in PrepareStreamingFileAsync(file, parent, item.SelectedMarker,
+            if (prepared.File is not { } lease) { RecordStreamFileFailure(file, prepared.FailureCode); yield break; }
+            await foreach (var evidence in PrepareStreamingFileAsync(file, lease, parent, item.SelectedMarker,
                 item.SupplementPageImages, token).ConfigureAwait(false))
                 yield return evidence;
         }
     }
 
-    private async Task<AiEvidence?> PrepareStreamingImageAsync(HarnessImageMaterialDescriptor image, AiSourceMetadata? parent,
-        CancellationToken token)
+    private async Task<AiEvidence?> PrepareStreamingImageAsync(HarnessImageMaterialDescriptor image,
+        HarnessImageAsset? captured, AiSourceMetadata? parent, CancellationToken token)
     {
-        var visual = await TryReadMaterialAsync(() => _streamImageSource!.ReadAsync(image.Id, token)).ConfigureAwait(false);
-        using var captured = visual.Value;
+        if (captured is { VerifySource: { } verify } original)
+        {
+            var rechecked = await TryReadMaterialAsync(() =>
+            {
+                verify(token);
+                return Task.FromResult(original);
+            }).ConfigureAwait(false);
+            captured = rechecked.Value;
+        }
         if (captured is null)
         {
             _imageFailures++;
@@ -210,18 +250,17 @@ internal sealed partial class CodexCliScopedMedia
             "[此 QQ 图片以画面提供；请从附带图像读取内容。]", CleanLabel(image.SourceLabel), origin, null, token).ConfigureAwait(false);
         if (evidence is not null) _qqImages.Add(evidence.MessageId);
         StreamProgress.RecordOutcome(image: true, evidence is not null
-            ? CodexMediaPreparationOutcome.Ready : CodexMediaPreparationOutcome.Skipped);
+            ? CodexMediaPreparationOutcome.Ready : CodexMediaPreparationOutcome.Skipped,
+            countsAsNewAttachment: !_selectedImagePositions.Contains((origin.Metadata.GroupId, image.SourceMessageId, image.ElementPosition)),
+            sourceSlot: new(origin.Metadata.GroupId, image.SourceMessageId, image.ElementPosition, IsImage: true));
         return evidence;
     }
 
     private async IAsyncEnumerable<AiEvidence> PrepareStreamingFileAsync(HarnessFileMaterialDescriptor file,
-        AiSourceMetadata? parent, AiEvidence? selectedMarker, bool supplementPageImages,
+        HarnessFileReadLease lease, AiSourceMetadata? parent, AiEvidence? selectedMarker, bool supplementPageImages,
         [EnumeratorCancellation] CancellationToken token)
     {
         var source = _streamFileSource!;
-        var opened = await TryReadMaterialAsync(() => source.OpenFullReadAsync(file.Id, token)).ConfigureAwait(false);
-        using var lease = opened.Value;
-        if (lease is null) { RecordStreamFileFailure(file, opened.FailureCode); yield break; }
 
         var local = selectedMarker?.LocalAttachment;
         var replacesStatus = file.IsExplicitAttachment || selectedMarker is not null;
@@ -301,7 +340,10 @@ internal sealed partial class CodexCliScopedMedia
         if (pageFailureCode is not null) RecordStreamFileFailure(file, pageFailureCode);
         else if (replacesStatus && !stagedContent) RecordStreamFileFailure(file, "file_content_unavailable");
         else StreamProgress.RecordOutcome(image: false, stagedContent
-            ? CodexMediaPreparationOutcome.Ready : CodexMediaPreparationOutcome.Skipped);
+            ? CodexMediaPreparationOutcome.Ready : CodexMediaPreparationOutcome.Skipped,
+            countsAsNewAttachment: !supplementPageImages,
+            sourceSlot: origin is { } sourceOrigin && sourceOrigin.Metadata.Resources.FirstOrDefault()?.ElementPosition is { } position
+                ? new(sourceOrigin.Metadata.GroupId, sourceOrigin.MessageId, position, IsImage: false) : null);
 
         async Task<AiEvidence?> PreparePdfPageAsync(int number)
         {
