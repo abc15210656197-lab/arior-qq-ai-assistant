@@ -86,6 +86,47 @@ public sealed class PersistentChatHistoryTests
     }
 
     [Fact]
+    public async Task RestoredHistoryShowsFullAnswersWithUnknownOrPartialUsageAndKeepsInterruptedTurnsIncomplete()
+    {
+        var store = new FakeStore();
+        var unknown = Turn(0) with { TokenUsage = null, UsageReportedRequests = 0 };
+        var partial = Turn(1) with { ModelRequests = 2 };
+        var interrupted = Turn(2) with
+        {
+            TokenUsage = null, UsageReportedRequests = 0, Status = ChatHistoryTurnStatus.Interrupted
+        };
+        var session = store.Seed([unknown, partial, interrupted]);
+        using var vm = Create();
+        vm.ConfigureChatHistory(store);
+        await vm.HistoryRefreshTask;
+        vm.SelectedHistorySession = session;
+        await OpenHistoryAsync(vm);
+
+        Assert.Collection(vm.ChatTurns,
+            restored =>
+            {
+                Assert.Equal(unknown.Answer, restored.Answer);
+                Assert.Equal(ChatHistoryTurnStatus.Completed, restored.HistoryStatus);
+                Assert.Contains("用量未知", restored.CompletionSummary);
+                Assert.DoesNotContain("0 token", restored.CompletionSummary);
+            },
+            restored =>
+            {
+                Assert.Equal(partial.Answer, restored.Answer);
+                Assert.Contains("已报告 15 token", restored.CompletionSummary);
+                Assert.Contains("仅 1/2 次请求已报告", restored.CompletionSummary);
+                Assert.Contains("其余用量未知", restored.CompletionSummary);
+            },
+            restored =>
+            {
+                Assert.Equal(ChatHistoryTurnStatus.Interrupted, restored.HistoryStatus);
+                Assert.Contains("未完成", restored.CompletionSummary);
+                Assert.Contains("用量未知", restored.CompletionSummary);
+            });
+        Assert.Equal(0, store.Writes);
+    }
+
+    [Fact]
     public async Task ContextExcludesOtherAccountsAndNoLongerCoveredRangesAndKeepsEveryEligibleTurnThatFits()
     {
         var store = new FakeStore();

@@ -93,7 +93,10 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Equal(1, test.Store.FullReads);
         Assert.Empty(test.ViewModel.AiAnswer);
         Assert.Empty(test.ViewModel.ChatTurns);
-        Assert.Contains("未确定", test.ViewModel.AiBudgetPreviewText);
+        Assert.Contains("本题未完成", test.ViewModel.AiBudgetPreviewText);
+        Assert.Contains("已报告 120 token", test.ViewModel.AiBudgetPreviewText);
+        Assert.Contains("其余用量未知", test.ViewModel.AiBudgetPreviewText);
+        Assert.Contains("已停止后续请求", test.ViewModel.AiBudgetPreviewText);
         var saved = Assert.IsType<ChatHistoryTurn>(history.LastTurn);
         Assert.Equal(ChatHistoryTurnStatus.Interrupted, saved.Status);
         Assert.Equal(120, saved.TokenUsage!.TotalTokens);

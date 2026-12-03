@@ -83,13 +83,15 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
         : string.Empty;
     private bool UsedExistingArchive => EvidenceNotice.Contains("本题按已有归档回答；部分历史未核对", StringComparison.Ordinal);
     public string UsageText => ModelRequests == 0 ? "未调用模型" : $"{ModelRequests} 次请求累计 · " +
-        (TokenUsage is not { } usage ? "token 未报告" :
+        (TokenUsage is not { } usage ? "用量未知" :
+            (UsageReportedRequests < ModelRequests ? "已报告 " : string.Empty) +
             $"{usage.TotalTokens:N0} token（输入 {usage.InputTokens:N0} / 输出 {usage.OutputTokens:N0}" +
             (UsageReportedRequests < ModelRequests ? $"，仅 {UsageReportedRequests}/{ModelRequests} 次请求已报告" : string.Empty) +
             (usage.CachedInputTokens is { } cached ? $"，输入中缓存命中 {cached:N0}" +
                 (Math.Max(1, usage.CachedInputReportedRequests) < UsageReportedRequests
                     ? $"，缓存仅 {Math.Max(1, usage.CachedInputReportedRequests)}/{UsageReportedRequests} 次请求已报告" : string.Empty)
-                : "，缓存用量未报告") + "）");
+                : "，缓存用量未报告") + "）" +
+            (UsageReportedRequests < ModelRequests ? " · 其余用量未知" : string.Empty));
     public string CompletionSummary => HistoryStatus != ChatHistoryTurnStatus.Completed ?
         "上次未完成 · 未自动重发" + (ModelRequests > 0 ? " · " + UsageText : string.Empty) :
         (CompletedAtUtc is { } at

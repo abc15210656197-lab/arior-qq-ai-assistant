@@ -196,9 +196,16 @@ public sealed partial class MainWindowViewModel
 
     // KPI readouts
     public string ModelUsageEffectiveTokensText => _modelUsageSnapshot is { TotalCalls: > 0 } s
-        ? FormatCompactTokens(s.UncachedInputTokens + s.OutputTokens) : "0";
-    public string ModelUsageTotalTokensCaption => _modelUsageSnapshot is { TotalCalls: > 0 } s
-        ? $"总计 {FormatCompactTokens(s.TotalTokens)} token（含缓存）" : "暂无 token 记录";
+        ? s.UsageReportedCalls > 0 ? FormatCompactTokens(s.UncachedInputTokens + s.OutputTokens) : "用量未知"
+        : "0";
+    public string ModelUsageTotalTokensCaption => _modelUsageSnapshot switch
+    {
+        not { TotalCalls: > 0 } => "暂无 token 记录",
+        { UsageReportedCalls: 0 } => "所有调用均未报告用量",
+        { } s when s.UsageReportedCalls < s.TotalCalls =>
+            $"部分用量未知 · {s.UsageReportedCalls:N0}/{s.TotalCalls:N0} 次已报告 · {FormatCompactTokens(s.TotalTokens)} token（含缓存）",
+        { } s => $"总计 {FormatCompactTokens(s.TotalTokens)} token（含缓存）"
+    };
 
     public string ModelUsageCacheRateText => _modelUsageSnapshot is { TotalCalls: > 0 } s
         ? s.CachedReportedCalls > 0 && s.CachedReportedInputTokens > 0

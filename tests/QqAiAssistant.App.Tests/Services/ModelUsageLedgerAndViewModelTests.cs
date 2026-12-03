@@ -296,6 +296,38 @@ public sealed class ModelUsageLedgerAndViewModelTests : IDisposable
         Assert.Equal("0", vm.ModelUsageCallsHeadlineText);
     }
 
+    [Theory]
+    [InlineData(null, false, "用量未知", "所有调用均未报告用量")]
+    [InlineData(0, false, "0", "总计 0 token（含缓存）")]
+    [InlineData(0, true, "0", "部分用量未知 · 1/2 次已报告 · 0 token（含缓存）")]
+    [InlineData(18, true, "18", "部分用量未知 · 1/2 次已报告 · 18 token（含缓存）")]
+    public async Task DashboardDistinguishesUnknownAndPartialUsageFromReportedZero(
+        int? reportedTokens, bool includeAnotherUnknown, string effectiveTokens, string caption)
+    {
+        var dbPath = Path.Combine(_tempDir, "usage-coverage.db");
+        await using var ledger = LocalModelUsageLedger.OpenForTests(dbPath, _key);
+        var nowUtc = new DateTimeOffset(2026, 12, 3, 6, 0, 0, TimeSpan.Zero);
+        LocalTokenAuditEvent Reply(int? tokens, int minutesAgo) => new(
+            TokenAuditProvider.CodexCli, TokenAuditCallKind.ChatFullReadExtraction,
+            DiagnosticOutcome.Succeeded, DiagnosticFailure.None, "gpt-6.1-terra", "medium", 500)
+        {
+            ObservedAtUtc = nowUtc.AddMinutes(-minutesAgo),
+            OperationId = Guid.NewGuid(),
+            InputTokens = tokens, OutputTokens = tokens.HasValue ? 0 : null, TotalTokens = tokens
+        };
+        Assert.True(ledger.TryRecord(Reply(reportedTokens, 2)));
+        if (includeAnotherUnknown) Assert.True(ledger.TryRecord(Reply(null, 1)));
+        await ledger.FlushAsync();
+
+        using var vm = CreateViewModel();
+        vm.ConfigureModelUsageLedger(ledger);
+        await vm.RefreshModelUsageAsync(nowUtc);
+
+        Assert.True(vm.HasModelUsageData);
+        Assert.Equal(effectiveTokens, vm.ModelUsageEffectiveTokensText);
+        Assert.Equal(caption, vm.ModelUsageTotalTokensCaption);
+    }
+
     [Fact]
     public void Charts_render_in_STA_with_data_and_when_empty()
     {

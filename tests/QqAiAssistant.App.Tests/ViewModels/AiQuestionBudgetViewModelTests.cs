@@ -98,11 +98,22 @@ public sealed class AiQuestionBudgetViewModelTests
         using var vm = Create();
         vm.ConfigureAiBudgetPreferences(1_000_000, null);
         vm.ReportAiBudgetFailure(new Failure(new(1_000_000, new AiTokenUsage(4000, 500, 4500), 2, 1, 9000, 0, 9000)));
-        Assert.Contains($"{4500:N0}", vm.AiBudgetPreviewText);
-        Assert.Contains("未确定", vm.AiBudgetPreviewText);
-        Assert.Contains("1/2", vm.AiBudgetPreviewDetails);
-        Assert.Contains("已停止", vm.AiBudgetPreviewText);
+        Assert.Contains("本题未完成", vm.AiBudgetPreviewText);
+        Assert.Contains($"已报告 {4500:N0} token", vm.AiBudgetPreviewText);
+        Assert.Contains("其余用量未知", vm.AiBudgetPreviewText);
+        Assert.Contains("1/2 次请求", vm.AiBudgetPreviewDetails);
+        Assert.Contains($"保留 {9000:N0} 保护量", vm.AiBudgetPreviewDetails);
+        Assert.Contains("已停止后续请求", vm.AiBudgetPreviewText);
         Assert.Equal(1_000_000, vm.CaptureAiBudgetSettings().TokenLimit);
+    }
+
+    [Fact]
+    public void InterruptedBudgetWithNoReportShowsUnknownUsageAndStaysIncomplete()
+    {
+        using var vm = Create();
+        vm.ReportAiBudgetFailure(new Failure(new(1_000_000, null, 1, 0, 9000, 0, 9000)));
+        Assert.Equal("本题未完成 · 用量未知 · 已停止后续请求", vm.AiBudgetPreviewText);
+        Assert.Contains("用量未知（0/1 次请求已报告）", vm.AiBudgetPreviewDetails);
     }
 
     private sealed record Failure(AiQuestionBudgetStatus BudgetStatus) : IAiQuestionBudgetFailure;

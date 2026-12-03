@@ -21,7 +21,9 @@ public sealed class AiBudgetPresentationTests
     {
         var turn = Turn(new AiTokenUsage(1000, 100, 1100) { CachedInputTokens = 300, CachedInputReportedRequests = 1 })
             with { ModelRequests = 3, UsageReportedRequests = 2 };
+        Assert.Contains($"已报告 {1100:N0} token", turn.UsageText);
         Assert.Contains("仅 2/3 次请求已报告", turn.UsageText);
+        Assert.Contains("其余用量未知", turn.UsageText);
         Assert.Contains("缓存仅 1/2 次请求已报告", turn.UsageText);
     }
 
@@ -44,6 +46,20 @@ public sealed class AiBudgetPresentationTests
     }
 
     [Fact]
+    public void CompletedAnswerSeparatesUnknownUsageFromReportedZeroAndLocalOnly()
+    {
+        var unknown = Turn(null);
+        Assert.Equal("1 次请求累计 · 用量未知", unknown.UsageText);
+        Assert.DoesNotContain("未完成", unknown.CompletionSummary);
+        Assert.Contains("用量未知", unknown.CompletionSummary);
+
+        var reportedZero = Turn(new(0, 0, 0));
+        Assert.Contains("0 token", reportedZero.UsageText);
+        Assert.DoesNotContain("用量未知", reportedZero.UsageText);
+        Assert.Equal("未调用模型", (unknown with { ModelRequests = 0 }).UsageText);
+    }
+
+    [Fact]
     public void BudgetEditorStaysInSettingsAndSelectionEstimateIsPlainTextBelowTheComposer()
     {
         var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
@@ -59,6 +75,9 @@ public sealed class AiBudgetPresentationTests
         Assert.Contains("SelectionCostDetails", (string?)preview.Attribute("ToolTip"));
     }
 
-    private static ChatTurnViewModel Turn(AiTokenUsage usage) => new("合成问题", "合成答案", "", "", "model")
-    { TokenUsage = usage, ModelRequests = 1, UsageReportedRequests = 1, CompletedAtUtc = DateTimeOffset.Parse("2026-10-25T00:00:00Z") };
+    private static ChatTurnViewModel Turn(AiTokenUsage? usage) => new("合成问题", "合成答案", "", "", "model")
+    {
+        TokenUsage = usage, ModelRequests = 1, UsageReportedRequests = usage is null ? 0 : 1,
+        CompletedAtUtc = DateTimeOffset.Parse("2026-10-25T00:00:00Z")
+    };
 }

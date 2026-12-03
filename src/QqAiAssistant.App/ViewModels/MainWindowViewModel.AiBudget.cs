@@ -80,8 +80,10 @@ public sealed partial class MainWindowViewModel
         _answerModelRequests = status.StartedRequests;
         _answerUsageRequests = status.UsageReportedRequests;
         AiBudgetPreviewDetails = status.Summary;
-        AiBudgetPreviewText = $"本题未完成 · 已报告 {status.ActualTotalTokens:N0} token" +
-            (status.HasUncertainUsage ? " · 另有用量未确定，已停止后续请求" : " · 已停止后续请求");
+        var usage = status.ActualUsage is { } actual
+            ? $"已报告 {actual.TotalTokens:N0} token" + (status.UsageReportedRequests < status.StartedRequests ? " · 其余用量未知" : string.Empty)
+            : status.StartedRequests > 0 ? "用量未知" : "未调用模型";
+        AiBudgetPreviewText = $"本题未完成 · {usage} · 已停止后续请求";
     }
 
     public void ClearAiBudgetPreview()
