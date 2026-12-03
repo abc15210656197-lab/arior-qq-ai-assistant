@@ -40,13 +40,21 @@ public sealed class ConversationHistoryBackfillTests
     }
 
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task SwitchingAccountsDuringAPagePreservesOnlyThePreviousVerifiedCheckpoint(bool emptyPage)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task SwitchingAccountsDuringAPagePreservesOnlyThePreviousVerifiedCheckpoint(bool emptyPage, bool forwardFailed)
     {
         var client = new Client();
         client.Pages.Enqueue(new([Message(Group, "1", End.AddMinutes(-1))], "previous"));
-        client.Pages.Enqueue(emptyPage ? new([], null) : new([Message(Group, "2", End.AddMinutes(-2))], "next"));
+        OneBotHistoryPage next = emptyPage ? new([], null) : new([Message(Group, "2", End.AddMinutes(-2))], "next");
+        if (forwardFailed)
+            next = next with
+            {
+                ForwardContinuationCursor = "forward",
+                ForwardReadFailure = new("synthetic timeout", OneBotGatewayFailure.Timeout)
+            };
+        client.Pages.Enqueue(next);
         client.Logins.Enqueue(new(Group.Identity.AccountId, "原账号"));
         client.Logins.Enqueue(new("99999", "另一个账号"));
         var writes = new List<SourceMessageEnvelope>();
@@ -219,6 +227,42 @@ public sealed class ConversationHistoryBackfillTests
             batch => stored.AddRange(batch), progress.Add).RunAsync([Group], Start, End, CancellationToken.None);
         Assert.Equal(new string?[] { null, "forward-1", "forward-2", "older", "before-start" }, client.Cursors);
         Assert.Equal(new[] { recovered, later, older }, stored);
+        Assert.Equal(0, second.Failed);
+        Assert.True(checkpoint.Completed);
+        Assert.Single(progress, row => row.RequestFinished);
+    }
+
+    [Fact]
+    public async Task ForwardTimeoutPersistsOnlyTheVerifiedOlderPageAndResumesFromItsForwardAnchor()
+    {
+        var client = new Client();
+        var recovered = Message(Group, "recovered", Start.AddHours(1));
+        var later = Message(Group, "later", Start.AddHours(2));
+        client.Pages.Enqueue(new([recovered], "older")
+        {
+            ForwardContinuationCursor = "forward",
+            ForwardReadFailure = new("synthetic timeout", OneBotGatewayFailure.Timeout)
+        });
+        client.Pages.Enqueue(new([later], "older"));
+        client.Pages.Enqueue(new([Message(Group, "before", Start.AddSeconds(-1))], "end"));
+        var stored = new List<SourceMessageEnvelope>();
+        var progress = new List<ConversationBackfillProgress>();
+        ConversationBackfillCheckpoint? checkpoint = null;
+        var service = new ConversationHistoryBackfill(client, _ => checkpoint, (_, saved) => checkpoint = saved,
+            stored.AddRange, progress.Add);
+
+        var first = await service.RunAsync([Group], Start, End, CancellationToken.None);
+        Assert.Equal(1, first.Failed);
+        Assert.Equal(1, first.Stored);
+        Assert.Same(recovered, Assert.Single(stored));
+        Assert.Equal("forward", checkpoint!.OlderCursor);
+        Assert.False(checkpoint.Completed);
+        Assert.Equal(HistoryFailureCode.SourceTimeout, progress[^1].ErrorCode);
+        Assert.DoesNotContain(progress, row => row.RequestFinished);
+
+        var second = await service.RunAsync([Group], Start, End, CancellationToken.None);
+        Assert.Equal(new string?[] { null, "forward", "older" }, client.Cursors);
+        Assert.Equal(new[] { recovered, later }, stored);
         Assert.Equal(0, second.Failed);
         Assert.True(checkpoint.Completed);
         Assert.Single(progress, row => row.RequestFinished);

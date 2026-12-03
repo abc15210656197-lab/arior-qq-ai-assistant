@@ -178,14 +178,29 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     {
         // SnowLuma starts at a locally known sequence. The server can have a
         // backlog beyond it, and rereading by local recency can return the same batch.
-        var newest = page.Messages.MaxBy(SnowLumaSequence)!;
-        var forward = await ReadNewerGroupPageAsync(conversation, newest.Observation.ExternalId!,
-            page.OlderCursor!, count, cancellationToken);
-        return page with
+        var newest = page.Messages.MaxBy(SnowLumaSequence)!.Observation.ExternalId!;
+        var oldest = page.OlderCursor!;
+        try
         {
-            Messages = page.Messages.Concat(forward.Messages).ToArray(),
-            ForwardContinuationCursor = forward.ForwardContinuationCursor
-        };
+            var forward = await ReadNewerGroupPageAsync(conversation, newest, oldest, count, cancellationToken);
+            return page with
+            {
+                Messages = page.Messages.Concat(forward.Messages).ToArray(),
+                ForwardContinuationCursor = forward.ForwardContinuationCursor
+            };
+        }
+        catch (OneBotGatewayException error) when (!cancellationToken.IsCancellationRequested &&
+            error.Failure is OneBotGatewayFailure.Timeout or OneBotGatewayFailure.Transport or
+                OneBotGatewayFailure.HttpRejected or OneBotGatewayFailure.ApiRejected)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Keep the already validated older page and resume at the failed forward anchor.
+            return page with
+            {
+                ForwardContinuationCursor = SnowLumaForwardCursor(newest, oldest),
+                ForwardReadFailure = error
+            };
+        }
     }
 
     private async Task<OneBotHistoryPage> ReadNewerGroupPageAsync(ConversationDescriptor conversation, string newest,
@@ -197,10 +212,13 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         var newestSequence = ParseSnowLumaGroupSequence(newest);
         var newer = forward.Where(item => SnowLumaSequence(item) > newestSequence).ToArray();
         var continuation = newer.Length != 0 && forward.Count == forwardCount
-            ? SnowLumaForwardCursorPrefix + newer.MaxBy(SnowLumaSequence)!.Observation.ExternalId + "|" + oldest
+            ? SnowLumaForwardCursor(newer.MaxBy(SnowLumaSequence)!.Observation.ExternalId!, oldest)
             : null;
         return new(newer, oldest) { ForwardContinuationCursor = continuation };
     }
+
+    private static string SnowLumaForwardCursor(string newest, string oldest) =>
+        SnowLumaForwardCursorPrefix + newest + "|" + oldest;
 
     private static (string Newest, string Oldest)? ParseSnowLumaForwardCursor(string? cursor)
     {
@@ -208,7 +226,9 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         var parts = cursor[SnowLumaForwardCursorPrefix.Length..].Split('|');
         if (parts is not [var newest, var oldest] ||
             !TryParseSnowLumaGroupSequence(newest, out var newestSequence) ||
-            !TryParseSnowLumaGroupSequence(oldest, out var oldestSequence) || newestSequence <= oldestSequence) return null;
+            !TryParseSnowLumaGroupSequence(oldest, out var oldestSequence) || newestSequence < oldestSequence) return null;
+        // A one-message page can supply both bounds, but two distinct IDs cannot identify the same group sequence.
+        if (newestSequence == oldestSequence && !string.Equals(newest, oldest, StringComparison.Ordinal)) return null;
         return (newest, oldest);
     }
 

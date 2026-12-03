@@ -121,8 +121,11 @@ public sealed class ConversationHistoryBackfill(
                         await verifyPageAccount(conversation.Identity.AccountId, cancellationToken);
                     cancellationToken.ThrowIfCancellationRequested();
                     pages++;
-                    budget?.ObserveSuccess();
-                    consecutiveSourceFailures = 0;
+                    if (page.ForwardReadFailure is null)
+                    {
+                        budget?.ObserveSuccess();
+                        consecutiveSourceFailures = 0;
+                    }
                     progress?.Invoke(new(key, pages, stored, "正在核验当前历史页；仅统计已完成写入的记录。"));
                     if (page.Messages.Any(item => item.Message.GroupId != key ||
                             item.Message.Conversation != conversation.Identity))
@@ -161,6 +164,11 @@ public sealed class ConversationHistoryBackfill(
                         }
                         cursor = forward;
                         mayRestartStaleCursor = false;
+                        if (page.ForwardReadFailure is { } failure)
+                        {
+                            cancellationToken.ThrowIfCancellationRequested();
+                            throw failure;
+                        }
                         Save(false, "正在继续补查 QQ 的新消息；本页已保存，可续传。");
                         continue;
                     }

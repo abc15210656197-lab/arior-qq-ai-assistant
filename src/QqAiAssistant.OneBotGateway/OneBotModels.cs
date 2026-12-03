@@ -24,6 +24,9 @@ public sealed record OneBotHistoryPage(IReadOnlyList<SourceMessageEnvelope> Mess
 
     /// <summary>Opaque checkpoint for continuing forward before resuming the older-page traversal.</summary>
     public string? ForwardContinuationCursor { get; init; }
+
+    /// <summary>The first forward read failed after the older page was validated. Store the page before reporting the failure and checkpointing the forward retry.</summary>
+    public OneBotGatewayException? ForwardReadFailure { get; init; }
 }
 
 public sealed record OneBotHistoryRead(

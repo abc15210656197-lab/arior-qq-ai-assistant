@@ -222,9 +222,10 @@ public sealed class SnowLumaDialectTests
     }
 
     [Fact]
-    public async Task ExplicitRequestDeadlineStillBoundsTheForwardRead()
+    public async Task ExplicitForwardDeadlineReturnsTheValidatedOlderPageAndResumesFromItsSingleAnchor()
     {
-        var handler = new Handler(Messages(GroupEvent("10", "101")), Messages(GroupEvent("10", "101")))
+        var anchor = Messages(GroupEvent("10", "101"));
+        var handler = new Handler(anchor, anchor, anchor)
         {
             ForwardDelay = TimeSpan.FromSeconds(5)
         };
@@ -232,9 +233,42 @@ public sealed class SnowLumaDialectTests
             new Uri("http://127.0.0.1:3000/"), new Uri("ws://127.0.0.1:3001/"), "synthetic-token",
             requestTimeout: TimeSpan.FromMilliseconds(200), dialect: OneBotSourceDialect.SnowLuma), handler);
 
-        var error = await Assert.ThrowsAsync<OneBotGatewayException>(() =>
-            client.GetConversationHistoryPageAsync(Descriptor(ConversationKind.Group)));
-        Assert.Equal(OneBotGatewayFailure.Timeout, error.Failure);
+        var group = Descriptor(ConversationKind.Group);
+        var page = await client.GetConversationHistoryPageAsync(group);
+        Assert.Equal("sl:10:101", Assert.Single(page.Messages).Observation.ExternalId);
+        Assert.Equal("sl:10:101", page.OlderCursor);
+        Assert.Equal("sl:forward:sl:10:101|sl:10:101", page.ForwardContinuationCursor);
+        Assert.Equal(OneBotGatewayFailure.Timeout, page.ForwardReadFailure?.Failure);
+        Assert.False(page.SourceEarliestReached);
+        Assert.Equal(new[] { "0", "10" }, handler.Anchors);
+
+        Assert.True(client.AcceptsHistoryCursor(page.ForwardContinuationCursor!));
+        Assert.False(client.AcceptsHistoryCursor("sl:forward:sl:20:101|sl:10:101"));
+        Assert.False(client.AcceptsHistoryCursor("sl:forward:sl:10:101|sl:20:102"));
+        handler.ForwardDelay = TimeSpan.Zero;
+        var resumed = await client.GetConversationHistoryPageAsync(group, page.ForwardContinuationCursor);
+        Assert.Empty(resumed.Messages);
+        Assert.Null(resumed.ForwardReadFailure);
+        Assert.Null(resumed.ForwardContinuationCursor);
+        Assert.Equal(page.OlderCursor, resumed.OlderCursor);
+
+        var earliest = await client.GetConversationHistoryPageAsync(group, resumed.OlderCursor);
+        Assert.True(earliest.SourceEarliestReached);
+        Assert.Equal(new[] { "0", "10", "10", "10" }, handler.Anchors);
+        Assert.Equal(new[] { true, false, false, true }, handler.ReverseOrders);
+    }
+
+    [Fact]
+    public async Task CallerCancellationDuringForwardReadDoesNotReturnAPartialPage()
+    {
+        using var cancel = new CancellationTokenSource();
+        var handler = new Handler(Messages(GroupEvent("10", "101")), Messages(GroupEvent("10", "101")))
+        {
+            OnForwardRequest = cancel.Cancel
+        };
+        using var client = Client(handler);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            client.GetConversationHistoryPageAsync(Descriptor(ConversationKind.Group), cancellationToken: cancel.Token));
         Assert.Equal(new[] { "0", "10" }, handler.Anchors);
     }
 
@@ -347,7 +381,8 @@ public sealed class SnowLumaDialectTests
     private sealed class Handler(params string[] responses) : HttpMessageHandler
     {
         private readonly Queue<string> _responses = new(responses);
-        internal TimeSpan ForwardDelay { get; init; }
+        internal TimeSpan ForwardDelay { get; set; }
+        internal Action? OnForwardRequest { get; init; }
         internal List<string> Anchors { get; } = [];
         internal List<bool> ReverseOrders { get; } = [];
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -358,8 +393,12 @@ public sealed class SnowLumaDialectTests
             Assert.False(body.RootElement.TryGetProperty("message_seq", out _));
             Anchors.Add(body.RootElement.GetProperty("message_id").GetString()!);
             ReverseOrders.Add(body.RootElement.GetProperty("reverse_order").GetBoolean());
-            if (!ReverseOrders[^1] && ForwardDelay > TimeSpan.Zero)
-                await Task.Delay(ForwardDelay, cancellationToken);
+            if (!ReverseOrders[^1])
+            {
+                OnForwardRequest?.Invoke();
+                cancellationToken.ThrowIfCancellationRequested();
+                if (ForwardDelay > TimeSpan.Zero) await Task.Delay(ForwardDelay, cancellationToken);
+            }
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
                 Content = new StringContent("{\"status\":\"ok\",\"retcode\":0,\"data\":" + _responses.Dequeue() + "}", Encoding.UTF8, "application/json")
