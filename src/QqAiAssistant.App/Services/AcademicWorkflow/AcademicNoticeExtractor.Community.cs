@@ -84,15 +84,11 @@ public sealed partial class AcademicNoticeExtractor
             if (completion.Status != AiCompletionStatus.Completed) throw Rejected(DiagnosticFailure.ModelIncomplete, completion.Answer);
             if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
             result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
-            Reply[]? reply;
-            try { reply = JsonSerializer.Deserialize<Reply[]>(AcademicJsonReply.Payload(completion.Answer), JsonOptions); }
-            catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
-            if (reply is null || reply.Length > notices.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
+            var reply = ReadCommunityReply(completion.Answer, notices.Count);
             var reviewNotices = notices.ToDictionary(n => n.Source.MessageId, StringComparer.Ordinal);
-            var seen = new HashSet<string>(StringComparer.Ordinal);
             foreach (var row in reply)
             {
-                if (row?.Source is null || !seen.Add(row.Source) || !byAlias.TryGetValue(row.Source, out var notice) ||
+                if (row?.Source is null || !byAlias.TryGetValue(row.Source, out var notice) ||
                     !result.ContainsKey(notice.Source.MessageId)) throw Rejected(DiagnosticFailure.ExtractionUnknownSource, completion.Answer);
                 if (row.Items is null || row.Items.Length > AcademicWorkflowStore.MaximumResultsPerMessage)
                     throw Rejected(DiagnosticFailure.ExtractionItemCount, completion.Answer);
@@ -292,10 +288,7 @@ public sealed partial class AcademicNoticeExtractor
         if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
 
         result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
-        Reply[]? reply;
-        try { reply = JsonSerializer.Deserialize<Reply[]>(AcademicJsonReply.Payload(completion.Answer), JsonOptions); }
-        catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
-        if (reply is null || reply.Length > byAlias.Count) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
+        var reply = ReadCommunityReply(completion.Answer, byAlias.Count);
         foreach (var row in reply)
         {
             if (row?.Source is null || !byAlias.Remove(row.Source, out var notice))
@@ -348,6 +341,49 @@ public sealed partial class AcademicNoticeExtractor
         SettleUnreviewedReadings(result, notices);
         await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi, token).ConfigureAwait(false);
         return result;
+    }
+
+    private static Reply[] ReadCommunityReply(string answer, int maximumRows)
+    {
+        var payload = AcademicJsonReply.Payload(answer);
+        try
+        {
+            // Keep typed validation first, including required fields and duplicate JSON property checks.
+            var rows = JsonSerializer.Deserialize<Reply[]>(payload, JsonOptions);
+            if (rows is null) throw Rejected(DiagnosticFailure.ExtractionRowCount, answer);
+            if (rows.DistinctBy(row => row?.Source, StringComparer.Ordinal).Count() == rows.Length)
+            {
+                if (rows.Length > maximumRows) throw Rejected(DiagnosticFailure.ExtractionRowCount, answer);
+                return rows;
+            }
+
+            var rawRows = JsonSerializer.Deserialize<JsonElement>(payload, JsonOptions);
+            var indexes = new List<int>(Math.Min(rows.Length, maximumRows));
+            var failure = IndexDistinctCommunityRows(rawRows, maximumRows, indexes);
+            if (failure != DiagnosticFailure.None) throw Rejected(failure, answer);
+            return indexes.Select(index => rows[index]).ToArray();
+        }
+        catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, answer); }
+    }
+
+    private static DiagnosticFailure IndexDistinctCommunityRows(JsonElement rows, int maximumRows, List<int> indexes)
+    {
+        var bySource = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var index = 0;
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (row.ValueKind != JsonValueKind.Object || !row.TryGetProperty("source", out var id) ||
+                id.ValueKind != JsonValueKind.String || id.GetString() is not { } source)
+                return DiagnosticFailure.ExtractionUnknownSource;
+            if (bySource.TryAdd(source, row))
+            {
+                if (bySource.Count > maximumRows) return DiagnosticFailure.ExtractionRowCount;
+                indexes.Add(index);
+            }
+            else if (!JsonElement.DeepEquals(bySource[source], row)) return DiagnosticFailure.ExtractionUnknownSource;
+            index++;
+        }
+        return DiagnosticFailure.None;
     }
 
     private static AcademicCandidate? ValidateCommunityCandidate(ReplyItem? item, AcademicNotice notice,

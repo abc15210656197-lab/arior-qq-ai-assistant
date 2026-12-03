@@ -188,6 +188,35 @@ public sealed class AcademicScheduleReviewTests
     }
 
     [Fact]
+    public async Task A_conflicting_verdict_stays_unavailable_in_partial_mode_when_the_first_verdict_repeats()
+    {
+        AcademicNotice[] notices =
+        [
+            new(Source, Post),
+            new(Source with { MessageId = "m-second", SentAtUtc = Source.SentAtUtc.AddMinutes(1) },
+                "海报设计投稿请在周天，22号前回复。")
+        ];
+        var extraction = JsonSerializer.Serialize(notices.Select((notice, index) => new
+        {
+            source = $"m{index + 1}", disposition = "actionable", decision_reason = "通知包含截止日期。",
+            items = new[] { new { title = index == 0 ? "音乐会中场表演报名" : "海报设计投稿", kind = "task",
+                evidence = notice.Text, change = "create", date_role = "deadline", date = "2026-11-22", date_quote = "周天，22号" } }
+        }));
+        const string review = """
+            [{"id":"r1","consistent":true},{"id":"r1","consistent":false},{"id":"r1","consistent":true},{"id":"r2","consistent":true}]
+            """;
+        var client = new ScriptedClient(Reply(extraction), Reply(review));
+
+        var result = await Extractor(client).ExtractAsync(notices, acceptPartialResults: true);
+
+        Assert.Empty(result[Source.MessageId]);
+        Assert.Equal(DiagnosticFailure.ScheduleReviewUnavailable, AcademicExtractionResult.FailedNotices(result)[Source.MessageId]);
+        var second = Assert.Single(result["m-second"]);
+        Assert.Equal(new DateOnly(2026, 11, 22), second.Date);
+        Assert.False(second.NeedsReview);
+    }
+
+    [Fact]
     public async Task The_review_cost_is_added_to_the_run()
     {
         var client = new ScriptedClient(Reply(Extraction, 1_000, 100), Reply("""[{"id":"r1","consistent":true}]""", 300, 10));
@@ -714,6 +743,7 @@ public sealed class AcademicScheduleReviewTests
     [InlineData("verdicts")]
     [InlineData("module_request")]
     [InlineData("session_fields")]
+    [InlineData("duplicate_session")]
     public async Task Garden_registration_review_keeps_both_article_sessions_and_leaves_deadline_unknown(string replyShape)
     {
         var review = replyShape switch
@@ -722,6 +752,9 @@ public sealed class AcademicScheduleReviewTests
             "session_fields" => """
                 [{"id":"r1","consistent":true,"fields":{"audience":"全体在校学生","source":"m2","quote":"活动对象：全体在校学生"}},
                  {"id":"r2","consistent":true,"fields":{"audience":"全体在校学生","source":"m2","quote":"活动对象：全体在校学生"}}]
+                """,
+            "duplicate_session" => """
+                [{"id":"r1","consistent":true},{"id":"r2","consistent":true},{"consistent":true,"id":"r1"}]
                 """,
             _ => """[{"id":"r1","consistent":true},{"id":"r2","consistent":true}]"""
         };
@@ -752,6 +785,12 @@ public sealed class AcademicScheduleReviewTests
     [InlineData("[" + GardenRuleRequest + "]")]
     [InlineData("""[{"id":"r1","consistent":true},""" + GardenRuleRequest + "]")]
     [InlineData("""[{"id":"r1","consistent":true},{"id":"r1","consistent":true},""" + GardenRuleRequest + "]")]
+    [InlineData("""
+        [{"id":"r1","consistent":true},{"id":"r1","consistent":false},{"id":"r1","consistent":true},{"id":"r2","consistent":true}]
+        """)]
+    [InlineData("""
+        [{"id":"r1","consistent":true},{"id":"r1","consistent":true,"reason":"另一处写的是不同时间。"},{"id":"r2","consistent":true}]
+        """)]
     [InlineData("""[{"id":"r1","consistent":true},{"id":"r3","consistent":true},""" + GardenRuleRequest + "]")]
     [InlineData("""[{"id":"r1","consistent":true},{"id":"r2","consistent":true},{"id":"r3","consistent":true}]""")]
     [InlineData("""[{"id":"r1","consistent":true},{"id":"r2","consistent":true},{"source":"m1"}]""")]
@@ -766,14 +805,17 @@ public sealed class AcademicScheduleReviewTests
         Assert.Equal(DiagnosticFailure.ScheduleReviewUnavailable, AcademicExtractionResult.FailedNotices(result)[Source.MessageId]);
     }
 
-    [Fact]
-    public async Task Garden_registration_does_not_promote_a_session_with_an_unverifiable_schedule_correction()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Garden_registration_does_not_promote_a_session_with_an_unverifiable_schedule_correction(bool repeated)
     {
-        const string review = """
-            [{"id":"r1","consistent":true},
-             {"id":"r2","consistent":true,"schedule":{"date":"2026-12-09","time":"15:00","date_role":"start",
-               "source":"m2","quote":"12.9 周三 下午15:00"}}]
+        const string approved = """{"id":"r1","consistent":true}""";
+        const string invalidCorrection = """
+            {"id":"r2","consistent":true,"schedule":{"date":"2026-12-09","time":"15:00","date_role":"start",
+              "source":"m2","quote":"12.9 周三 下午15:00"}}
             """;
+        var review = repeated ? $"[{approved},{invalidCorrection},{invalidCorrection}]" : $"[{approved},{invalidCorrection}]";
         var client = new ScriptedClient(Reply(GardenExtraction()), Reply(review));
 
         var candidate = Assert.Single((await Extractor(client).ExtractAsync([GardenSignup()]))[Source.MessageId]);

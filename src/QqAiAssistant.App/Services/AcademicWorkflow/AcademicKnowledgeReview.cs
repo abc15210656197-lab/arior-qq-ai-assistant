@@ -58,19 +58,28 @@ internal static class AcademicKnowledgeReview
         catch (JsonException error) { throw new InvalidDataException("知识复核结果无法读取。", error); }
         using (document)
         {
-            var seen = new HashSet<int>();
-            if (document.RootElement.ValueKind != JsonValueKind.Array || document.RootElement.GetArrayLength() != count)
+            var entriesById = new Dictionary<int, JsonElement>();
+            if (document.RootElement.ValueKind != JsonValueKind.Array)
                 throw new InvalidDataException("知识复核未逐项完成。");
             foreach (var verdict in document.RootElement.EnumerateArray())
             {
                 if (verdict.ValueKind != JsonValueKind.Object || !verdict.TryGetProperty("id", out var id) ||
                     id.ValueKind != JsonValueKind.String || id.GetString() is not { } text || !text.StartsWith('k') ||
-                    !int.TryParse(text.AsSpan(1), out var number) || number < 1 || number > count || !seen.Add(number) ||
+                    !int.TryParse(text.AsSpan(1), out var number) || number < 1 || number > count ||
+                    verdict.EnumerateObject().Count(property => property.NameEquals("id")) != 1 ||
                     !verdict.TryGetProperty("consistent", out var consistent) ||
+                    verdict.EnumerateObject().Count(property => property.NameEquals("consistent")) != 1 ||
                     consistent.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
                     throw new InvalidDataException("知识复核未逐项完成。");
+                if (!entriesById.TryAdd(number, verdict))
+                {
+                    if (!JsonElement.DeepEquals(entriesById[number], verdict))
+                        throw new InvalidDataException("知识复核未逐项完成。");
+                    continue;
+                }
                 if (consistent.GetBoolean()) approved.Add(number - 1);
             }
+            if (entriesById.Count != count) throw new InvalidDataException("知识复核未逐项完成。");
         }
         return approved;
     }

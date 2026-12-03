@@ -399,6 +399,7 @@ public sealed partial class AcademicNoticeExtractor
         catch (JsonException) { throw Unusable(); }
         if (reply.ValueKind != JsonValueKind.Array) throw Unusable();
         var requested = rows.ToDictionary(row => row.Id, StringComparer.Ordinal);
+        var entriesById = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
         var byRow = new Dictionary<string, ReviewVerdict?>(StringComparer.Ordinal);
         foreach (var entry in reply.EnumerateArray())
         {
@@ -407,10 +408,10 @@ public sealed partial class AcademicNoticeExtractor
             if (ReviewText(entry, "id") is not { } id || !requested.TryGetValue(id, out var row) ||
                 entry.EnumerateObject().Count(property => property.NameEquals("id")) != 1)
                 throw Unusable();
-            // A second verdict makes this ID ambiguous even when one of the rows is unparseable.
-            if (!byRow.TryAdd(id, null))
+            if (!entriesById.TryAdd(id, entry))
             {
-                byRow[id] = null;
+                // A conflict invalidates this ID even if another copy of the first verdict follows.
+                if (!JsonElement.DeepEquals(entriesById[id], entry)) byRow[id] = null;
                 continue;
             }
             var sources = sourcesByAnchor[aliases[row.MessageId]];

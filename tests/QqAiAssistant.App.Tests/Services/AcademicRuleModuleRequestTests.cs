@@ -83,6 +83,35 @@ public sealed class AcademicRuleModuleRequestTests
     }
 
     [Theory]
+    [InlineData("community")]
+    [InlineData("chronological")]
+    public async Task DuplicateFinalRowsStillRequestTheSameRuleModule(string mode)
+    {
+        var row = FinalAnswerWithRequests("linked_material")[1..^1];
+        var client = new ScriptedClient($"[{row},{row}]", $"[{CompletedRow}]");
+
+        var result = await Extract(mode, client);
+
+        Assert.Equal(Original, Assert.Single(result["original"]).Evidence);
+        Assert.Equal(2, client.Requests.Count);
+        Assert.Equal(AcademicExtractionPrompt.LinkedMaterialRules.Trim(), client.Requests[1].AcademicBatchExtraRules?.Trim());
+    }
+
+    [Theory]
+    [InlineData("community")]
+    [InlineData("chronological")]
+    public async Task MalformedDuplicateFinalRowsCannotRequestAnotherModelCall(string mode)
+    {
+        var row = FinalAnswerWithRequests("linked_material")[1..^1]
+            .Replace("\"items\":", "\"run\":\"tool\",\"items\":", StringComparison.Ordinal);
+        var client = new ScriptedClient($"[{row},{row}]");
+
+        await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => Extract(mode, client));
+
+        Assert.Single(client.Requests);
+    }
+
+    [Theory]
     [InlineData("linked_material", AcademicExtractionPrompt.LinkedMaterialRules)]
     [InlineData("learned_relevance", AcademicExtractionPrompt.RelevanceRuleModule)]
     [InlineData("lookup_repair", AcademicExtractionPrompt.RepairAndLookupModule)]

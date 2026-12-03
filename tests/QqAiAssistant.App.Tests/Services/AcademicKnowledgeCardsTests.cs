@@ -417,6 +417,40 @@ public sealed class AcademicKnowledgeCardsTests
     }
 
     [Theory]
+    [InlineData("""[{"id":"k1","consistent":true},{"id":"k2","consistent":false}]""")]
+    [InlineData("""[{"id":"k1","consistent":true},{"id":"k2","consistent":false},{"consistent":true,"id":"k1"}]""")]
+    public async Task Knowledge_review_counts_identical_verdicts_once(string reply)
+    {
+        var client = new ScriptedClient(reply);
+        var (approved, _) = await AcademicKnowledgeReview.ReviewAsync(client, "gpt-6.1-terra", "medium",
+            KnowledgeReviewClaims, CancellationToken.None);
+
+        Assert.Equal(0, Assert.Single(approved));
+        var request = Assert.Single(client.Requests);
+        Assert.Contains(KnowledgeReviewClaims[0].Original, request.Question, StringComparison.Ordinal);
+        Assert.Contains(KnowledgeReviewClaims[1].Original, request.Question, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("""[{"id":"k1","consistent":true},{"id":"k1","consistent":true}]""")]
+    [InlineData("""[{"id":"k1","consistent":true},{"id":"k1","consistent":false},{"id":"k1","consistent":true},{"id":"k2","consistent":false}]""")]
+    [InlineData("""[{"id":"k1","consistent":true},{"id":"k2","consistent":false},{"id":"k3","consistent":true}]""")]
+    [InlineData("""[{"id":"k1","consistent":false,"consistent":true},{"id":"k2","consistent":false}]""")]
+    public async Task Knowledge_review_rejects_missing_ambiguous_or_out_of_scope_verdicts(string reply)
+    {
+        var client = new ScriptedClient(reply);
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => AcademicKnowledgeReview.ReviewAsync(client, "gpt-6.1-terra", "medium",
+            KnowledgeReviewClaims, CancellationToken.None));
+    }
+
+    private static readonly AcademicKnowledgeReview.Claim[] KnowledgeReviewClaims =
+    [
+        new("老地方指仙二201", "老地方", "平时说的老地方就是仙二201"),
+        new("答案都要打印", null, "这周请打印答案")
+    ];
+
+    [Theory]
     [InlineData("老地方就是仙二201", (int)AcademicKnowledgeKind.Place, "老地方")]
     [InlineData("DDL 指截止时间", (int)AcademicKnowledgeKind.Wording, "DDL")]
     [InlineData("李老师负责收作业", (int)AcademicKnowledgeKind.Person, null)]

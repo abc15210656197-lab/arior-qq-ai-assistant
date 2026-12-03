@@ -1,6 +1,7 @@
 using System.Text.Json;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Tests.Services;
 
@@ -91,6 +92,64 @@ public sealed class AcademicChronologicalExtractionTests
         var client = new Stub("""[{"source":"m1","items":[]}]""");
         await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => Extract(client,
             [Notice("new", "新消息", Sent)], [Notice("old", "旧通知", Sent.AddDays(-1))]));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CommunityExtractionFoldsIdenticalRowsAndKeepsTheOtherNotice(bool chronological)
+    {
+        const string report = "请提交实验报告。";
+        const string survey = "请填写课程问卷。";
+        var notices = new[] { Notice("report", report, Sent), Notice("survey", survey, Sent.AddSeconds(1)) };
+        var client = new Stub("""
+            [{"source":"m1","disposition":"actionable","items":[{"title":"实验报告","kind":"task","change":"create","evidence":"请提交实验报告。"}]},
+             {"source":"m2","disposition":"actionable","items":[{"title":"课程问卷","kind":"task","change":"create","evidence":"请填写课程问卷。"}]},
+             {"items":[{"evidence":"请提交实验报告。","change":"create","kind":"task","title":"实验报告"}],"disposition":"actionable","source":"m1"}]
+            """);
+
+        var result = chronological ? await Extract(client, notices, []) : await new AcademicNoticeExtractor(client).ExtractCommunityAsync(notices);
+
+        Assert.Equal(report, Assert.Single(result["report"]).Evidence);
+        Assert.Equal(survey, Assert.Single(result["survey"]).Evidence);
+    }
+
+    [Theory]
+    [InlineData(true, """{"source":"m1","items":[],"lookup":{"direction":"earlier"}}""", DiagnosticFailure.ExtractionUnknownSource)]
+    [InlineData(false, """{"source":"m1","items":[],"lookup":{"direction":"earlier"}}""", DiagnosticFailure.ExtractionUnknownSource)]
+    [InlineData(true, """{"source":"m1","source":"m1","items":[]}""", DiagnosticFailure.ExtractionInvalidJson)]
+    [InlineData(false, """{"source":"m1","source":"m1","items":[]}""", DiagnosticFailure.ExtractionInvalidJson)]
+    [InlineData(true, """{"source":"m1","items":[],"run":"tool"}""", DiagnosticFailure.ExtractionInvalidJson)]
+    [InlineData(false, """{"source":"m1","items":[],"run":"tool"}""", DiagnosticFailure.ExtractionInvalidJson)]
+    [InlineData(true, """{"source":"absent","items":[]}""", DiagnosticFailure.ExtractionRowCount)]
+    [InlineData(false, """{"source":"absent","items":[]}""", DiagnosticFailure.ExtractionRowCount)]
+    public async Task CommunityExtractionStillRejectsConflictsAndMalformedRows(bool chronological, string invalid, DiagnosticFailure reason)
+    {
+        var notices = new[] { Notice("first", "第一条消息", Sent), Notice("second", "第二条消息", Sent.AddSeconds(1)) };
+        var client = new Stub($$"""
+            [{"source":"m1","items":[]},{"source":"m2","items":[]},{"source":"m1","items":[]},{{invalid}}]
+            """);
+
+        var error = await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => chronological
+            ? Extract(client, notices, []) : new AcademicNoticeExtractor(client).ExtractCommunityAsync(notices));
+
+        Assert.Equal(reason, AcademicNoticeExtractor.RejectionReason(error));
+    }
+
+    [Theory]
+    [InlineData(true, "m1")]
+    [InlineData(false, "m9")]
+    public async Task CommunityExtractionStillRejectsIdenticalRowsWithAnUnauthorizedSource(bool chronological, string source)
+    {
+        var anchor = Notice("new", "新消息", Sent);
+        var row = $$"""{"source":"{{source}}","items":[]}""";
+        var client = new Stub($"[{row},{row}]");
+
+        var error = await Assert.ThrowsAsync<System.IO.InvalidDataException>(() => chronological
+            ? Extract(client, [anchor], [Notice("old", "旧消息", Sent.AddDays(-1))])
+            : new AcademicNoticeExtractor(client).ExtractCommunityAsync([anchor]));
+
+        Assert.Equal(DiagnosticFailure.ExtractionUnknownSource, AcademicNoticeExtractor.RejectionReason(error));
     }
 
     [Theory]
