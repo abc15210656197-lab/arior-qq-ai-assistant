@@ -196,6 +196,7 @@ public sealed partial class MainWindowViewModel
         ClearAiLoadingTrail();
         var wasBusy = _aiBusy;
         _aiBusy = false;
+        AiLocalPreparation = ChatLocalPreparation.None;
         _aiOperation?.Dispose();
         _aiOperation = null;
         if (_nextQuestionScopeChanged && !_disposed)
@@ -711,11 +712,12 @@ public sealed partial class MainWindowViewModel
                     milliseconds: archiveSyncMs, count: reusedRecentSync ? 1 : 0);
             token.ThrowIfCancellationRequested();
             _chatScopeManager!.GetActive(generation);
-            SetAiStage(QuestionUsedArchivedOnly ? "使用已有归档 · 准备回答" : "准备材料");
+            var materialStage = QuestionUsedArchivedOnly ? "使用已有归档 · 准备回答" : "准备材料";
+            SetAiStage(materialStage);
             if (attachedImageIds.Count > 0)
             {
                 var attachImageSw = System.Diagnostics.Stopwatch.StartNew();
-                SetAiStage("准备附加图片");
+                SetAiStage("准备附加图片", ChatLocalPreparation.PreparingAttachments);
                 EnterAiLoadingStep("attach_images", AiLoadingStepKind.Media,
                     $"正在读取 {attachedImageIds.Count} 张附加图片…", $"已读取 {attachedImageIds.Count} 张附加图片");
                 if (_prepareHarnessImages is null)
@@ -727,6 +729,7 @@ public sealed partial class MainWindowViewModel
                 mediaPrepMs += attachImageSw.ElapsedMilliseconds;
                 CompleteAiLoadingStep("attach_images", $"已读取 {imageAssets.Count} 张附加图片",
                     elapsedOverride: attachImageSw.Elapsed);
+                SetAiStage(materialStage);
             }
             if (client is IHarnessQuestionLifecycle lifecycle)
             {
@@ -738,12 +741,16 @@ public sealed partial class MainWindowViewModel
                     if (!proxyModels.Any(item => item.Id == model))
                         throw new LocalAiException("model_not_listed", "当前订阅代理未提供所选模型的图片和文件工具。");
                 }
-                var scopedImages = includeScopedImages && _prepareHarnessImageMaterials is not null
-                    ? await _prepareHarnessImageMaterials(generation, mediaGroupIds, token) : null;
                 if (selectedPdfs.Length > 0 && _prepareHarnessFileMaterials is null)
                     throw new LocalAiException("attachment_unavailable", "所选 PDF 的逐页读取服务不可用。");
-                var fileMaterials = (includeScopedFiles || selectedPdfs.Length > 0) && _prepareHarnessFileMaterials is not null
-                    ? await _prepareHarnessFileMaterials(generation, mediaGroupIds, selectedPdfs, token) : null;
+                var readImages = includeScopedImages ? _prepareHarnessImageMaterials : null;
+                var readFiles = includeScopedFiles || selectedPdfs.Length > 0 ? _prepareHarnessFileMaterials : null;
+                if (readImages is not null || readFiles is not null)
+                    SetAiStage("准备所选图片和文件", ChatLocalPreparation.PreparingAttachments);
+                var scopedImages = readImages is not null ? await readImages(generation, mediaGroupIds, token) : null;
+                var fileMaterials = readFiles is not null ? await readFiles(generation, mediaGroupIds, selectedPdfs, token) : null;
+                if (AiLocalPreparation == ChatLocalPreparation.PreparingAttachments)
+                    SetAiStage(materialStage);
                 harnessQuestion = await lifecycle.BeginQuestionAsync(new(generation, model, reasoningEffort,
                     routingBudget?.NextHarnessLimit() ?? AiQuestionBudgetSettings.DefaultTokenLimit, CurrentChatSessionId, imageAssets,
                     questionBudgetSettings?.MaximumOutputTokens ?? AiQuestionBudgetSettings.DefaultMaximumOutputTokens)
@@ -788,29 +795,13 @@ public sealed partial class MainWindowViewModel
                 var attachmentEvidence = attachedEvidence;
                 if (client is CodexCliAiClient direct)
                 {
-                    var attachScoped = attachAllGroupIds.Count > 0;
-                    if (attachScoped || selectedPdfs.Any(pdf => pdf.IsStatusOnly))
+                    var scannedPdfs = selectedPdfs.Where(pdf => pdf.IsStatusOnly).ToArray();
+                    if (attachAllGroupIds.Count > 0 || scannedPdfs.Length > 0)
                     {
-                        SetAiStage("准备所选群聊的图片和文件");
-                        EnterAiLoadingStep("media", AiLoadingStepKind.Media,
-                            "正在准备所选群聊的图片和文件…", "已准备所选群聊的图片和文件");
-                        var scopedImages = attachScoped && _prepareHarnessImageMaterials is { } readImages
-                            ? await readImages(generation, attachAllGroupIds, token) : null;
-                        var scannedPdfs = selectedPdfs.Where(pdf => pdf.IsStatusOnly).ToArray();
-                        var scopedFiles = (attachScoped || scannedPdfs.Length > 0) && _prepareHarnessFileMaterials is { } readFiles
-                            ? await readFiles(generation, attachAllGroupIds, scannedPdfs, token) : null;
-                        if (attachScoped && (scopedImages is null || scopedFiles is null))
-                            throw new LocalAiException("attachment_unavailable", "所选群聊的媒体读取服务不可用，请重新连接后重试。");
-                        scopedMedia = await CodexCliScopedMedia.PrepareAsync(generation, scopedImages, scopedFiles, imageAssets,
-                            attachedEvidence, token, question);
+                        scopedMedia = await PrepareDirectCodexMediaAsync(generation, operationVersion, attachAllGroupIds,
+                            scannedPdfs, imageAssets, attachedEvidence, question, token);
                         attachmentEvidence = scopedMedia.Evidence;
-                        var mediaSummaryParts = new List<string>();
-                        var scopedImageCount = scopedMedia.Images.Count - imageAssets.Count;
-                        if (scopedImageCount > 0) mediaSummaryParts.Add($"{scopedImageCount} 张图片");
-                        if (scopedMedia.FileUnits > 0) mediaSummaryParts.Add($"{scopedMedia.FileUnits} 段文件文字");
-                        CompleteAiLoadingStep("media", mediaSummaryParts.Count > 0
-                            ? $"已准备所选群聊的 {string.Join("、", mediaSummaryParts)}"
-                            : "已检查所选群聊媒体（范围内暂无额外图片或文件）");
+                        SetAiStage(materialStage);
                     }
                     var directImages = scopedMedia?.Images ?? imageAssets;
                     if (directImages.Count > 0)
@@ -821,7 +812,7 @@ public sealed partial class MainWindowViewModel
                     if (onDemandGroupIds.Count > 0 && _openCodexMaterials is { } openMaterials &&
                         _prepareHarnessImageMaterials is { } listImages && _prepareHarnessFileMaterials is { } listFiles)
                     {
-                        SetAiStage("准备按需读取的图片和文件");
+                        SetAiStage("准备按需读取的图片和文件", ChatLocalPreparation.PreparingAttachments);
                         EnterAiLoadingStep("media_tools", AiLoadingStepKind.Media,
                             "正在准备按需读取的图片和文件目录…", "已准备按需读取的媒体目录");
                         var onDemandImages = await listImages(generation, onDemandGroupIds, token);
@@ -841,6 +832,7 @@ public sealed partial class MainWindowViewModel
                         {
                             CompleteAiLoadingStep("media_tools", "已检查按需媒体目录（范围内暂无图片或文件）");
                         }
+                        SetAiStage(materialStage);
                     }
                 }
                 mediaPrepSw.Stop();

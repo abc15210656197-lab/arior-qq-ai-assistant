@@ -47,141 +47,149 @@ internal sealed class CodexCliScopedMedia : IDisposable
 
     internal static async Task<CodexCliScopedMedia> PrepareAsync(Guid generation, HarnessImageMaterialSource? scopedImages,
         HarnessFileMaterialSource? files, IReadOnlyList<HarnessImageAsset> attachedImages, IReadOnlyList<AiEvidence> attachedEvidence,
-        CancellationToken token, string? question = null)
+        CancellationToken token, string? question = null, CodexScopedMediaProgress? progress = null)
     {
         if (generation == Guid.Empty || scopedImages is not null && scopedImages.ScopeGeneration != generation ||
             files is not null && files.ScopeGeneration != generation)
             throw new HarnessMaterialReadException("material_scope_revoked");
+        token.ThrowIfCancellationRequested();
         var result = new CodexCliScopedMedia(scopedImages, files, attachedImages, attachedEvidence);
+        progress?.SetCatalog((scopedImages?.Items.Count ?? 0) + (files?.Items.Count ?? 0),
+            result._imageCatalogComplete && result._fileCatalogComplete);
         try
         {
             if (files is not null)
-                await result.PrepareFilesAsync(files, question, token).ConfigureAwait(false);
+                await result.PrepareFilesAsync(files, question, progress, token).ConfigureAwait(false);
             if (scopedImages is not null)
-                await result.PrepareImagesAsync(scopedImages, token).ConfigureAwait(false);
+                await result.PrepareImagesAsync(scopedImages, progress, token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             return result;
         }
         catch { result.Dispose(); throw; }
     }
 
-    private async Task PrepareImagesAsync(HarnessImageMaterialSource source, CancellationToken token)
+    private sealed record PreparedImageResult(HarnessImageAsset? Asset, bool Failed);
+
+    private Task PrepareImagesAsync(HarnessImageMaterialSource source, CodexScopedMediaProgress? progress, CancellationToken token)
     {
         // Every image of the scope (the user chose this on 11-15), not the newest few. Each travels with the batch
         // that holds its entry; a batch whose images exceed one request is split by the full read.
         var items = source.Items;
-        if (items.Count == 0) return;
-        var loaded = new (HarnessImageAsset? Asset, bool Failed)[items.Count];
-        try
-        {
-            await Parallel.ForEachAsync(Enumerable.Range(0, items.Count),
-                new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, items.Count), CancellationToken = token },
-                async (index, itemToken) =>
-                {
-                    var descriptor = items[index];
-                    try { loaded[index] = (await source.ReadAsync(descriptor.Id, itemToken).ConfigureAwait(false), false); }
-                    catch (HarnessMaterialReadException error) when (error.Code != "material_scope_revoked") { loaded[index] = (null, true); }
-                    catch (AttachmentReadException error) when (error.Code is not ("outside_scope" or "scope_required")) { loaded[index] = (null, true); }
-                }).ConfigureAwait(false);
-            for (var index = 0; index < items.Count; index++)
+        return ReadInOrderAsync<PreparedImageResult>(items.Count, image: true, progress, token,
+            async (index, itemToken) =>
             {
-                token.ThrowIfCancellationRequested();
                 var descriptor = items[index];
-                if (loaded[index].Failed) { _imageFailures++; continue; }
-                if (loaded[index].Asset is not { } asset) continue;
+                try { return new(await source.ReadAsync(descriptor.Id, itemToken).ConfigureAwait(false), false); }
+                catch (HarnessMaterialReadException error) when (error.Code != "material_scope_revoked") { return new(null, true); }
+                catch (AttachmentReadException error) when (error.Code is not ("outside_scope" or "scope_required")) { return new(null, true); }
+            },
+            (index, prepared) =>
+            {
+                if (prepared.Failed)
+                {
+                    _imageFailures++;
+                    return CodexMediaPreparationOutcome.Failed;
+                }
+                if (prepared.Asset is not { } asset) return CodexMediaPreparationOutcome.Skipped;
+                var descriptor = items[index];
                 var origin = QqOrigin(descriptor.SourceMessageId, descriptor.SourceLabel, descriptor.SentAtUtc, "QQ 图片",
                     "image", descriptor.ElementPosition);
                 if (StageVisual(asset, descriptor.Id, "[此 QQ 图片以画面提供；请从附带图像读取内容。]",
-                        CleanLabel(descriptor.SourceLabel), origin) is { } id) _qqImages.Add(id);
-            }
-        }
-        finally
-        {
-            for (var index = 0; index < loaded.Length; index++) loaded[index].Asset?.Dispose();
-        }
+                        CleanLabel(descriptor.SourceLabel), origin) is not { } id)
+                    return CodexMediaPreparationOutcome.Skipped;
+                _qqImages.Add(id);
+                return CodexMediaPreparationOutcome.Ready;
+            },
+            prepared => prepared.Asset?.Dispose());
     }
 
     private sealed record PreparedFileResult(List<(HarnessFileMaterialPage Page, string Text)> TextUnits,
         List<(int PageNumber, HarnessImageAsset Asset)> PdfPages, bool Failed);
 
-    private async Task PrepareFilesAsync(HarnessFileMaterialSource source, string? question, CancellationToken token)
+    private Task PrepareFilesAsync(HarnessFileMaterialSource source, string? question, CodexScopedMediaProgress? progress,
+        CancellationToken token)
     {
         // Every file of the scope, each read to its end (files named in the question first).
         var candidates = source.Items.Where(file => !file.IsExplicitAttachment)
             .OrderByDescending(file => MentionsFile(question, file.DisplayName));
         var ordered = source.Items.Where(file => file.IsExplicitAttachment).Concat(candidates).ToArray();
-        if (ordered.Length == 0) return;
-        var loaded = new PreparedFileResult?[ordered.Length];
-        try
-        {
-            await Parallel.ForEachAsync(Enumerable.Range(0, ordered.Length),
-                new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, ordered.Length), CancellationToken = token },
-                async (index, fileToken) =>
-                {
-                    var file = ordered[index];
-                    var textUnits = new List<(HarnessFileMaterialPage Page, string Text)>();
-                    var pdfPages = new List<(int PageNumber, HarnessImageAsset Asset)>();
-                    try
-                    {
-                        var page = await source.ReadAsync(file.Id, 1, 0, ReadPageBytes, fileToken).ConfigureAwait(false);
-                        // A blank first unit (cover page, empty sheet) does not mean the file has no text: read every unit.
-                        var anyText = !string.IsNullOrWhiteSpace(page.Text);
-                        if (!file.IsExplicitAttachment)
-                        {
-                            var unit = page;
-                            while (true)
-                            {
-                                // A unit longer than one read arrives in pieces; it stays one entry under its unit's citation id.
-                                var text = new StringBuilder(unit.Text);
-                                var last = unit;
-                                while (last.NextOffset is { } offset)
-                                {
-                                    fileToken.ThrowIfCancellationRequested();
-                                    last = await source.ReadAsync(file.Id, unit.UnitNumber, offset, ReadPageBytes, fileToken).ConfigureAwait(false);
-                                    text.Append(last.Text);
-                                }
-                                var combined = text.ToString();
-                                if (!string.IsNullOrWhiteSpace(combined)) { textUnits.Add((unit, combined)); anyText = true; }
-                                if (last.NextUnitNumber is not { } next) break;
-                                fileToken.ThrowIfCancellationRequested();
-                                unit = await source.ReadAsync(file.Id, next, 0, ReadPageBytes, fileToken).ConfigureAwait(false);
-                            }
-                        }
-                        if (!anyText && source.SupportsPageImages &&
-                            file.DisplayName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
-                        {
-                            // A scanned PDF: every page as an image, not only the first.
-                            for (var number = 1; number <= Math.Max(1, page.TotalUnits); number++)
-                            {
-                                fileToken.ThrowIfCancellationRequested();
-                                var asset = await source.ReadPageImageAsync(file.Id, number, fileToken).ConfigureAwait(false);
-                                pdfPages.Add((number, asset));
-                            }
-                        }
-                        loaded[index] = new(textUnits, pdfPages, Failed: false);
-                    }
-                    catch (HarnessMaterialReadException error) when (error.Code != "material_scope_revoked")
-                    {
-                        foreach (var (_, asset) in pdfPages) asset.Dispose();
-                        loaded[index] = new([], [], Failed: true);
-                    }
-                    catch (AttachmentReadException error) when (error.Code is not ("outside_scope" or "scope_required"))
-                    {
-                        foreach (var (_, asset) in pdfPages) asset.Dispose();
-                        loaded[index] = new([], [], Failed: true);
-                    }
-                    catch
-                    {
-                        foreach (var (_, asset) in pdfPages) asset.Dispose();
-                        throw;
-                    }
-                }).ConfigureAwait(false);
-            for (var index = 0; index < ordered.Length; index++)
+        return ReadInOrderAsync<PreparedFileResult>(ordered.Length, image: false, progress, token,
+            async (index, fileToken) =>
             {
-                token.ThrowIfCancellationRequested();
                 var file = ordered[index];
-                var item = loaded[index];
-                if (item is null || item.Failed) { _fileFailures++; continue; }
+                var textUnits = new List<(HarnessFileMaterialPage Page, string Text)>();
+                var pdfPages = new List<(int PageNumber, HarnessImageAsset Asset)>();
+                async Task<HarnessFileMaterialPage> ReadPageAsync(int unit, int offset)
+                {
+                    var page = await source.ReadAsync(file.Id, unit, offset, ReadPageBytes, fileToken).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(page.Text)) progress?.RecordFileTextChunk();
+                    return page;
+                }
+                try
+                {
+                    var page = await ReadPageAsync(1, 0).ConfigureAwait(false);
+                    // A blank first unit (cover page, empty sheet) does not mean the file has no text: read every unit.
+                    var anyText = !string.IsNullOrWhiteSpace(page.Text);
+                    if (!file.IsExplicitAttachment)
+                    {
+                        var unit = page;
+                        while (true)
+                        {
+                            // A unit longer than one read arrives in pieces; it stays one entry under its unit's citation id.
+                            var text = new StringBuilder(unit.Text);
+                            var last = unit;
+                            while (last.NextOffset is { } offset)
+                            {
+                                fileToken.ThrowIfCancellationRequested();
+                                last = await ReadPageAsync(unit.UnitNumber, offset).ConfigureAwait(false);
+                                text.Append(last.Text);
+                            }
+                            var combined = text.ToString();
+                            if (!string.IsNullOrWhiteSpace(combined)) { textUnits.Add((unit, combined)); anyText = true; }
+                            if (last.NextUnitNumber is not { } next) break;
+                            fileToken.ThrowIfCancellationRequested();
+                            unit = await ReadPageAsync(next, 0).ConfigureAwait(false);
+                        }
+                    }
+                    if (!anyText && source.SupportsPageImages &&
+                        file.DisplayName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+                    {
+                        // A scanned PDF: every page as an image, not only the first.
+                        for (var number = 1; number <= Math.Max(1, page.TotalUnits); number++)
+                        {
+                            fileToken.ThrowIfCancellationRequested();
+                            var asset = await source.ReadPageImageAsync(file.Id, number, fileToken).ConfigureAwait(false);
+                            pdfPages.Add((number, asset));
+                            progress?.RecordScannedPdfPage();
+                        }
+                    }
+                    return new(textUnits, pdfPages, Failed: false);
+                }
+                catch (HarnessMaterialReadException error) when (error.Code != "material_scope_revoked")
+                {
+                    foreach (var (_, asset) in pdfPages) asset.Dispose();
+                    return new([], [], Failed: true);
+                }
+                catch (AttachmentReadException error) when (error.Code is not ("outside_scope" or "scope_required"))
+                {
+                    foreach (var (_, asset) in pdfPages) asset.Dispose();
+                    return new([], [], Failed: true);
+                }
+                catch
+                {
+                    foreach (var (_, asset) in pdfPages) asset.Dispose();
+                    throw;
+                }
+            },
+            (index, item) =>
+            {
+                var file = ordered[index];
+                if (item.Failed)
+                {
+                    _fileFailures++;
+                    return CodexMediaPreparationOutcome.Failed;
+                }
+                var originalEvidenceCount = _evidence.Count;
                 foreach (var (unit, text) in item.TextUnits) AddFileText(file, unit, text);
                 if (item.PdfPages.Count > 0)
                 {
@@ -197,13 +205,50 @@ internal sealed class CodexCliScopedMedia : IDisposable
                                 "[此 PDF 第 " + pageText + " 页以画面提供。]", label, qqOrigin, local) is { } id) _pdfPages.Add(id);
                     }
                 }
-            }
+                return _evidence.Count > originalEvidenceCount
+                    ? CodexMediaPreparationOutcome.Ready : CodexMediaPreparationOutcome.Skipped;
+            },
+            item =>
+            {
+                foreach (var (_, asset) in item.PdfPages) asset.Dispose();
+            });
+    }
+
+    private static async Task ReadInOrderAsync<T>(int count, bool image, CodexScopedMediaProgress? progress, CancellationToken token,
+        Func<int, CancellationToken, Task<T>> read, Func<int, T, CodexMediaPreparationOutcome> stage, Action<T> dispose)
+        where T : class
+    {
+        if (count == 0) return;
+        var loaded = new T?[count];
+        var gate = new Lock();
+        var next = 0;
+        try
+        {
+            await Parallel.ForEachAsync(Enumerable.Range(0, count),
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Min(4, count), CancellationToken = token },
+                async (index, itemToken) =>
+                {
+                    var item = await read(index, itemToken).ConfigureAwait(false);
+                    lock (gate)
+                    {
+                        loaded[index] = item;
+                        progress?.RecordRead();
+                        // Publish finished items as the prefix becomes available. Preserve the original evidence order.
+                        while (next < count && loaded[next] is { } ready)
+                        {
+                            itemToken.ThrowIfCancellationRequested();
+                            var outcome = stage(next, ready);
+                            dispose(ready);
+                            loaded[next++] = null;
+                            progress?.RecordStaged(image, outcome);
+                        }
+                    }
+                }).ConfigureAwait(false);
         }
         finally
         {
             foreach (var item in loaded)
-                if (item is not null)
-                    foreach (var (_, asset) in item.PdfPages) asset.Dispose();
+                if (item is not null) dispose(item);
         }
     }
 
@@ -225,7 +270,7 @@ internal sealed class CodexCliScopedMedia : IDisposable
         var id = "attachment_" + imageId + "_1";
         if (!_ids.Add(id) || _images.Any(image => image.SourceEvidenceId == id)) return null;
         var asset = new HarnessImageAsset(imageId, id, captured.MimeType, captured.EncodedBytes,
-            captured.InputTokenUpperBound, captured.Notice);
+            captured.InputTokenUpperBound, captured.Notice) { QqSource = captured.QqSource };
         _ownedImages.Add(asset);
         _images.Add(asset);
         _evidence.Add(new(id, text, label, origin?.Metadata) { LocalAttachment = local });

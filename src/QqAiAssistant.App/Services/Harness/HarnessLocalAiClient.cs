@@ -124,7 +124,10 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 if (asset is null || assets.Count >= 64 || assets.Any(old => old.SourceEvidenceId == asset.SourceEvidenceId)) throw Failure("invalid_input");
                 bytes = checked(bytes + asset.EncodedBytes.Length);
                 if (bytes > 5 * 1024 * 1024) throw Failure("input_too_large");
-                assets.Add(new(asset.Id, asset.SourceEvidenceId, asset.MimeType, asset.EncodedBytes, asset.InputTokenUpperBound, asset.Notice));
+                assets.Add(new(asset.Id, asset.SourceEvidenceId, asset.MimeType, asset.EncodedBytes, asset.InputTokenUpperBound, asset.Notice)
+                {
+                    QqSource = asset.QqSource
+                });
             }
             if (assets.Count != 0 && !_supportsImages(options.ModelId)) throw Failure("harness_vision_not_verified");
             await _gateway.StartAsync(cancellationToken).ConfigureAwait(false);

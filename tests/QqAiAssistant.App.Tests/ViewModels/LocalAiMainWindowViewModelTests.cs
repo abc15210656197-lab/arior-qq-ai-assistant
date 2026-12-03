@@ -1,5 +1,6 @@
 using QqAiAssistant.App.Models;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
@@ -13,6 +14,86 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 public sealed class LocalAiMainWindowViewModelTests
 {
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-10-12T00:00:00Z");
+
+    [Fact]
+    public async Task AskShowsLiveScopedMediaInOneRowAndResetsItForTheNextQuestion()
+    {
+        using var test = new Fixture();
+        var vm = test.ViewModel;
+        vm.SyncBeforeAsk = false;
+        await PrepareAsync(test);
+        // List the synthetic models first and cancel before either question can reach the real CLI.
+        var direct = new CodexCliAiClient();
+        vm.ConfigureDirectCodexClient(direct, new FullReadAiService(direct,
+            new FullReadPlanner(test.Session.ScopeManager, test.Store)));
+        vm.Groups[0].MediaMode = ConversationMediaMode.All;
+        vm.ConfigureHarnessFileMaterials((generation, _) =>
+            Task.FromResult(new HarnessFileMaterialSource(generation, [], true,
+                (_, _, _, _, _) => throw new InvalidOperationException("The synthetic file catalog is empty."))));
+        var timeout = TimeSpan.FromSeconds(5);
+        AiLoadingStepViewModel? previousStep = null;
+
+        for (var round = 1; round <= 2; round++)
+        {
+            var readyCount = round == 1 ? 1 : 0;
+            var candidateCount = 1 + readyCount;
+            var catalogStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var allowCatalog = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var observedProgress = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var finishRead = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var images = Enumerable.Range(0, candidateCount).Select(index =>
+                new HarnessImageMaterialDescriptor(new string((char)('A' + index), 64), $"msg:{index}",
+                    "合成群", Start.AddMinutes(-index), 0)).ToArray();
+            vm.ConfigureHarnessImageMaterials(async (generation, groups, token) =>
+            {
+                Assert.Equal("10001", Assert.Single(groups));
+                catalogStarted.TrySetResult();
+                await allowCatalog.Task.WaitAsync(token);
+                return new HarnessImageMaterialSource(generation, images, true, async (image, cancellation) =>
+                {
+                    if (readyCount > 0 && image == images[0])
+                        return new HarnessImageAsset(image.Id, $"attachment_{image.Id}_1", "image/png", new byte[] { 1 }, 1);
+                    await finishRead.Task;
+                    cancellation.ThrowIfCancellationRequested();
+                    throw new InvalidOperationException("This fixture can only complete by cancellation.");
+                });
+            });
+            vm.AiQuestion = $"合成问题 {round}";
+            var operation = RunAsync(vm, vm.AskAiCommand);
+            try
+            {
+                await catalogStarted.Task.WaitAsync(timeout);
+                var step = Assert.Single(vm.AiLoadingSteps, row => row.Key == "media");
+                Assert.NotSame(previousStep, step);
+                Assert.Contains("扫描", step.DisplayText, StringComparison.Ordinal);
+                Assert.Empty(step.MediaProgressText);
+                var expectedCount = $"已处理 {readyCount}/{candidateCount}";
+                step.PropertyChanged += (_, args) =>
+                {
+                    if (args.PropertyName == nameof(AiLoadingStepViewModel.MediaProgressText) &&
+                        step.MediaProgressText.Contains(expectedCount, StringComparison.Ordinal))
+                        observedProgress.TrySetResult();
+                };
+                allowCatalog.TrySetResult();
+                await observedProgress.Task.WaitAsync(timeout);
+                Assert.Same(step, Assert.Single(vm.AiLoadingSteps, row => row.Key == "media"));
+                Assert.Contains($"就绪 {readyCount} 张图片", step.MediaProgressText, StringComparison.Ordinal);
+                previousStep = step;
+            }
+            finally
+            {
+                vm.CancelAiCommand.Execute(null);
+                finishRead.TrySetResult();
+                await operation;
+            }
+            Assert.Empty(previousStep!.MediaProgressText);
+            Assert.Contains("未完成", previousStep.DisplayText, StringComparison.Ordinal);
+            Assert.Empty(vm.AiLoadingSteps);
+        }
+
+        Assert.Equal(0, test.Client.CompletionCalls);
+        Assert.Equal(0, test.Session.SynchronizeCalls);
+    }
 
     [Fact]
     public async Task AcceptedQuestionImmediatelyConsumesDraftWithoutCancellingItsOwnRequest()

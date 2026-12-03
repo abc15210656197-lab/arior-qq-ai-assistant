@@ -47,6 +47,113 @@ public sealed class CodexCliScopedMediaTests
     }
 
     [Fact]
+    public async Task CountsWholeFilesAndStagedImagesSeparatelyFromSkippedOrFailedCandidates()
+    {
+        var generation = Guid.NewGuid();
+        var reachedLastPdfPage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowLastPdfPage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reachedImages = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowImages = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var timeout = TimeSpan.FromSeconds(5);
+        using var cancellation = new CancellationTokenSource(timeout);
+        var files = new[] { "扫描.pdf", "有文字.txt", "空文件.txt", "失效.txt" }.Select((name, index) =>
+            new HarnessFileMaterialDescriptor(Id(name), "msg-file-" + index, name, "合成群", Start.AddMinutes(-index), 0)
+            { IsExplicitAttachment = index == 0 }).ToArray();
+        var fileSource = new HarnessFileMaterialSource(generation, files, true, (file, unit, _, _, _) =>
+        {
+            if (file == files[3]) throw new HarnessMaterialReadException("file_unavailable");
+            return Task.FromResult(new HarnessFileMaterialPage(file.Id, file.SourceMessageId, unit, "分段",
+                file == files[1] ? "文件正文" : string.Empty, null, null, file == files[0] ? 2 : 1, false, string.Empty));
+        }, async (file, page, token) =>
+        {
+            if (page == 2)
+            {
+                reachedLastPdfPage.TrySetResult();
+                await allowLastPdfPage.Task.WaitAsync(token);
+            }
+            return Visual(Id(file.Id + page));
+        });
+        var images = Enumerable.Range(0, 2).Select(index => new HarnessImageMaterialDescriptor(Id("count-image" + index),
+            "msg-image-" + index, "合成群", Start.AddMinutes(-index), 0)).ToArray();
+        var imageSource = new HarnessImageMaterialSource(generation, images, false, async (item, token) =>
+        {
+            reachedImages.TrySetResult();
+            await allowImages.Task.WaitAsync(token);
+            if (item == images[1]) throw new HarnessMaterialReadException("image_unavailable");
+            return Visual(item.Id);
+        });
+        var progress = new CodexScopedMediaProgress();
+        var preparation = CodexCliScopedMedia.PrepareAsync(generation, imageSource, fileSource, [], [],
+            cancellation.Token, progress: progress);
+
+        await reachedLastPdfPage.Task.WaitAsync(timeout);
+        Assert.Equal(6, progress.Snapshot.Listed);
+        Assert.Null(progress.Snapshot.Total);
+        Assert.DoesNotContain("/", progress.Snapshot.ActiveText, StringComparison.Ordinal);
+        Assert.Equal(0, progress.Snapshot.ReadyFiles);
+        Assert.Equal(1, progress.Snapshot.ScannedPdfPages);
+        Assert.Contains("扫描 PDF 1 页", progress.Snapshot.ActiveDetail, StringComparison.Ordinal);
+        allowLastPdfPage.SetResult();
+        await reachedImages.Task.WaitAsync(timeout);
+
+        var filesReady = progress.Snapshot;
+        Assert.Equal(4, filesReady.Processed);
+        Assert.Equal(2, filesReady.ReadyFiles);
+        Assert.Equal(0, filesReady.ReadyImages);
+        Assert.Equal(1, filesReady.Skipped);
+        Assert.Equal(1, filesReady.Failed);
+        Assert.Equal(1, filesReady.FileTextChunks);
+        Assert.Equal(2, filesReady.ScannedPdfPages);
+        allowImages.SetResult();
+        using var media = await preparation;
+
+        var final = progress.Snapshot;
+        Assert.Equal(6, final.Processed);
+        Assert.Equal(0, final.AwaitingStaging);
+        Assert.Equal(1, final.ReadyImages);
+        Assert.Equal(2, final.ReadyFiles);
+        Assert.Equal(1, final.Skipped);
+        Assert.Equal(2, final.Failed);
+        Assert.Equal(3, media.Images.Count);
+        Assert.Equal(1, media.FileUnits);
+        Assert.Contains("目录未完整列出", final.CompletedDetail, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CancellationLeavesPendingItemsUncountedAndDoesNotAlterConcurrentProgress()
+    {
+        var generation = Guid.NewGuid();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var item = new HarnessImageMaterialDescriptor(Id("cancel-item"), "msg-cancel-item", "合成群", Start, 0);
+        var heldSource = new HarnessImageMaterialSource(generation, [item], true, async (_, token) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            throw new InvalidOperationException("This fixture can only complete by cancellation.");
+        });
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var canceledProgress = new CodexScopedMediaProgress();
+        var canceled = CodexCliScopedMedia.PrepareAsync(generation, heldSource, null, [], [],
+            cancellation.Token, progress: canceledProgress);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        var secondGeneration = Guid.NewGuid();
+        var secondSource = new HarnessImageMaterialSource(secondGeneration, [item], true,
+            (descriptor, _) => Task.FromResult(Visual(descriptor.Id)));
+        var secondProgress = new CodexScopedMediaProgress();
+        using var second = await CodexCliScopedMedia.PrepareAsync(secondGeneration, secondSource, null, [], [],
+            CancellationToken.None, progress: secondProgress);
+
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => canceled);
+        Assert.Equal(1, canceledProgress.Snapshot.Total);
+        Assert.Equal(0, canceledProgress.Snapshot.Processed);
+        Assert.Equal(1, secondProgress.Snapshot.ReadyImages);
+        Assert.Equal(0, secondProgress.Snapshot.Failed);
+        Assert.Single(second.Images);
+    }
+
+    [Fact]
     public void ARequestCarriesOnlyItsOwnImagesAndOneOverTheVisualSizeIsReportedTooLargeSoItIsSplit()
     {
         var big = Enumerable.Range(0, 4).Select(index =>
@@ -107,6 +214,8 @@ public sealed class CodexCliScopedMediaTests
             foreach (var image in images) image.Dispose();
         }
     }
+
+    private static HarnessImageAsset Visual(string id) => new(id, "attachment_" + id + "_1", "image/png", Png, 100);
 
     private static string Id(string seed) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(seed)));
 }

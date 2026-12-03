@@ -804,7 +804,7 @@ public sealed class ModelActivityHub
 
         // 5. 图片与文件附件
         var effectiveImages = images ?? request.AcademicImages;
-        var imageSourceGroups = m.ImagesCount > 0 ? BuildImageSourceGroups(request, qqGroups) : [];
+        var imageSourceGroups = m.ImagesCount > 0 ? BuildImageSourceGroups(request, effectiveImages) : [];
         if (m.ImagesCount > 0)
         {
             var rawSb = new StringBuilder();
@@ -1364,15 +1364,9 @@ public sealed class ModelActivityHub
 
     private static IReadOnlyList<ModelActivityQqMessageGroup> BuildQqMessageGroups(AiRequest request)
     {
-        return Array.AsReadOnly(request.Evidence
+        return GroupQqMessageSources(request.Evidence
             .Where(evidence => evidence is not null && evidence.AcademicLinkedMaterial is null && evidence.LocalAttachment is null)
-            .SelectMany(Sources)
-            .Where(source => !string.IsNullOrWhiteSpace(source.GroupId) && !string.IsNullOrWhiteSpace(source.MessageId))
-            .GroupBy(source => source.GroupId, StringComparer.Ordinal)
-            .Select(group => new ModelActivityQqMessageGroup(group.Key,
-                group.Select(source => source.GroupName).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name)) ?? $"群 {group.Key}",
-                Array.AsReadOnly(group.Select(source => source.MessageId).Distinct(StringComparer.Ordinal).ToArray())))
-            .ToArray());
+            .SelectMany(Sources));
 
         IEnumerable<AiQqMessageSource> Sources(AiEvidence evidence)
         {
@@ -1392,31 +1386,45 @@ public sealed class ModelActivityHub
             .ToArray());
 
     private static IReadOnlyList<ModelActivityQqMessageGroup> BuildImageSourceGroups(
-        AiRequest request, IReadOnlyList<ModelActivityQqMessageGroup> fallbackGroups)
+        AiRequest request, IReadOnlyList<HarnessImageAsset> images)
     {
-        var imageSources = request.Evidence
-            .Where(evidence => evidence is not null &&
-                (evidence.AcademicLinkedMaterial is { IsImage: true } ||
-                 evidence.Metadata?.Resources.Any(resource =>
-                     resource is not null &&
-                     (resource.Kind.Contains("image", StringComparison.OrdinalIgnoreCase) ||
-                      resource.Kind.Contains("图", StringComparison.Ordinal))) == true))
-            .SelectMany(evidence =>
+        var evidenceById = request.Evidence
+            .Where(evidence => evidence is not null)
+            .ToLookup(evidence => evidence.MessageId, StringComparer.Ordinal);
+        var imageSources = new List<AiQqMessageSource>();
+        foreach (var image in images)
+        {
+            if (image is null) continue;
+            if (image.QqSource is { } archiveSource)
             {
-                if (evidence.QqMessageSources.Count > 0) return evidence.QqMessageSources;
-                if (request.EvidenceKind == AiEvidenceKind.Original && evidence.Metadata?.GroupId is { } groupId)
-                    return [new AiQqMessageSource(groupId, evidence.Metadata.GroupDisplayName, evidence.MessageId)];
-                return [];
-            })
+                imageSources.Add(archiveSource);
+                continue;
+            }
+
+            // Academic image aliases and direct image evidence IDs identify the submitted visual.
+            // An attachment ID is not an archive message ID, even if evidence has a QQ group label.
+            var sources = evidenceById[image.AcademicEvidenceAlias ?? image.SourceEvidenceId]
+                .Where(evidence => evidence.LocalAttachment is null)
+                .SelectMany(evidence => evidence.QqMessageSources)
+                .Where(source => !string.IsNullOrWhiteSpace(source.GroupId) && !string.IsNullOrWhiteSpace(source.MessageId))
+                .DistinctBy(source => (source.GroupId, source.MessageId))
+                .Take(2)
+                .ToArray();
+            if (sources.Length == 1) imageSources.Add(sources[0]);
+        }
+        return GroupQqMessageSources(imageSources);
+    }
+
+    private static IReadOnlyList<ModelActivityQqMessageGroup> GroupQqMessageSources(
+        IEnumerable<AiQqMessageSource> sources) =>
+        Array.AsReadOnly(sources
             .Where(source => !string.IsNullOrWhiteSpace(source.GroupId) && !string.IsNullOrWhiteSpace(source.MessageId))
             .GroupBy(source => source.GroupId, StringComparer.Ordinal)
             .Select(group => new ModelActivityQqMessageGroup(
                 group.Key,
                 group.Select(source => source.GroupName).FirstOrDefault(name => !string.IsNullOrWhiteSpace(name)) ?? $"群 {group.Key}",
                 Array.AsReadOnly(group.Select(source => source.MessageId).Distinct(StringComparer.Ordinal).ToArray())))
-            .ToArray();
-        return imageSources.Length > 0 ? Array.AsReadOnly(imageSources) : fallbackGroups;
-    }
+            .ToArray());
 
     private static IReadOnlyList<string> BuildMessagePreviews(AiRequest request)
     {

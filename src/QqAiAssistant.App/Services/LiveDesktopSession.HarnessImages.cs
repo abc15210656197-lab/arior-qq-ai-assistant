@@ -60,7 +60,13 @@ public sealed partial class LiveDesktopSession
             original.Position = 0;
             var info = new AttachmentDocumentInfo(id, "QQ授权图片", "image", 0, 0, true, "按本题授权范围读取", item.SourceMessageId);
             var prepared = await AttachmentImageReader.PrepareAsync(info, original, token).ConfigureAwait(false);
-            try { _ = CheckSource(); token.ThrowIfCancellationRequested(); return prepared; }
+            try
+            {
+                var verified = CheckSource();
+                token.ThrowIfCancellationRequested();
+                prepared.QqSource = new(verified.GroupId, verified.GroupDisplayName, verified.MessageId);
+                return prepared;
+            }
             catch { prepared.Dispose(); throw; }
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && !_lifetime.IsCancellationRequested)

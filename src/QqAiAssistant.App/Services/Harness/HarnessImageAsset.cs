@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Services.Harness;
 
@@ -24,9 +25,14 @@ public sealed class HarnessImageAsset : IDisposable
     public string Sha256 { get; }
     public long InputTokenUpperBound { get; }
     public string Notice { get; }
+    internal AiQqMessageSource? QqSource { get; set; }
     internal string? AcademicEvidenceAlias { get; init; }
     internal HarnessImageAsset WithAcademicAlias(string alias) =>
-        new(Id, SourceEvidenceId, MimeType, _encoded, InputTokenUpperBound, Notice) { AcademicEvidenceAlias = alias };
+        new(Id, SourceEvidenceId, MimeType, _encoded, InputTokenUpperBound, Notice)
+        {
+            AcademicEvidenceAlias = alias,
+            QqSource = QqSource
+        };
     public void Dispose() => CryptographicOperations.ZeroMemory(_encoded);
     public override string ToString() => "Explicitly selected visual asset";
 }

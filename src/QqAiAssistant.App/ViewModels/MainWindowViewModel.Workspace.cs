@@ -7,6 +7,8 @@ namespace QqAiAssistant.App.ViewModels;
 
 public sealed record ApplicationNotice(string Time, string Text);
 
+internal enum ChatLocalPreparation { None, CheckingArchive, WaitingForArchive, PreparingAttachments }
+
 public sealed partial class MainWindowViewModel
 {
     private bool _settingsVisible;
@@ -194,6 +196,7 @@ public sealed partial class MainWindowViewModel
         HistoryProgress.Phase is DesktopHistoryPhase.Starting or DesktopHistoryPhase.Reading ? $"同步中 · {HistoryProgress.Processed} 条" :
         ReceptionHealthText;
     public string AiStageLabel { get; private set; } = "准备中";
+    internal ChatLocalPreparation AiLocalPreparation { get; private set; }
     public ObservableCollection<AiLoadingStepViewModel> AiLoadingSteps => _aiLoadingTrail.Steps;
     public bool HasAiLoadingSteps => _aiLoadingTrail.Steps.Count > 0;
     public string AiLoadingHeadline
@@ -414,9 +417,10 @@ public sealed partial class MainWindowViewModel
     {
         if (SetProperty(ref _receptionHealth, health, nameof(ReceptionHealth))) RefreshWorkspaceStatus();
     }
-    private void SetAiStage(string label)
+    private void SetAiStage(string label, ChatLocalPreparation preparation = ChatLocalPreparation.None)
     {
         AiStageLabel = label;
+        AiLocalPreparation = preparation;
         RefreshWorkspaceStatus();
     }
 

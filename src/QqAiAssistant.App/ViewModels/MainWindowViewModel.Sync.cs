@@ -99,7 +99,7 @@ public sealed partial class MainWindowViewModel
         {
             if (_aiBusy)
             {
-                SetAiStage("发送前补查");
+                SetAiStage("发送前补查", ChatLocalPreparation.CheckingArchive);
                 EnterAiLoadingStep("sync", AiLoadingStepKind.Sync,
                     $"正在核对 {active.Scope.GroupIds.Count} 个会话的近期归档…",
                     $"已完成 {active.Scope.GroupIds.Count} 个会话的发送前补查");
@@ -151,7 +151,7 @@ public sealed partial class MainWindowViewModel
             AutoSyncStatus = reason + " 请重试同步、仅按已有归档继续或取消本次提问。";
             if (_aiBusy)
             {
-                SetAiStage("等待补查选择");
+                SetAiStage("等待补查选择", ChatLocalPreparation.WaitingForArchive);
                 UpdateAiLoadingStep("部分历史尚未核对，等待你的选择…", reason);
             }
             var useArchive = await WaitForArchiveDecisionAsync(active.Generation, cancellationToken);
@@ -159,6 +159,7 @@ public sealed partial class MainWindowViewModel
             if (_disposed || version != _readinessVersion || !IsCurrentGeneration(active.Generation)) return false;
             if (!useArchive)
             {
+                if (_aiBusy) SetAiStage("准备重试补查");
                 if (_liveSession is IHistoryRetrySession retry)
                     await retry.ResetHistoryRetryAsync(active.Scope.ConversationIds.ToArray(), cancellationToken);
                 retryFromCheckpoint = true;
@@ -361,11 +362,15 @@ public sealed partial class MainWindowViewModel
         {
             // Say why the question is waiting instead of looking stalled behind an unrelated sync.
             if (reportSyncStatus) AutoSyncStatus = "另一项历史同步正在进行；它完成后再核对本题所选范围。";
+            if (questionPreflight && reportSyncStatus && _aiBusy)
+                SetAiStage("等待历史同步", ChatLocalPreparation.WaitingForArchive);
             await _archiveSyncOperation.WaitAsync(cancellationToken);
         }
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (questionPreflight && reportSyncStatus && _aiBusy)
+                SetAiStage("发送前补查", ChatLocalPreparation.CheckingArchive);
             if (reportSyncStatus)
             {
                 AutoSyncIssueDetails = string.Empty;

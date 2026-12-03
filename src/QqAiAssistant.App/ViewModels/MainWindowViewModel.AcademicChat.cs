@@ -765,13 +765,14 @@ public sealed partial class MainWindowViewModel
         {
             if (attachedImageIds.Count > 0)
             {
-                SetAiStage("正在读取附加图片");
+                SetAiStage("正在读取附加图片", ChatLocalPreparation.PreparingAttachments);
                 EnterAiLoadingStep("academic_images", AiLoadingStepKind.Media,
                     $"正在读取 {attachedImageIds.Count} 张附加图片…", $"已读取 {attachedImageIds.Count} 张附加图片");
                 if (_prepareHarnessImages is null)
                     throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
                 imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
                 CompleteAiLoadingStep("academic_images");
+                SetAiStage("正在解析为学业事项预览");
             }
 
             IReadOnlyList<AiEvidence> attachmentEvidence = [];
@@ -973,15 +974,18 @@ public sealed partial class MainWindowViewModel
         var attachedImageIds = capturedAttachments.Where(item => AttachmentWorkspace.IsImageFormat(item.Format))
             .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         IReadOnlyList<HarnessImageAsset> imageAssets = [];
+        var answerStage = mentionedItems.Count > 0 ? "正在结合 @ 提及的事项回答" : "正在结合附加材料回答";
         try
         {
             if (attachedImageIds.Count > 0)
             {
+                SetAiStage("正在读取附加图片", ChatLocalPreparation.PreparingAttachments);
                 if (_prepareHarnessImages is null)
                     throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
                 imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
                 if (imageAssets.Count != attachedImageIds.Count || !attachedImageIds.SetEquals(imageAssets.Select(image => image.Id)))
                     throw new LocalAiException("image_reader_unavailable", "附加图片未能全部读取，本次问题未发送。");
+                SetAiStage(answerStage);
             }
             IReadOnlyList<AiEvidence> attachmentEvidence = capturedAttachments.Count > 0 && _attachmentWorkspace is not null
                 ? await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, _attachmentWorkspace, token)
@@ -1010,7 +1014,7 @@ public sealed partial class MainWindowViewModel
                 MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens
             };
             AiLoadingHeadline = mentionedItems.Count > 0 ? "正在结合提及事项回答" : "正在结合附加材料回答";
-            SetAiStage(mentionedItems.Count > 0 ? "正在结合 @ 提及的事项回答" : "正在结合附加材料回答");
+            SetAiStage(answerStage);
             EnterAiLoadingStep("mentioned_answer", AiLoadingStepKind.Memory,
                 mentionedItems.Count > 0
                     ? $"正在结合 @ 提及的 {mentionedItems.Count} 条学业事项组织回答…"

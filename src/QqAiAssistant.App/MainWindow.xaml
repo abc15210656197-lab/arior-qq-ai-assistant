@@ -1339,7 +1339,6 @@
                             <TextBlock.Style>
                               <Style TargetType="TextBlock">
                                 <Setter Property="FontSize" Value="13.2"/>
-                                <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
                                 <Setter Property="FontWeight" Value="Normal"/>
                                 <Style.Triggers>
                                   <DataTrigger Binding="{Binding IsActive}" Value="True">
@@ -1349,7 +1348,13 @@
                                 </Style.Triggers>
                               </Style>
                             </TextBlock.Style>
-                            <Run Text="{Binding DisplayText, Mode=OneWay}"/><Run Text="{Binding ElapsedBadge, Mode=OneWay}" FontSize="11.5" FontWeight="Normal" Foreground="{StaticResource MutedInkBrush}"/>
+                            <!-- Keep the title ink local so its sweep does not depend on foreground inheritance. -->
+                            <p:AiLoadingStepTitle Text="{Binding DisplayText, Mode=OneWay}" IsActive="{Binding IsActive}"
+                                                  Foreground="{StaticResource InkBrush}"/><Run
+                                 Text="{Binding MediaProgressText, Mode=OneWay}" FontFamily="Segoe UI"
+                                 FontSize="11.5" FontWeight="Normal" Foreground="{StaticResource MutedInkBrush}"
+                                 Typography.NumeralAlignment="Tabular"/><Run
+                                 Text="{Binding ElapsedBadge, Mode=OneWay}" FontSize="11.5" FontWeight="Normal" Foreground="{StaticResource MutedInkBrush}"/>
                           </TextBlock>
                           <TextBlock Text="{Binding Detail}" FontSize="11.5" Foreground="{StaticResource MutedInkBrush}"
                                      Margin="0,2,0,0" TextWrapping="Wrap"

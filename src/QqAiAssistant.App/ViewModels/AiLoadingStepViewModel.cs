@@ -26,6 +26,7 @@ public sealed class AiLoadingStepViewModel : ObservableObject
     private string _activeTitle;
     private string _completedTitle;
     private string _detail;
+    private string _mediaProgressText = string.Empty;
     private string _elapsedText = string.Empty;
     private bool _isActive = true;
     private bool _showTopLine;
@@ -70,6 +71,12 @@ public sealed class AiLoadingStepViewModel : ObservableObject
     }
 
     public bool HasDetail => !string.IsNullOrWhiteSpace(_detail);
+
+    public string MediaProgressText
+    {
+        get => _mediaProgressText;
+        internal set => SetProperty(ref _mediaProgressText, value);
+    }
 
     public string ElapsedText
     {
@@ -173,6 +180,7 @@ public sealed class AiLoadingStepViewModel : ObservableObject
     internal void MarkCompleted(string? completedTitleOverride, string? completedDetail, string elapsedText)
     {
         if (!string.IsNullOrWhiteSpace(completedTitleOverride)) _completedTitle = completedTitleOverride;
+        MediaProgressText = string.Empty;
         Detail = completedDetail ?? string.Empty;
         ElapsedText = elapsedText;
         IsActive = false;
