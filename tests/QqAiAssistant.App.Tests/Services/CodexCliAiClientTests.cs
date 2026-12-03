@@ -455,6 +455,7 @@ public sealed class CodexCliAiClientTests
         Assert.Contains("web_search=\"disabled\"", arguments);
         Assert.Contains("mcp_servers={}", arguments);
         Assert.Contains("history.persistence=\"none\"", arguments);
+        Assert.Contains("thread_unload_delay_secs=0", arguments);
         Assert.Contains("project_doc_max_bytes=0", arguments);
         Assert.Contains("approval_policy=\"never\"", arguments);
         Assert.Contains("sandbox_mode=\"read-only\"", arguments);
@@ -466,6 +467,30 @@ public sealed class CodexCliAiClientTests
             Assert.True(index > 0);
             Assert.Equal("--disable", arguments[index - 1]);
         }
+    }
+
+    [Fact]
+    public void AppServerRequestsEphemeralThreadsWithTheSelectedContextAndVerbosity()
+    {
+        var parameters = CodexCliAppServerPool.BuildThreadStartParameters("work", "gpt-6.1-terra",
+            detailedAnswer: true, configuredContextWindow: 800_000);
+
+        Assert.True(Assert.IsType<bool>(parameters["ephemeral"]));
+        var config = Assert.IsType<Dictionary<string, object>>(parameters["config"]);
+        Assert.Equal(800_000, config["model_context_window"]);
+        Assert.Equal("high", config["model_verbosity"]);
+    }
+
+    [Theory]
+    [InlineData("""{"id":"t1","ephemeral":true,"path":null}""", true)]
+    [InlineData("""{"id":"t1","ephemeral":false,"path":null}""", false)]
+    [InlineData("""{"id":"t1","path":null}""", false)]
+    [InlineData("""{"id":"t1","ephemeral":true,"path":"session.jsonl"}""", false)]
+    [InlineData("""{"id":"t1","ephemeral":true}""", false)]
+    public void AppServerRequiresAnExplicitlyEphemeralThreadBeforeSendingThePrompt(string threadJson, bool confirmed)
+    {
+        using var thread = JsonDocument.Parse(threadJson);
+        Assert.Equal(confirmed, CodexCliAppServerPool.IsConfirmedEphemeralThread(thread.RootElement));
     }
 
     [Fact]
