@@ -174,6 +174,44 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
     }
 
     [Fact]
+    public void Mixed_pairs_and_three_host_materials_share_their_exact_guides_for_a_full_cycle()
+    {
+        Orbits.Body academic = new(new Point(510, 501), 46);
+        Orbits.Body memory = new(new Point(720, 278.4), 46);
+        Orbits.Body chat = new(new Point(930, 501), 43);
+        Orbits.Body[] hosts = [academic, memory, chat];
+        Orbits.Material[] materials =
+        [
+            Material(565.54, 351.04, 31, [academic, memory]),
+            Material(477.78, 580.74, 30, [academic]),
+            Material(687, 431.8, 30, hosts),
+            Material(753, 431.8, 30, [chat, memory, academic]),
+            Material(432.06, 464.66, 29, [academic]),
+            Material(873.01, 352.41, 30, [memory, chat]),
+            Material(987.13, 561.21, 30, [chat])
+        ];
+
+        var tracks = Orbits.Plan(materials, hosts);
+
+        AssertFigureEight(tracks[0], [academic, memory]);
+        AssertFigureEight(tracks[5], [memory, chat]);
+        Assert.Equal(0, WindingCount(tracks[0], chat.Center));
+        Assert.Equal(0, WindingCount(tracks[5], academic.Center));
+        Assert.NotSame(tracks[0].Orbit, tracks[5].Orbit);
+        Assert.Equal(3, tracks[2].HostCount);
+        Assert.Same(tracks[2].Orbit, tracks[3].Orbit);
+        Assert.NotEqual(tracks[2].StartSample, tracks[3].StartSample);
+        Assert.All(hosts, host => AssertHostInsideLobe(tracks[2], host));
+        foreach (var index in new[] { 0, 2, 3, 5 })
+            Assert.Equal(60, tracks[index].PeriodSeconds / tracks[index].Revolutions, 7);
+        AssertSafe(materials, hosts, tracks, synchronizedPairs: true);
+
+        static Orbits.Material Material(double x, double y, double radius, Orbits.Body[] orbitHosts) =>
+            new(new Point(x, y), radius, orbitHosts,
+                new Rect(new Point(radius + 1, 83 + radius), new Point(1439 - radius, 959 - radius)));
+    }
+
+    [Fact]
     public void Limited_space_allows_local_motion_or_a_fixed_position_without_covering_hit_areas()
     {
         Orbits.Body host = new(new Point(80, 220), 40);
@@ -315,7 +353,8 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
         return Enumerable.Range(1, points.Length - 1).Count(index => points[index] && !points[index - 1]);
     }
 
-    private static void AssertSafe(Orbits.Material[] materials, Orbits.Body[] obstacles, Orbits.Track[] tracks)
+    private static void AssertSafe(Orbits.Material[] materials, Orbits.Body[] obstacles, Orbits.Track[] tracks,
+        bool synchronizedPairs = false)
     {
         for (var i = 0; i < materials.Length; i++)
         {
@@ -323,7 +362,8 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
             var circling = tracks[i].ApproachSeconds + 3;
             var shift = tracks[i].PositionAt(circling + tracks[i].PeriodSeconds) - tracks[i].PositionAt(circling);
             Assert.InRange(shift.Length, 0, 0.000001);
-            if (tracks[i].IsMoving && tracks[i].Orbit is not { IsTrefoil: true })
+            if (tracks[i].IsMoving && tracks[i].Orbit is not { IsTrefoil: true } &&
+                !(synchronizedPairs && tracks[i].HostCount == 2))
             {
                 const double step = 0.05;
                 var maxSpeed = Enumerable.Range(0, (int)(tracks[i].PeriodSeconds / step))

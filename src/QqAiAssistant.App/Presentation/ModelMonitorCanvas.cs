@@ -576,8 +576,33 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             ? activeMaterialKinds.Aggregate((common, kinds) => common & kinds)
             : 0;
         var threeSharedHosts = activePlanets.Length == 3 && allActiveSharedKinds != 0;
+        var pairSharedKinds = threeSharedHosts
+            ? (activeMaterialKinds[0] & activeMaterialKinds[1]) |
+              (activeMaterialKinds[1] & activeMaterialKinds[2]) |
+              (activeMaterialKinds[0] & activeMaterialKinds[2])
+            : 0;
+        var mixedSharedOrbits = threeSharedHosts && (allActiveSharedKinds & (allActiveSharedKinds - 1)) != 0 &&
+            (pairSharedKinds & ~allActiveSharedKinds) != 0 && activeMaterialKinds.Any(kinds => (kinds & ~pairSharedKinds) != 0);
         var triangleBase = Math.Min(420.0, Math.Min(w * 0.48, h * 0.58));
         var triangleTop = Math.Max(_starDepth + 105.0, h * 0.29);
+        var triangleHeight = triangleBase * 0.72;
+        if (mixedSharedOrbits)
+        {
+            var materialRadius = _materials.Where(material => (allActiveSharedKinds & (1 << (int)material.Kind)) != 0)
+                .Max(material => material.Radius + MaterialHitPadding);
+            var hostRadius = activePlanets.Max(planet => planet.Radius + PlanetHitPadding);
+            // The lobes and the radius of a ball following them both need to
+            // fit between the horizon and the bottom of the canvas.
+            var lobeClearance = hostRadius + 2 * materialRadius + 79;
+            var topLimit = _starDepth + 8 + lobeClearance;
+            var bottomLimit = h - lobeClearance - 1;
+            var mixedHeight = triangleBase * 0.522;
+            if (topLimit + mixedHeight <= bottomLimit)
+            {
+                triangleTop = Math.Max(triangleTop, topLimit);
+                triangleHeight = mixedHeight;
+            }
+        }
 
         for (var a = 0; a < activePlanets.Length; a++)
         {
@@ -596,7 +621,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             else if (threeSharedHosts)
             {
                 hx = w * 0.50 + (a - 1) * triangleBase / 2;
-                hy = a == 1 ? triangleTop : triangleTop + triangleBase * 0.72;
+                hy = a == 1 ? triangleTop : triangleTop + triangleHeight;
             }
             else if (activePlanets.Length == 3)
             {
@@ -804,13 +829,33 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 var my = hosts.Average(p => p.TargetY);
                 var maxHostY = hosts.Max(p => p.TargetY + p.Radius);
                 var step = 2 * (items.Max(m => m.Radius) + MaterialHitPadding) + MaterialGap;
+                var pairSide = new Vector();
+                if (mixedSharedOrbits && hosts.Count == 2)
+                {
+                    var third = activePlanets.Single(planet => !hosts.Contains(planet));
+                    var axis = new Vector(hosts[1].TargetX - hosts[0].TargetX, hosts[1].TargetY - hosts[0].TargetY);
+                    pairSide = new Vector(-axis.Y, axis.X);
+                    if (pairSide.LengthSquared > 0)
+                    {
+                        pairSide.Normalize();
+                        if (pairSide * new Vector(mx - third.TargetX, my - third.TargetY) < 0)
+                            pairSide = -pairSide;
+                        pairSide *= step;
+                        // Shift the join away from the crossing near the upper host.
+                        if (axis.Y != 0)
+                        {
+                            axis.Normalize();
+                            pairSide += axis * Math.CopySign(MaterialGap, axis.Y);
+                        }
+                    }
+                }
                 for (var i = 0; i < items.Length; i++)
                 {
                     var material = items[i];
                     var offset = i - (items.Length - 1) / 2.0;
                     var preferred = hosts.Count >= 3
                         ? new Point(mx + offset * step, (threeSharedHosts ? my + 8.0 : maxHostY + 62.0) - Math.Abs(offset) * 6.0)
-                        : new Point(mx, my + offset * step + 8.0);
+                        : new Point(mx, my + offset * step + 8.0) + pairSide;
                     Place(material, preferred, MaterialBounds(material, topPadding: 16.0, compact));
                 }
             }
