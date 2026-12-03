@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Controls;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
@@ -131,12 +132,147 @@ public sealed partial class GroupMemoryManagementRenderTests
         static void Click(Button button) => AsInApplication(() => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button)));
     });
 
+    [Fact]
+    public void ModelMonitorLiveChat_docks_local_materials_only_during_their_current_preparation() => host.Run(() =>
+    {
+        const string groupId = "10001";
+        var start = DateTimeOffset.Parse("2026-10-12T00:00:00Z");
+        var time = start.AddMinutes(1);
+        var store = new MonitorChatStore(
+        [
+            new CanonicalMessage(MessageIdentity.CreateStableNative(groupId, "monitor-local-stage"),
+                groupId, "合成课程群", "synthetic-student", "合成同学", time, time, time,
+                [new MessageElement(0, MessageElementKind.Text, "Synthetic archive message")])
+        ]);
+        var firstCheck = new TaskCompletionSource<ArchiveRangeReadiness>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var retryCheck = new TaskCompletionSource<ArchiveRangeReadiness>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var checkCount = 0;
+        var session = new MonitorChatSession(token =>
+            (Interlocked.Increment(ref checkCount) == 1 ? firstCheck : retryCheck).Task.WaitAsync(token));
+        var hub = new ModelActivityHub();
+        var client = new MonitorChatClient(hub);
+        var preparingImage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var viewModel = new MainWindowViewModel(new LocalMessageQueryService(store),
+            [new GroupOptionViewModel(groupId, "合成课程群")],
+            new TimeRangeViewModel(start, start.AddDays(1), TimeZoneInfo.Utc, allowSampleFallback: false),
+            liveSession: session, confirmAiScope: _ => true, autoAuthorizeSelectedScope: true,
+            aiClient: client, aiEvidenceBuilder: new LocalAiEvidenceBuilder(session.ScopeManager, store),
+            fullReadAiService: new FullReadAiService(client, new FullReadPlanner(session.ScopeManager, store)));
+        viewModel.ConfigureAttachmentWorkspace(new MonitorAttachmentWorkspace());
+        viewModel.ConfigureHarnessImagePreparation(async (_, token) =>
+        {
+            preparingImage.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return [];
+        });
+        var window = new MainWindow
+        {
+            DataContext = viewModel,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000,
+            Top = -10000,
+            Width = 1280,
+            Height = 800,
+            ShowInTaskbar = false,
+            ShowActivated = false
+        };
+
+        try
+        {
+            window.ConfigureModelMonitor(hub);
+            window.Show();
+            viewModel.Groups[0].IsSelected = true;
+            Assert.True(viewModel.AddPreparedAttachment(new AttachmentDocumentInfo(new string('B', 64),
+                "合成图.png", "png", 1, 4, true, "")));
+            viewModel.AiQuestion = "结合群里记录和附图，回答课程要求是什么。";
+            AsInApplication(() => viewModel.ConnectAiModelCommand.Execute(null));
+            Assert.True(PumpMonitorMotionUntil(() => viewModel.CanAskAi, 10_000), viewModel.AiRuntimeStatus);
+
+            var capsule = Assert.IsType<Button>(window.FindName("ModelMonitorCapsuleButton"));
+            var surface = Assert.IsType<Grid>(window.FindName("ModelMonitorHost"));
+            var monitor = Assert.IsType<ModelMonitorView>(window.FindName("ModelMonitorPanel"));
+            var close = Assert.IsType<Button>(monitor.FindName("HeaderCloseButton"));
+            var canvas = Assert.IsType<ModelMonitorCanvas>(monitor.FindName("OrbitCanvas"));
+            var chat = Assert.IsType<TextBlock>(monitor.FindName("ChatStatusSummary"));
+
+            Click(capsule);
+            Assert.True(PumpMonitorMotionUntil(() => canvas.ActualWidth > 300 && canvas.IsVisible));
+            canvas.SettleLayoutForTest();
+            var qqHome = Positions(ModelMaterialKind.QqMessages).Material;
+            var imageHome = Positions(ModelMaterialKind.Images).Material;
+            Click(close);
+            Assert.True(PumpMonitorMotionUntil(() => surface.Visibility == Visibility.Collapsed));
+
+            using var otherChat = hub.BeginCall(TokenAuditProvider.CodexCli, new AiRequest("test", "另一条合成提问", []),
+                "test", null, 100, 0, 0, null, false, false, CancellationToken.None, out _);
+            AsInApplication(() => viewModel.AskAiCommand.Execute(null));
+            Assert.True(PumpMonitorMotionUntil(() => Volatile.Read(ref checkCount) == 1, 10_000));
+            Click(capsule);
+            AssertLocalStage("发送前补查", ModelMaterialKind.QqMessages, imageHome, ModelMaterialKind.Images);
+
+            firstCheck.TrySetResult(new ArchiveRangeReadiness(false, []));
+            Assert.True(PumpMonitorMotionUntil(() => viewModel.CanContinueWithArchived && chat.Text == "等待补查选择", 10_000));
+            canvas.SettleLayoutForTest();
+            Assert.Equal(qqHome, Positions(ModelMaterialKind.QqMessages).Material);
+            Assert.Equal(imageHome, Positions(ModelMaterialKind.Images).Material);
+
+            AsInApplication(() => viewModel.RetrySyncFromNoticeCommand.Execute(null));
+            Assert.True(PumpMonitorMotionUntil(() => Volatile.Read(ref checkCount) == 2, 10_000));
+            AssertLocalStage("发送前补查", ModelMaterialKind.QqMessages, imageHome, ModelMaterialKind.Images);
+            Click(close);
+            Assert.True(PumpMonitorMotionUntil(() => surface.Visibility == Visibility.Collapsed));
+
+            retryCheck.TrySetResult(ArchiveRangeReadiness.Ready);
+            Assert.True(PumpMonitorMotionUntil(() => preparingImage.Task.IsCompleted, 10_000), viewModel.AiRuntimeStatus);
+            Click(capsule);
+            AssertLocalStage("准备附加图片", ModelMaterialKind.Images, qqHome, ModelMaterialKind.QqMessages);
+            Assert.Single(hub.GetSnapshot().ActiveCalls, call => call.CallId == otherChat.CallId);
+            Assert.False(client.FirstRequest.Task.IsCompleted);
+
+            AsInApplication(() => viewModel.CancelAiCommand.Execute(null));
+            Assert.True(PumpMonitorMotionUntil(() => !viewModel.HasActiveQuestion && canvas.ActivePlanetNodeCount == 1, 10_000));
+            canvas.SettleLayoutForTest();
+            Assert.Equal(qqHome, Positions(ModelMaterialKind.QqMessages).Material);
+            Assert.Equal(imageHome, Positions(ModelMaterialKind.Images).Material);
+
+            (Point Planet, Point Material) Positions(ModelMaterialKind kind) =>
+                canvas.GetNodePositions(ModelPlanetKind.Chat, kind);
+
+            void AssertLocalStage(string label, ModelMaterialKind docked, Point otherHome, ModelMaterialKind other)
+            {
+                Assert.True(PumpMonitorMotionUntil(() => chat.Text == label && canvas.ActivePlanetNodeCount == 2), chat.Text);
+                canvas.SettleLayoutForTest();
+                var (planet, material) = Positions(docked);
+                Assert.InRange((material - planet).Length, 75, 90);
+                Assert.Equal(otherHome, Positions(other).Material);
+            }
+        }
+        finally
+        {
+            if (viewModel.HasActiveQuestion) AsInApplication(() => viewModel.CancelAiCommand.Execute(null));
+            PumpMonitorMotionUntil(() => !viewModel.HasActiveQuestion, 10_000);
+            window.Close();
+        }
+
+        static void Click(Button button) => AsInApplication(() => button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent, button)));
+    });
+
     private sealed class MonitorChatStore(IReadOnlyList<CanonicalMessage> messages) : IMessageQueryStore
     {
         public IReadOnlyList<CanonicalMessage> SnapshotMessages() => messages;
     }
 
-    private sealed class MonitorChatSession : ILiveDesktopSession, IArchiveReadinessSession
+    private sealed class MonitorAttachmentWorkspace : IAttachmentWorkspace
+    {
+        public Task<AttachmentDocumentInfo> ImportLocalAsync(string path, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public IReadOnlyList<AiEvidence> ReadEvidence(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+        public AttachmentTextUnit ReadUnit(string id, int unit) => throw new NotSupportedException();
+    }
+
+    private sealed class MonitorChatSession(Func<CancellationToken, Task<ArchiveRangeReadiness>>? ensure = null)
+        : ILiveDesktopSession, IArchiveReadinessSession
     {
         public ActiveQueryScopeManager ScopeManager { get; } = new();
         public event Action<DesktopSessionStatus>? StatusChanged { add { } remove { } }
@@ -145,7 +281,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             DateTimeOffset endUtcExclusive, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task<ArchiveRangeReadiness> EnsureArchiveRangeAsync(IReadOnlyList<DesktopCollectionChoice> groups,
             DateTimeOffset startUtcInclusive, DateTimeOffset endUtcExclusive, CancellationToken cancellationToken) =>
-            Task.FromResult(ArchiveRangeReadiness.Ready);
+            ensure?.Invoke(cancellationToken) ?? Task.FromResult(ArchiveRangeReadiness.Ready);
         public void StopCollection() { }
     }
 

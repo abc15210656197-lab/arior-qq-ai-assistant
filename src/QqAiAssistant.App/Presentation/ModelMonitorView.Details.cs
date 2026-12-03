@@ -100,7 +100,7 @@ internal partial class ModelMonitorView
         return view;
     }
 
-    private static bool IsSameDetail(MonitorSelection a, MonitorSelection b) => a.Kind == b.Kind &&
+    private static bool IsSameDetail(MonitorSelection a, MonitorSelection b) => a.Kind == b.Kind && a.IsLocalChat == b.IsLocalChat &&
         a.CallId == b.CallId && (a.Kind == MonitorSelectionKind.Material ? a.Material == b.Material : a.Planet == b.Planet);
 
     private bool AnimateDetailPanes => IsVisible && SystemParameters.ClientAreaAnimation;

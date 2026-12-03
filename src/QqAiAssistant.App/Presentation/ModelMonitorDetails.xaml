@@ -161,6 +161,9 @@
                    TextWrapping="Wrap" LineHeight="17"/>
         <TextBlock x:Name="FocusMetaText" FontSize="11.5" Foreground="{StaticResource RailGold}"
                    TextWrapping="Wrap" LineHeight="17" Margin="0,2,0,0"/>
+        <Button x:Name="CallHistoryButton" Style="{StaticResource MonitorRailQuietAction}"
+                Visibility="Collapsed" HorizontalAlignment="Left" Margin="0,4,0,0"
+                Click="CallHistory_OnClick"/>
 
         <Expander x:Name="StreamExpander" Style="{StaticResource MonitorRailExpander}"
                   IsExpanded="False" Visibility="Collapsed" Margin="0,9,0,0">

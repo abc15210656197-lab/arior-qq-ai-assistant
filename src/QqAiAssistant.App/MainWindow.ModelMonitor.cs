@@ -67,10 +67,15 @@ public partial class MainWindow
         {
             _modelMonitorLifecycleHooked = true;
             PreviewKeyDown += MainWindow_OnModelMonitorPreviewKeyDown;
-            DataContextChanged += (_, _) => ClearMonitorReturnRoute();
+            DataContextChanged += OnModelMonitorDataContextChanged;
+            if (DataContext is MainWindowViewModel workspace)
+                workspace.PropertyChanged += OnModelMonitorWorkspaceChanged;
             Closed += (_, _) =>
             {
                 PreviewKeyDown -= MainWindow_OnModelMonitorPreviewKeyDown;
+                DataContextChanged -= OnModelMonitorDataContextChanged;
+                if (DataContext is MainWindowViewModel currentWorkspace)
+                    currentWorkspace.PropertyChanged -= OnModelMonitorWorkspaceChanged;
                 ClearMonitorReturnRoute();
                 if (_modelActivityHub is not null) _modelActivityHub.Changed -= QueueModelMonitorCapsuleRefresh;
                 _modelActivityHub = null;
@@ -81,6 +86,22 @@ public partial class MainWindow
         }
         ConfigureEmbeddedMonitorPanel(hub);
         RefreshModelMonitorCapsule();
+    }
+
+    private void OnModelMonitorDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        if (args.OldValue is MainWindowViewModel previous)
+            previous.PropertyChanged -= OnModelMonitorWorkspaceChanged;
+        if (args.NewValue is MainWindowViewModel current)
+            current.PropertyChanged += OnModelMonitorWorkspaceChanged;
+        ClearMonitorReturnRoute();
+        QueueModelMonitorCapsuleRefresh();
+    }
+
+    private void OnModelMonitorWorkspaceChanged(object? sender, PropertyChangedEventArgs args)
+    {
+        if (args.PropertyName is nameof(MainWindowViewModel.IsAiBusy) or nameof(MainWindowViewModel.RunningChatSessionIds))
+            QueueModelMonitorCapsuleRefresh();
     }
 
     private void ConfigureEmbeddedMonitorPanel(ModelActivityHub hub)
@@ -381,14 +402,17 @@ public partial class MainWindow
         var status = _modelActivityHub?.GetStatus() ?? default;
         var activeCount = status.ActiveCallCount;
 
-        if (activeCount > 0)
+        var localChatActive = !status.IsRateLimited && DataContext is MainWindowViewModel { HasAnyActiveChatQuestion: true };
+        if (activeCount > 0 || localChatActive)
         {
             ModelMonitorCapsuleButton.Background = MonitorCapsuleActiveBg;
             ModelMonitorCapsuleButton.BorderBrush = MonitorCapsuleActiveBorder;
             ModelMonitorCapsuleButton.Foreground = MonitorCapsuleActiveInk;
             ModelMonitorCapsuleDot.Fill = MonitorCapsuleActiveDot;
-            ModelMonitorCapsuleText.Text = $"监控 · {activeCount}";
-            ModelMonitorCapsuleButton.ToolTip = $"当前有 {activeCount} 路模型调用进行中，点击打开模型监控看板";
+            ModelMonitorCapsuleText.Text = activeCount > 0 ? $"监控 · {activeCount}" : "监控 · 处理中";
+            ModelMonitorCapsuleButton.ToolTip = activeCount > 0
+                ? $"当前有 {activeCount} 路模型调用进行中，点击打开模型监控看板"
+                : "主对话正在本地处理本轮任务，点击打开模型监控看板";
             SetMonitorCapsuleDotBreathing(true);
         }
         else if (status.IsRateLimited)

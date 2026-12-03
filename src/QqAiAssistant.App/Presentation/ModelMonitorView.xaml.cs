@@ -76,6 +76,10 @@ internal partial class ModelMonitorView : UserControl
     private bool _detached;
 
     internal bool IsDemoMode => _demoMode != "live";
+    internal bool HasLocalChatPreparation => CurrentLocalChatPreparation != ChatLocalPreparation.None;
+    private ChatLocalPreparation CurrentLocalChatPreparation =>
+        !IsDemoMode && _workspaceViewModel is { HasActiveQuestion: true } workspace
+            ? workspace.AiLocalPreparation : ChatLocalPreparation.None;
     private bool CanAutoCycleDemo =>
         !_detached && !_demoDrilldownOpen && IsVisible && IsDemoMode && DemoAutoCycleToggle.IsChecked == true;
     internal bool CanOpenInboxBatch => !_detached && (IsDemoMode ? _openDemoInboxBatch is not null : _openInboxBatch is not null);
@@ -802,11 +806,21 @@ internal partial class ModelMonitorView : UserControl
         var academicActive = activeAcademicCalls.Length > 0 || liveAcad is { IsActive: true };
         var memoryActive = activeMemoryCalls.Length > 0 || acad?.IsBuildingGroupBackgrounds == true;
         var pendingQuestion = !IsDemoMode && _workspaceViewModel?.HasAnyActiveChatQuestion == true;
+        var currentChatStage = pendingQuestion && _workspaceViewModel!.HasActiveQuestion
+            ? _workspaceViewModel.AiStageLabel : null;
+        var localPreparation = CurrentLocalChatPreparation;
+        var showLocalChatSeparately = localPreparation != ChatLocalPreparation.None && activeChatCalls.Length > 0;
+        var chatPreparingMaterial = localPreparation switch
+        {
+            ChatLocalPreparation.CheckingArchive => (ModelMaterialKind?)ModelMaterialKind.QqMessages,
+            ChatLocalPreparation.PreparingAttachments => ModelMaterialKind.Images,
+            _ => null
+        };
         var chatActive = activeChatCalls.Length > 0 || pendingQuestion;
         var totalVisualActive = activeAcademicCalls.Length + activeMemoryCalls.Length + activeChatCalls.Length
             + (activeAcademicCalls.Length == 0 && liveAcad is { IsActive: true } ? 1 : 0)
             + (activeMemoryCalls.Length == 0 && acad?.IsBuildingGroupBackgrounds == true ? 1 : 0)
-            + (activeChatCalls.Length == 0 && pendingQuestion ? 1 : 0);
+            + (pendingQuestion && (activeChatCalls.Length == 0 || showLocalChatSeparately) ? 1 : 0);
 
         var activeModel = !string.IsNullOrWhiteSpace(act.ActiveModelId)
             ? act.ActiveModelId
@@ -832,7 +846,7 @@ internal partial class ModelMonitorView : UserControl
                 ? $"{limitLabel} · 上游提示 {FormatBeijingStamp(rt, now)} 后可再试"
                 : $"{limitLabel} · 上游未返回重试时间")
             : act.ActiveCallCount > 0 ? $"调用中 {act.ActiveCallCount}"
-            : pendingQuestion && _workspaceViewModel!.HasActiveQuestion ? _workspaceViewModel.AiStageLabel
+            : currentChatStage is not null ? currentChatStage
             : totalVisualActive > 0 ? "处理中" : "待机";
 
         // Active planets and their inspectors already read each call's immutable material list.
@@ -859,14 +873,16 @@ internal partial class ModelMonitorView : UserControl
                 ? "更新中"
                 : "空闲";
 
-        var chatSub = activeChatCalls.Length > 0
+        var chatCallSub = activeChatCalls.Length > 0
             ? $"{ShortStage(activeChatCalls[0].Stage)} · {activeChatCalls.Length}路"
-            : pendingQuestion ? (_workspaceViewModel!.HasActiveQuestion ? _workspaceViewModel.AiStageLabel : "其他对话处理中")
+            : pendingQuestion ? currentChatStage ?? "其他对话处理中"
             : "空闲";
+        var chatSub = showLocalChatSeparately ? currentChatStage! : chatCallSub;
 
         UpdateStatusLane(AcademicLane, AcademicIndicator, AcademicStatusSummary, ModelPlanetKind.Academic, academicActive, academicSub, activeAcademicCalls);
         UpdateStatusLane(MemoryLane, MemoryIndicator, MemoryStatusSummary, ModelPlanetKind.Memory, memoryActive, memorySub, activeMemoryCalls);
-        UpdateStatusLane(ChatLane, ChatIndicator, ChatStatusSummary, ModelPlanetKind.Chat, chatActive, chatSub, activeChatCalls);
+        UpdateStatusLane(ChatLane, ChatIndicator, ChatStatusSummary, ModelPlanetKind.Chat, chatActive, chatSub,
+            showLocalChatSeparately ? [] : activeChatCalls);
         RenderControlPanel(acad, now, paused, pendingCount, quietWaitingCount, isRateLimited, isAccountQuota, effectiveRetryUtc);
 
         var showLedger = MonitorLedgerHost.Visibility == Visibility.Visible;
@@ -879,18 +895,26 @@ internal partial class ModelMonitorView : UserControl
             academicActive, !paused, isRateLimited && !academicActive && pendingCount > 0, academicSub, academicMaterials);
         AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Memory, "群聊记忆", activeMemoryCalls,
             memoryActive, true, false, memorySub, memoryMaterials);
-        AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Chat, "主对话", activeChatCalls,
-            chatActive, true, false, chatSub, []);
+        if (showLocalChatSeparately)
+        {
+            AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Chat, "主对话", [], true, true, false,
+                currentChatStage!, [], chatPreparingMaterial);
+            AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Chat, "主对话", activeChatCalls,
+                true, true, false, chatCallSub, [], laneNumberOffset: 1);
+        }
+        else
+        {
+            AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Chat, "主对话", activeChatCalls,
+                chatActive, true, false, chatSub, [], chatPreparingMaterial);
+        }
 
-        var recentKinds = act.RecentCalls.SelectMany(c => c.Materials).Select(m => m.Kind).ToHashSet();
         OrbitCanvas.UpdateState(new MonitorCanvasState(
             activeModel,
             totalVisualActive,
             isRateLimited && totalVisualActive == 0,
             modelHeadline,
             modelStatusSub,
-            visualPlanets,
-            recentKinds));
+            visualPlanets));
 
         foreach (var detail in _detailPanes)
             detail.View.Render(act, acad, now, activeModel, isRateLimited, isAccountQuota, effectiveRetryUtc, pendingCount,
@@ -922,7 +946,7 @@ internal partial class ModelMonitorView : UserControl
         label.Text = hasOutput ? (calls.Count > 1 ? $"已有输出 · {calls.Count} 路" : "已有输出") : status;
         indicator.Fill = active ? RailGoldBrush : Brushes.Transparent;
         indicator.Stroke = active ? RailGoldBrush : RailMutedBrush;
-        lane.Tag = new MonitorSelection(MonitorSelectionKind.Planet, Planet: kind, CallId: calls.Count == 1 ? calls[0].CallId : null);
+        lane.Tag = new MonitorSelection(MonitorSelectionKind.Planet, Planet: kind);
         System.Windows.Automation.AutomationProperties.SetName(lane, $"{PlanetDisplayName(kind)}，{label.Text}");
     }
 
@@ -940,9 +964,11 @@ internal partial class ModelMonitorView : UserControl
         bool isEnabled,
         bool isAlert,
         string fallbackSub,
-        IReadOnlyList<ModelActivityMaterial> fallbackMaterials)
+        IReadOnlyList<ModelActivityMaterial> fallbackMaterials,
+        ModelMaterialKind? preparingMaterial = null,
+        int laneNumberOffset = 0)
     {
-        if (activeCalls.Length >= 2)
+        if (activeCalls.Length >= 2 || laneNumberOffset > 0)
         {
             // Mitosis: split into N distinct sibling planets (1 per concurrent call) so every live lane gets its own star bundle!
             for (var i = 0; i < activeCalls.Length; i++)
@@ -952,7 +978,7 @@ internal partial class ModelMonitorView : UserControl
                     $"{kind}:{c.CallId}",
                     kind,
                     c.CallId,
-                    $"{displayName} {i + 1}",
+                    $"{displayName} {i + laneNumberOffset + 1}",
                     true,
                     isEnabled,
                     false,
@@ -974,7 +1000,8 @@ internal partial class ModelMonitorView : UserControl
             isAlert,
             activeCalls.Length,
             fallbackSub,
-            single?.Materials ?? fallbackMaterials));
+            single?.Materials ?? fallbackMaterials,
+            preparingMaterial));
     }
 
     private static IReadOnlyList<ModelActivityMaterial> BuildPrepAcademicMaterials(AcademicProcessingLiveState? live)

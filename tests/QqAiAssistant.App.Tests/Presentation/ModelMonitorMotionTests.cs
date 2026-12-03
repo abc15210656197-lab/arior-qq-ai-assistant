@@ -69,7 +69,14 @@ public sealed partial class GroupMemoryManagementRenderTests
                 return;
             }
 
-            Assert.True(PumpMonitorMotionUntil(() => sidebar.OpacityMask is not null && content.Opacity is > 0.01 and < 0.98),
+            double fadeSample = 0;
+            Assert.True(PumpMonitorMotionUntil(() =>
+            {
+                var opacity = content.Opacity;
+                if (sidebar.OpacityMask is null || opacity is <= 0.01 or >= 0.98) return false;
+                fadeSample = opacity;
+                return true;
+            }),
                 "The sidebar sweep and the content fade should both be running during opening.");
             var pageSize = surface.RenderSize;
             var sidebarBounds = sidebar.TransformToVisual(surface).TransformBounds(new Rect(sidebar.RenderSize));
@@ -88,20 +95,29 @@ public sealed partial class GroupMemoryManagementRenderTests
             Assert.NotNull(content.Clip);
             Assert.Null(content.OpacityMask);
             Assert.True(content.RenderTransform is MatrixTransform { Matrix.IsIdentity: true });
-            var fadedContent = SumMonitorAlpha(content);
             Capture("monitor-entry-start.png");
-            Assert.True(PumpMonitorMotionUntil(() => content.Opacity >= 0.999 &&
-                SidebarTravel(sidebar) is > 1.1 and < 1.95),
+            Brush? sweepSample = null;
+            Assert.True(PumpMonitorMotionUntil(() =>
+            {
+                if (content.Opacity < 0.999 || SidebarTravel(sidebar) is not (> 1.1 and < 1.95)) return false;
+                sweepSample = sidebar.OpacityMask!.CloneCurrentValue();
+                sweepSample.Freeze();
+                return true;
+            }),
                 "The right content should finish before the left sidebar has completed its downward reveal.");
             AssertFixedBounds();
-            var sweptSidebar = SumMonitorAlpha(sidebar);
             Capture("monitor-entry-mid.png");
             Assert.True(PumpMonitorMotionUntil(() => sidebar.OpacityMask is null && surface.IsHitTestVisible));
             AssertFixedBounds();
             Assert.Null(backdrop.OpacityMask);
             Assert.Null(workspaceSidebar.OpacityMask);
-            Assert.InRange(fadedContent, 1L, SumMonitorAlpha(content) - 1);
-            Assert.InRange(sweptSidebar, 1L, SumMonitorAlpha(sidebar) - 1);
+            Assert.NotNull(sweepSample);
+            // Render the values sampled on the live animation with the settled visuals. A bitmap capture can
+            // take long enough to miss the sampled frame if the masks are still driven by the clock.
+            var contentPixels = CaptureMonitorVisual(content);
+            var sidebarPixels = CaptureMonitorVisual(sidebar);
+            Assert.InRange(SumMonitorAlpha(RenderMonitorSample(contentPixels, fadeSample)), 1L, SumMonitorAlpha(contentPixels) - 1);
+            Assert.InRange(SumMonitorAlpha(RenderMonitorSample(sidebarPixels, mask: sweepSample)), 1L, SumMonitorAlpha(sidebarPixels) - 1);
             Capture("monitor-entry-complete.png");
 
             window.CloseModelMonitor();
@@ -262,9 +278,24 @@ public sealed partial class GroupMemoryManagementRenderTests
         Assert.True(monitor.IsHitTestVisible);
     }
 
-    private static long SumMonitorAlpha(FrameworkElement surface)
+    private static BitmapSource RenderMonitorSample(BitmapSource source, double opacity = 1, Brush? mask = null)
     {
-        var bitmap = CaptureMonitorVisual(surface);
+        var sample = new DrawingGroup
+        {
+            Opacity = opacity,
+            OpacityMask = mask,
+            Children = { new ImageDrawing(source, new Rect(0, 0, source.Width, source.Height)) }
+        };
+        var visual = new DrawingVisual();
+        using (var drawing = visual.RenderOpen())
+            drawing.DrawDrawing(sample);
+        var frame = new RenderTargetBitmap(source.PixelWidth, source.PixelHeight, source.DpiX, source.DpiY, PixelFormats.Pbgra32);
+        frame.Render(visual);
+        return frame;
+    }
+
+    private static long SumMonitorAlpha(BitmapSource bitmap)
+    {
         var stride = bitmap.PixelWidth * 4;
         var pixels = new byte[stride * bitmap.PixelHeight];
         bitmap.CopyPixels(pixels, stride, 0);
