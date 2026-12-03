@@ -531,6 +531,11 @@ public sealed record AcademicJob(AcademicSource Source, bool IsPreview, int Atte
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DateTimeOffset? ReceivedAtUtc { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? QuietBatchId { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ManuallyFlushedQuietBatch { get; init; }
+    internal bool IsFirstManualQuietDispatch => ManuallyFlushedQuietBatch && Attempts == 0 && !ManualRetryGranted;
     public bool TracksAttempts { get; init; }
     public bool AttemptInProgress { get; init; }
     public bool ManualRetryGranted { get; init; }
@@ -545,6 +550,15 @@ public sealed record AcademicJob(AcademicSource Source, bool IsPreview, int Atte
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ReplacesEarlierResults { get; init; }
 }
+
+internal sealed record AcademicOfficialQueue(
+    IReadOnlyList<AcademicJob> DueJobs,
+    DateTimeOffset? NextQuietWakeUtc,
+    IReadOnlyList<AcademicQuietWaitingGroup> QuietGroups,
+    IReadOnlyList<AcademicJob> QuietJobs,
+    IReadOnlyList<AcademicSealedWaitingGroup> SealedGroups,
+    int RetryWaitingCount,
+    DateTimeOffset? NextRetryUtc);
 
 public sealed record AcademicWorkflowSnapshot(bool Enabled, DateTimeOffset? EnabledAtUtc, IReadOnlyList<string> GroupIds,
     IReadOnlyList<AcademicItem> Items, int Pending, int PreviewPending, bool PreviewConfirmed, bool PreviewSeeded,

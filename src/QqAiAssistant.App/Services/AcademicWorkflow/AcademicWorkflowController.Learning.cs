@@ -70,7 +70,6 @@ internal sealed partial class AcademicWorkflowController
             _modelPrepared = false;
             _officialNextSummaryUtc = default;
             _officialSummaryCycleActive = false;
-            _quietWindowWakeUtc = null;
         }
     });
 
@@ -87,8 +86,6 @@ internal sealed partial class AcademicWorkflowController
             saved = store.SaveLearningInterval(interval, minutes);
             if (previousDelay is { } previous)
                 _officialNextSummaryUtc = _officialNextSummaryUtc.AddMinutes(minutes - previous);
-            if (interval is AcademicLearningInterval.OfficialQuietWindow or AcademicLearningInterval.OfficialQuietMaxAge)
-                _quietWindowWakeUtc = null;
         }).ConfigureAwait(false);
         return saved!;
     }

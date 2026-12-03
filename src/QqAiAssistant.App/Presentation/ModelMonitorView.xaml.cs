@@ -62,7 +62,7 @@ internal partial class ModelMonitorView : UserControl
     private bool _demoDrilldownOpen;
 
     private IReadOnlyList<AcademicOpenFragment> _railFragments = [];
-    private IReadOnlyList<AcademicQuietWaitingGroup> _railWaitingGroups = [];
+    private IReadOnlyList<QuietGroupRow> _railWaitingGroups = [];
     private sealed record QuietGroupRow(string Name, string Status);
     private volatile bool _academicSnapshotVisible;
     private int _academicRefreshQueued;
@@ -519,7 +519,7 @@ internal partial class ModelMonitorView : UserControl
         {
             if (_academicSource is null) return;
             if (_liveAcademicSnapshot?.ProcessingLiveState?.QuietWaitingGroups.Count > 0)
-                _ = RunActionAsync("已立即封批开始学业整理。", () => _academicSource.FlushQuietWindowAsync());
+                _ = RunActionAsync(ServiceHoldNotice("已登记立即封批整理请求"), () => _academicSource.FlushQuietWindowAsync());
             else
                 _ = RunActionAsync("已触发学业整理刷新。", () => _academicSource.RefreshAsync());
         }
@@ -794,6 +794,7 @@ internal partial class ModelMonitorView : UserControl
 
         var pendingCount = Math.Max(liveAcad?.PendingCount ?? 0, workflow?.Pending ?? 0);
         var quietWaitingCount = liveAcad?.QuietWaitingGroups.Sum(g => g.MessageCount) ?? 0;
+        var sealedWaitingCount = liveAcad?.SealedWaitingGroups.Sum(g => g.MessageCount) ?? 0;
         var serviceRetryUtc = workflow?.ServiceRetryAtUtc is { } sr && sr > now ? sr : (DateTimeOffset?)null;
         var isRateLimited = act.IsRateLimited || serviceRetryUtc is not null;
         var isAccountQuota = act.IsAccountQuotaLimited || serviceRetryUtc is not null;
@@ -835,7 +836,8 @@ internal partial class ModelMonitorView : UserControl
         var status = totalVisualActive > 0 ? $"进行中 {totalVisualActive}"
             : isRateLimited ? limitLabel
             : paused ? "后台已暂停"
-            : quietWaitingCount > 0 ? $"缓冲中 · {quietWaitingCount} 条" : "空闲";
+            : quietWaitingCount > 0 ? $"缓冲中 · {quietWaitingCount} 条"
+            : sealedWaitingCount > 0 ? $"已封批 · {sealedWaitingCount} 条待整理" : "空闲";
         HeaderSummaryText.Text = demoPrefix + status;
         HeaderSummaryText.Foreground = isRateLimited ? RailDangerBrush : totalVisualActive > 0 ? RailGoldBrush : RailMutedBrush;
 
@@ -865,7 +867,7 @@ internal partial class ModelMonitorView : UserControl
                         ? "已暂停"
                         : quietWaitingCount > 0
                             ? $"静默 {quietWaitingCount}"
-                            : "空闲";
+                            : sealedWaitingCount > 0 ? $"已封批 {sealedWaitingCount}" : "空闲";
 
         var memorySub = activeMemoryCalls.Length > 0
             ? $"{ShortStage(activeMemoryCalls[0].Stage)} · {activeMemoryCalls.Length}路"
@@ -1079,18 +1081,31 @@ internal partial class ModelMonitorView : UserControl
 
         QueueCountText.Text = $"待处理 {pendingCount} 条" + (quietWaitingCount > 0 ? $" · 静默 {quietWaitingCount}" : "");
         var buildingMemory = acad?.IsBuildingGroupBackgrounds == true;
-        var waiting = acad?.ProcessingLiveState?.QuietWaitingGroups ?? [];
+        var live = acad?.ProcessingLiveState;
+        var sealedStatus = workflow?.ServiceRetryAtUtc > now ? "已封批 · 等待限流结束"
+            : _workspaceViewModel?.HasAnyActiveChatQuestion == true ? "已封批 · 等待主对话"
+            : "已封批 · 等待整理";
+        var waiting = (live?.SealedWaitingGroups ?? []).Select(group => new QuietGroupRow(group.GroupName,
+                $"{group.MessageCount} 条 · {sealedStatus}"))
+            .Concat((live?.QuietWaitingGroups ?? []).Select(group => new QuietGroupRow(group.GroupName,
+                group.ReadyAtUtc > now
+                    ? $"{group.MessageCount} 条 · {FormatBeijingStamp(group.ReadyAtUtc, now)} 封批"
+                    : $"{group.MessageCount} 条 · 静默期已到，等待封批")))
+            .ToArray();
         if (!_railWaitingGroups.SequenceEqual(waiting))
         {
-            _railWaitingGroups = waiting.ToArray();
-            QuietQueueList.ItemsSource = waiting.Select(group => new QuietGroupRow(group.GroupName,
-                $"{group.MessageCount} 条 · {FormatBeijingStamp(group.ReadyAtUtc, now)} 封批")).ToArray();
+            _railWaitingGroups = waiting;
+            QuietQueueList.ItemsSource = waiting;
         }
         QueueDetailText.Text = isRateLimited
             ? (retryUtc is { } rt
                 ? $"上游提示 {FormatBeijingStamp(rt, now)} 后可再试"
                 : isAccountQuota ? "上游回报额度受限，未返回重试时间" : "上游回报频率受限，未返回重试时间")
-            : buildingMemory ? acad?.GroupBackgroundStatus ?? "" : "";
+            : live is { RetryWaitingCount: > 0 }
+                ? live.NextRetryUtc is { } retryAt && retryAt > now
+                    ? $"{live.RetryWaitingCount} 条等待重试 · 下次 {FormatBeijingStamp(retryAt, now)}"
+                    : $"{live.RetryWaitingCount} 条待重试"
+                : buildingMemory ? acad?.GroupBackgroundStatus ?? "" : "";
         QueueDetailText.Visibility = QueueDetailText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
 
         FlushQuietButton.Visibility = quietWaitingCount > 0 ? Visibility.Visible : Visibility.Collapsed;

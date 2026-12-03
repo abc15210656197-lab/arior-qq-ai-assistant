@@ -63,6 +63,7 @@ public sealed partial class AcademicWorkflowStore
                 ValidateSource(job.Source);
                 if (job.Source.MessageId != row.MessageId || job.Source.SentAtUtc.UtcTicks != row.SentUtcTicks ||
                     job.Attempts < 0 || job.Attempts > (job.TracksAttempts ? MaximumAttempts : 4) || job.RetryAtUtc == default || job.Source.IsCommunity ||
+                    (job.QuietBatchId is { } batchId && !ValidIdentifier(batchId)) ||
                     !_state.GroupIds.Contains(job.Source.GroupId))
                     throw new InvalidDataException("Invalid academic workflow job identity.");
                 var recovered = RecoverOfficialJob(job, historicalAttempts);
@@ -228,19 +229,36 @@ public sealed partial class AcademicWorkflowStore
         DateTimeOffset? receivedAtUtc = null)
     {
         ArgumentNullException.ThrowIfNull(sources);
-        var arrivedAt = receivedAtUtc?.ToUniversalTime();
+        return EnqueueBatch(sources.Select(source => (Source: source, ReceivedAtUtc: receivedAtUtc)), respectPreviewBoundary);
+    }
+
+    internal int EnqueueRealtimeBatch(IEnumerable<(AcademicSource Source, DateTimeOffset? ReceivedAtUtc)> sources) =>
+        EnqueueBatch(sources, respectPreviewBoundary: true);
+
+    internal int OfficialQueueCapacity(int limit)
+    {
+        lock (_sync) return CanSendToCurrentRecipient ? Math.Min(limit, MaximumPendingJobs - _pending.Count) : 0;
+    }
+
+    private int EnqueueBatch(IEnumerable<(AcademicSource Source, DateTimeOffset? ReceivedAtUtc)> sources,
+        bool respectPreviewBoundary)
+    {
         lock (_sync)
         {
             if (!_state.Enabled || _state.EnabledAtUtc is not { } enabledAt) return 0;
             var jobs = new Dictionary<string, AcademicJob>(StringComparer.Ordinal);
-            foreach (var source in sources)
+            foreach (var (source, receivedAt) in sources)
             {
                 ValidateSource(source);
+                var arrivedAt = receivedAt?.ToUniversalTime();
                 if (source.IsCommunity || !IsAuthorized(source.GroupId) || _processed.ContainsKey(source.MessageId)) continue;
                 if (_pending.TryGetValue(source.MessageId, out var pending))
                 {
                     if (pending.IsPreview && !respectPreviewBoundary && !pending.AttemptInProgress)
                         jobs.TryAdd(source.MessageId, pending with { IsPreview = false, ReceivedAtUtc = arrivedAt });
+                    else if (!pending.IsPreview && pending.Attempts == 0 && !pending.AttemptInProgress &&
+                        pending.QuietBatchId is null && pending.ReceivedAtUtc is null && arrivedAt is not null)
+                        jobs.TryAdd(source.MessageId, pending with { ReceivedAtUtc = arrivedAt });
                     continue;
                 }
                 var isPreview = respectPreviewBoundary && !_state.PreviewConfirmed && source.SentAtUtc < enabledAt;
@@ -277,75 +295,139 @@ public sealed partial class AcademicWorkflowStore
         out DateTimeOffset? nextWakeUtc, out int waitingCount, out IReadOnlyList<AcademicQuietWaitingGroup> waitingGroups,
         out IReadOnlyList<AcademicJob> waitingJobs)
     {
-        ArgumentOutOfRangeException.ThrowIfLessThan(maximum, 1);
-        nextWakeUtc = null;
-        waitingCount = 0;
-        waitingGroups = [];
-        waitingJobs = [];
-        AcademicJob[] eligible;
-        long authorizationVersion;
+        var queue = EvaluateOfficialQueue(now, maximum, availableGroupIds, quietWindow, maxAgeWindow, bypassQuietWindow, sealDue: false);
+        nextWakeUtc = queue.NextQuietWakeUtc;
+        waitingGroups = queue.QuietGroups;
+        waitingCount = waitingGroups.Sum(group => group.MessageCount);
+        waitingJobs = queue.QuietJobs;
+        return queue.DueJobs;
+    }
+
+    internal AcademicOfficialQueue AdvanceOfficialQuietWindow(DateTimeOffset now, int maximum,
+        IReadOnlySet<string> availableGroupIds, bool bypassQuietWindow, bool archiveRefreshPending = false,
+        IReadOnlyList<DateTimeOffset>? manualFlushTimesUtc = null)
+    {
         lock (_sync)
         {
-            if (!CanSendToCurrentRecipient || ReadAcademicServiceHoldUtc(now) is not null) return [];
-            authorizationVersion = _state.AuthorizationVersion;
-            eligible = _pending.Values.Where(job => !IsFailed(job) && CanDispatchOfficial(job, now) &&
-                    (availableGroupIds is null || availableGroupIds.Contains(job.Source.GroupId)))
-                .OrderBy(job => job.IsPreview).ThenBy(job => job.Source.SentAtUtc).ThenBy(job => job.Source.MessageId, StringComparer.Ordinal)
-                .ToArray();
+            var settings = _state.Learning?.Settings ?? new AcademicLearningSettings();
+            return EvaluateOfficialQueue(now, maximum, availableGroupIds,
+                TimeSpan.FromMinutes(settings.OfficialGroupQuietWindowMinutes),
+                TimeSpan.FromMinutes(settings.OfficialGroupMaxAgeMinutes), bypassQuietWindow, sealDue: true,
+                archiveRefreshPending, manualFlushTimesUtc);
         }
-        if (quietWindow <= TimeSpan.Zero || bypassQuietWindow || eligible.Length == 0)
-            return eligible.Take(maximum).Select(job => job with { AuthorizationVersion = authorizationVersion }).ToArray();
+    }
 
-        var effectiveMaxAge = maxAgeWindow > TimeSpan.Zero
-            ? maxAgeWindow
-            : TimeSpan.FromMinutes(AcademicLearningSettings.DefaultOfficialGroupMaxAgeMinutes);
-        var ready = new List<AcademicJob>(Math.Min(eligible.Length, maximum));
-        var waiting = new List<AcademicQuietWaitingGroup>();
-        var waitingByGroup = new List<(DateTimeOffset ReadyAtUtc, string GroupName, AcademicJob[] Jobs)>();
-        // Preview jobs and retries bypass the live per-group quiet window.
-        foreach (var job in eligible.Where(item => item.IsPreview || item.ManualRetryGranted || item.Attempts > 0))
-            ready.Add(job);
-
-        foreach (var group in eligible.Where(item => !item.IsPreview && !item.ManualRetryGranted && item.Attempts == 0)
-            .GroupBy(item => item.Source.GroupId, StringComparer.Ordinal))
+    private AcademicOfficialQueue EvaluateOfficialQueue(DateTimeOffset now, int maximum,
+        IReadOnlySet<string>? availableGroupIds, TimeSpan quietWindow, TimeSpan maxAgeWindow,
+        bool bypassQuietWindow, bool sealDue, bool archiveRefreshPending = false,
+        IReadOnlyList<DateTimeOffset>? manualFlushTimesUtc = null)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximum, 1);
+        lock (_sync)
         {
-            var list = group.ToArray();
-            // Measure wait from local arrival time when available (matching Summarizing D-127/D-129),
-            // so reconnect backlogs arriving over seconds still bundle cleanly instead of shattering one-by-one.
-            DateTimeOffset AnchorOf(AcademicJob job)
-            {
-                var anchor = job.ReceivedAtUtc ?? job.Source.SentAtUtc;
-                return anchor > now.AddMinutes(1) ? now : anchor;
-            }
-            var latestAnchor = list.Max(AnchorOf);
-            var oldestAnchor = list.Min(AnchorOf);
-            var quietReadyAt = latestAnchor + quietWindow;
-            var maxAgeReadyAt = oldestAnchor + effectiveMaxAge;
-            var readyAt = quietReadyAt <= maxAgeReadyAt ? quietReadyAt : maxAgeReadyAt;
-            if (list.Length >= maximum || now >= readyAt)
-                ready.AddRange(list);
+            if (!CanSendToCurrentRecipient) return new([], null, [], [], [], 0, null);
+            var serviceHeld = ReadAcademicServiceHoldUtc(now) is not null;
+            if (serviceHeld && !sealDue) return new([], null, [], [], [], 0, null);
+
+            var eligible = _pending.Values.Where(job => !job.AttemptInProgress && !IsFailed(job) &&
+                (availableGroupIds is null || availableGroupIds.Contains(job.Source.GroupId))).ToArray();
+            var ready = new List<AcademicJob>(eligible.Length);
+            var updates = new List<AcademicJob>();
+            var quiet = new List<(AcademicQuietWaitingGroup Group, AcademicJob[] Jobs)>();
+            var retries = eligible.Where(job => job.Attempts > 0 || job.ManualRetryGranted).ToArray();
+            var manualFlushes = manualFlushTimesUtc?.Order().ToArray() ?? [];
+            bool WaitsForQuiet(AcademicJob job) =>
+                NeedsQuietWindow(job) && !(archiveRefreshPending && job.ReceivedAtUtc is null) &&
+                job.RetryAtUtc <= now && !(job.NotBeforeUtc > now);
+            var effectiveMaxAge = maxAgeWindow > TimeSpan.Zero ? maxAgeWindow
+                : TimeSpan.FromMinutes(AcademicLearningSettings.DefaultOfficialGroupMaxAgeMinutes);
+
+            if (quietWindow <= TimeSpan.Zero)
+                ready.AddRange(eligible);
             else
             {
-                waitingCount += list.Length;
-                var groupName = list[^1].Source.GroupName;
-                waiting.Add(new AcademicQuietWaitingGroup(group.Key, groupName, list.Length, readyAt));
-                waitingByGroup.Add((readyAt, groupName, list));
-                if (nextWakeUtc is null || readyAt < nextWakeUtc) nextWakeUtc = readyAt;
+                // Preview, retry and already-sealed jobs do not extend a fresh group's quiet window.
+                ready.AddRange(eligible.Where(job => !WaitsForQuiet(job)));
+                foreach (var group in eligible.Where(WaitsForQuiet).GroupBy(job => job.Source.GroupId, StringComparer.Ordinal))
+                {
+                    var batch = new List<AcademicJob>();
+                    DateTimeOffset openedAt = default;
+                    DateTimeOffset readyAt = default;
+                    var flushIndex = 0;
+                    foreach (var entry in group.Select(job => (Job: job, Anchor: QuietArrival(job, now)))
+                        .OrderBy(entry => entry.Anchor).ThenBy(entry => entry.Job.Source.MessageId, StringComparer.Ordinal))
+                    {
+                        while (flushIndex < manualFlushes.Length && entry.Anchor > manualFlushes[flushIndex])
+                        {
+                            if (batch.Count > 0) Seal(manualFlushes[flushIndex] < readyAt);
+                            flushIndex++;
+                        }
+                        // Apply the boundary even when the timer could not run, for example while the app was closed.
+                        if (batch.Count > 0 && entry.Anchor >= readyAt) Seal();
+                        if (batch.Count == 0) openedAt = entry.Anchor;
+                        batch.Add(entry.Job);
+                        var quietReadyAt = entry.Anchor + quietWindow;
+                        var maxAgeReadyAt = openedAt + effectiveMaxAge;
+                        readyAt = quietReadyAt <= maxAgeReadyAt ? quietReadyAt : maxAgeReadyAt;
+                        if (batch.Count >= maximum) Seal();
+                    }
+                    if (batch.Count > 0)
+                    {
+                        if (flushIndex < manualFlushes.Length) Seal(manualFlushes[flushIndex] < readyAt);
+                        else if (bypassQuietWindow || now >= readyAt) Seal();
+                        else quiet.Add((new(group.Key, batch[^1].Source.GroupName, batch.Count, readyAt), batch.ToArray()));
+                    }
+
+                    void Seal(bool manual = false)
+                    {
+                        foreach (var job in batch)
+                        {
+                            var sealedJob = sealDue ? job with
+                            {
+                                QuietBatchId = batch[0].Source.MessageId,
+                                ManuallyFlushedQuietBatch = manual
+                            } : job;
+                            ready.Add(sealedJob);
+                            if (sealDue) updates.Add(sealedJob);
+                        }
+                        batch.Clear();
+                    }
+                }
             }
-        }
 
-        if (waiting.Count > 0)
-        {
-            waitingGroups = waiting.OrderBy(item => item.ReadyAtUtc).ThenBy(item => item.GroupName, StringComparer.CurrentCulture).ToArray();
-            waitingJobs = waitingByGroup
-                .OrderBy(item => item.ReadyAtUtc).ThenBy(item => item.GroupName, StringComparer.CurrentCulture)
-                .SelectMany(item => item.Jobs)
-                .ToArray();
-        }
+            if (updates.Count > 0)
+                Persist(_state, updates, NoHandledJobs, [], refreshItemDerivedState: false, updateAttemptHistory: false);
 
-        return ready.OrderBy(job => job.IsPreview).ThenBy(job => job.Source.SentAtUtc)
-            .ThenBy(job => job.Source.MessageId, StringComparer.Ordinal)
-            .Take(maximum).Select(job => job with { AuthorizationVersion = authorizationVersion }).ToArray();
+            var waiting = quiet.OrderBy(item => item.Group.ReadyAtUtc)
+                .ThenBy(item => item.Group.GroupName, StringComparer.CurrentCulture).ToArray();
+            var sealedGroups = sealDue ? ready.Where(job => !job.IsPreview && job.QuietBatchId is not null &&
+                    job.Attempts == 0 && !job.ManualRetryGranted)
+                .GroupBy(job => job.Source.GroupId, StringComparer.Ordinal)
+                .Select(group => new AcademicSealedWaitingGroup(group.Key, group.Last().Source.GroupName, group.Count()))
+                .OrderBy(group => group.GroupName, StringComparer.CurrentCulture).ToArray() : [];
+            return new(
+                serviceHeld ? [] : ready.Where(job => CanDispatchOfficial(job, now))
+                    .OrderBy(job => job.IsPreview).ThenByDescending(job => sealDue && job.IsFirstManualQuietDispatch)
+                    .ThenBy(job => job.Source.SentAtUtc)
+                    .ThenBy(job => job.Source.MessageId, StringComparer.Ordinal).Take(maximum)
+                    .Select(job => job with { AuthorizationVersion = _state.AuthorizationVersion }).ToArray(),
+                waiting.Length > 0 ? waiting[0].Group.ReadyAtUtc : null,
+                waiting.Select(item => item.Group).ToArray(),
+                waiting.SelectMany(item => item.Jobs).ToArray(),
+                sealedGroups,
+                retries.Length,
+                retries.Select(job => job.NotBeforeUtc > job.RetryAtUtc ? job.NotBeforeUtc : job.RetryAtUtc)
+                    .Where(retryAt => retryAt > now).Min());
+        }
+    }
+
+    private static bool NeedsQuietWindow(AcademicJob job) =>
+        !job.IsPreview && !job.ManualRetryGranted && job.Attempts == 0 && job.QuietBatchId is null;
+
+    private static DateTimeOffset QuietArrival(AcademicJob job, DateTimeOffset now)
+    {
+        var anchor = job.ReceivedAtUtc ?? job.Source.SentAtUtc;
+        return anchor > now.AddMinutes(1) ? now : anchor;
     }
 
     public void Apply(AcademicJob job, IReadOnlyList<AcademicCandidate> candidates, DateTimeOffset now) =>
@@ -995,11 +1077,12 @@ public sealed partial class AcademicWorkflowStore
     private void Persist(AcademicWorkflowState next) => Persist(next, [], NoHandledJobs, []);
 
     private void Persist(AcademicWorkflowState next, IReadOnlyList<AcademicJob> jobs,
-        IReadOnlyDictionary<string, DateTimeOffset> handled, IReadOnlyList<string> removed, bool refreshItemDerivedState = true)
+        IReadOnlyDictionary<string, DateTimeOffset> handled, IReadOnlyList<string> removed, bool refreshItemDerivedState = true,
+        bool updateAttemptHistory = true)
     {
         if (next.Items.Length > MaximumItems)
             throw new InvalidOperationException("The academic workflow has reached its item limit.");
-        next = WithOfficialAttemptHistory(next, jobs, handled, removed);
+        if (updateAttemptHistory) next = WithOfficialAttemptHistory(next, jobs, handled, removed);
         if (refreshItemDerivedState)
         {
             next = PreserveExactDuplicateSources(next);

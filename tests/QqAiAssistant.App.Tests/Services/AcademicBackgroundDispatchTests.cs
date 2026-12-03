@@ -30,15 +30,18 @@ public sealed class AcademicBackgroundDispatchTests
         var foreground = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var background = new BackgroundLocalAiClient(calls, foreground.Task.WaitAsync);
         var attempts = 0;
+        var waits = 0;
         var pending = BackgroundLocalAiClient.OnDispatchAsync(background, () => attempts++, async () =>
         {
             await background.CompleteAsync(Request);
             return await background.CompleteAsync(Request);
-        });
+        }, onWaitingForChat: () => waits++);
         Assert.Equal(0, attempts);
+        Assert.Equal(1, waits);
         foreground.SetResult();
         await pending;
         Assert.Equal(1, attempts);
+        Assert.Equal(1, waits);
         Assert.Equal(2, calls.Count);
     }
 

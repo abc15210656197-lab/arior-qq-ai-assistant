@@ -31,19 +31,12 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private bool _busy;
     private bool _resummaryBlocked;
     private bool _refreshRequested;
-    private bool _flushQuietRequested;
     private long _refreshRequestVersion;
     private bool _disposed;
     private volatile bool _modelPrepared;
     private string? _preparedSummaryModel;
     private DateTimeOffset _officialNextSummaryUtc;
     private bool _officialSummaryCycleActive;
-    private DateTimeOffset? _quietWindowWakeUtc;
-    private int _quietWindowWaitingCount;
-    private int _quietWindowMinutes;
-    private IReadOnlyList<AcademicQuietWaitingGroup> _quietWaitingGroups = [];
-    private IReadOnlyList<AcademicProcessingLiveMessage> _quietWaitingMessages = [];
-    private AcademicSource[] _quietWaitingSources = [];
     private long _quietWindowRevision;
     private string? _activeRunGroupName;
     private string? _activeRunStage;
@@ -64,7 +57,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         Func<AcademicGroupBackgroundModelSelection>? captureBackgroundModel = null,
         Func<int>? groupMemoryParallelism = null,
         Func<AcademicGroupBackgroundModelSelection?>? captureProviderOverride = null,
-        bool deferBackgroundWorkers = false)
+        bool deferBackgroundWorkers = false,
+        TimeProvider? clock = null)
     {
         _session = session;
         _client = client;
@@ -75,6 +69,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _captureBackgroundModel = captureBackgroundModel;
         _captureProviderOverride = captureProviderOverride;
         _groupMemoryParallelism = groupMemoryParallelism ?? (() => ClientPreferences.DefaultGroupMemoryParallelism);
+        _clock = clock ?? TimeProvider.System;
+        _quietTimer = _clock.CreateTimer(OnQuietTimer, null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
         _session.CanTrackAcademicMessage = CanTrackMessage;
         _session.CanTrackAcademicHistoryMessage = CanTrackHistoryMessage;
         _session.ReadsAcademicImages = ReadsImages;
@@ -85,7 +81,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _learningWorker = Task.Run(WorkLearningAsync);
     }
 
-    public void StartBackgroundWorkers() => _backgroundWorkersReady.TrySetResult();
+    public void StartBackgroundWorkers()
+    {
+        lock (_gate)
+        {
+            if (!_disposed && _backgroundWorkersReady.TrySetResult())
+                ScheduleQuietTimer(TimeSpan.Zero);
+        }
+    }
 
     public event Action? Changed;
 
@@ -125,7 +128,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 _workspaceMemory = ReadWorkspaceMemory(_readWorkspaceMemory);
                 _resummaryBlocked = false;
                 _refreshRequested = false;
-                _flushQuietRequested = false;
                 _refreshRequestVersion++;
                 _officialNextSummaryUtc = default;
                 _officialSummaryCycleActive = false;
@@ -170,8 +172,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 !workflow.Enabled ? "后台处理已暂停，已保存的学业事项可继续查看。" :
                 _busy ? "正在整理学业通知…" :
                 workflow.Failed > 0 ? $"有 {workflow.Failed:N0} 条通知多次处理未完成，可手动重试。" :
-                _quietWindowWaitingCount > 0 && _quietWindowMinutes > 0 ?
-                    $"已收到 {_quietWindowWaitingCount:N0} 条新消息，等待群静默 {_quietWindowMinutes} 分钟后打包整理（可点刷新立即整理）。" :
+                _quietQueue.QuietGroups.Count > 0 ?
+                    $"已收到 {_quietQueue.QuietGroups.Sum(group => group.MessageCount):N0} 条新消息，等待群静默后打包整理。" :
                 workflow.Pending > 0 ? $"还有 {workflow.Pending:N0} 条通知待处理。" :
                 !availableGroups.Overlaps(workflow.GroupIds.Concat(workflow.CommunityGroupIds)) ?
                     "当前没有已授权且可读取的学业群。" :
@@ -229,8 +231,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 status = $"供应商回报额度或频次受限，后台整理暂停至 {stamp} 后再试（以上游提示为准）。新消息继续收取。";
                 ModelActivityHub.Current?.ObserveProviderCooldown(serviceRetry, status);
             }
-            var canScheduleQuietWindow = workflow is { Enabled: true, RequiresProviderAuthorization: false } &&
-                !(workflow.ServiceRetryAtUtc is { } holdUntil && holdUntil > DateTimeOffset.UtcNow);
+            var canScheduleQuietWindow = workflow is { Enabled: true, RequiresProviderAuthorization: false };
             var snapshot = new AcademicDrawerSnapshot(workflow, _groups, status, _store is not null && availableGroups.Count > 0,
                 workflow is { Enabled: false, EnabledAtUtc: not null } &&
                     workflow.GroupIds.Count + workflow.CommunityGroupIds.Count > 0, workflow?.PreviewFailures ?? 0, scopeChanged,
@@ -265,7 +266,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         : _itemRecheckRun is not null ? (_recheckActiveStage ?? "正在回查同群原文…") : null,
                     ActiveStartedAtUtc: _busy ? _activeRunStartedUtc : _communityRun is not null ? _communityActiveStartedUtc : _itemRecheckRun is not null ? _recheckActiveStartedUtc : null,
                     PendingCount: workflow?.Pending ?? 0,
-                    QuietWaitingGroups: canScheduleQuietWindow ? _quietWaitingGroups : [])
+                    QuietWaitingGroups: canScheduleQuietWindow ? _quietQueue.QuietGroups : [])
                 {
                     ArchiveStatus = archiveStatus,
                     ActiveMessages = _busy ? _activeRunMessages
@@ -277,6 +278,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         : _itemRecheckRun is not null ? _recheckActiveMessages.Count
                         : 0,
                     QuietWaitingMessages = canScheduleQuietWindow ? _quietWaitingMessages : [],
+                    SealedWaitingGroups = canScheduleQuietWindow ? _quietQueue.SealedGroups : [],
+                    RetryWaitingCount = canScheduleQuietWindow ? _quietQueue.RetryWaitingCount : 0,
+                    NextRetryUtc = canScheduleQuietWindow ? _quietQueue.NextRetryUtc : null,
                     QueuedMessageIds = _store?.ReadQueuedMessageIds(availableGroups) ?? []
                 },
                 IsRefreshing = _busy || _communityRun is not null || _itemRecheckRun is not null || _refreshRequested || _communityRefreshRequested
@@ -347,26 +351,27 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         store.StartResummary(snapshot.AuthorizationVersion, force: true);
         _refreshRequestVersion++;
         _refreshRequested = true;
-        _flushQuietRequested = false;
+        _manualQuietFlushes.Clear();
         _communityRefreshRequested = snapshot.CommunityGroupIds.Count != 0;
         if (_communityRefreshRequested) SignalCommunity();
     }, cancelCurrent: true);
 
-    public Task FlushQuietWindowAsync() => ChangeAsync(store =>
+    public Task FlushQuietWindowAsync()
     {
-        var snapshot = store.Snapshot(includeTimetableItems: false);
-        if (!snapshot.Enabled || snapshot.RequiresProviderAuthorization)
-            throw new InvalidOperationException("请先开启已授权范围的学业整理。");
-        _officialNextSummaryUtc = default;
-        _quietWindowWakeUtc = null;
-        _flushQuietRequested = true;
-        ClearFailureHold();
-    });
+        var requestedAt = _clock.GetUtcNow();
+        return ChangeAsync(store =>
+        {
+            var snapshot = store.Snapshot(includeTimetableItems: false);
+            if (!snapshot.Enabled || snapshot.RequiresProviderAuthorization)
+                throw new InvalidOperationException("请先开启已授权范围的学业整理。");
+            _manualQuietFlushes.Add(requestedAt);
+            ClearFailureHold();
+        });
+    }
 
     public Task ClearPendingQueueAsync() => ChangeAsync(store =>
     {
         _refreshRequested = false;
-        _flushQuietRequested = false;
         _communityRefreshRequested = false;
         _officialNextSummaryUtc = default;
         _officialSummaryCycleActive = false;
@@ -614,6 +619,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     private void OnMessageArchived()
     {
+        Interlocked.Increment(ref _quietReceiptVersion);
         lock (_gate)
             if (!_disposed) Signal();
     }
@@ -664,7 +670,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     private void Signal()
     {
-        if (_wake.CurrentCount == 0) _wake.Release();
+        WakeOfficialWorker();
+        ScheduleQuietTimer(TimeSpan.Zero);
         SignalLearning();
     }
 
@@ -713,20 +720,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 {
                     _batchMediaReadAhead.Clear();
                     bool changed;
-                    TimeSpan wait = TimeSpan.FromSeconds(15);
                     lock (_gate)
                     {
                         changed = refreshVersion == _refreshRequestVersion && _refreshRequested;
                         if (changed) _refreshRequested = false;
-                        if (_quietWindowWakeUtc is { } wakeAt)
-                        {
-                            var remaining = wakeAt - DateTimeOffset.UtcNow;
-                            if (remaining <= TimeSpan.Zero) wait = TimeSpan.FromMilliseconds(200);
-                            else if (remaining < wait) wait = remaining + TimeSpan.FromMilliseconds(150);
-                        }
                     }
                     if (changed) Changed?.Invoke();
-                    await _wake.WaitAsync(wait, stop);
+                    await _wake.WaitAsync(TimeSpan.FromSeconds(15), stop);
                 }
             }
         }
@@ -755,17 +755,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _failureStreak = 0;
         _modelOutageStreak = 0;
         _retryAfterUtc = default;
-    }
-
-    // Together these describe one snapshot of authorized, still-buffered notices.
-    private void ResetQuietWindow()
-    {
-        _quietWindowWakeUtc = null;
-        _quietWindowWaitingCount = 0;
-        _quietWaitingGroups = [];
-        _quietWaitingMessages = [];
-        _quietWaitingSources = [];
-        _quietWindowRevision++;
     }
 
     /// <summary>
@@ -867,62 +856,32 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     store.StartResummary(snapshot.AuthorizationVersion);
                 }
 
-            var receiptCapacity = Math.Min(24, AcademicWorkflowStore.MaximumPendingJobs - snapshot.Pending);
-            if (receiptCapacity > 0) ReceiveRealtimeJobs(account, store, allowed, receiptCapacity, token);
-            var archiveRefreshPending = ReceiveArchiveRefreshPage(account, store, allowed, snapshot.AuthorizationVersion, ignoredReadingGroups, token);
+            var queue = UpdateQuietQueue(store, account, allowed, quietWindowRevision, token);
+            if (queue is null) return false;
+            var archiveRefreshPending = ReceiveArchiveRefreshPage(account, store, allowed, snapshot.AuthorizationVersion,
+                ignoredReadingGroups, token, out var archivePageScanned);
+            if (archivePageScanned)
+            {
+                queue = UpdateQuietQueue(store, account, allowed, quietWindowRevision, token, archiveRefreshPending);
+                if (queue is null) return true;
+            }
             if (store.ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow) is not null)
             {
                 await RefreshServiceIdentityAsync(store, token);
                 if (store.ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow) is not null) return archiveRefreshPending;
+                return true;
             }
             var learningSettings = store.ReadLearningSnapshot().Settings;
             var quietMinutes = learningSettings.OfficialGroupQuietWindowMinutes;
             // The organizing interval applies when the quiet window is off, or on top of it when the advanced option
             // asks for both.
             var intervalApplies = quietMinutes == 0 || learningSettings.Advanced.OfficialCadence == AcademicOfficialCadence.Both;
-            var maxAgeMinutes = learningSettings.OfficialGroupMaxAgeMinutes;
-            bool bypassQuiet;
             bool wasRefreshRequested;
-            bool wasFlushQuietRequested;
             lock (_gate)
             {
                 wasRefreshRequested = _refreshRequested;
-                wasFlushQuietRequested = _flushQuietRequested;
-                bypassQuiet = wasRefreshRequested || wasFlushQuietRequested || archiveRefreshPending;
             }
-            var jobs = store.GetDueJobsWithQuietWindow(DateTimeOffset.UtcNow, AcademicNoticeExtractor.MaximumBatchSize,
-                allowed.Keys.ToHashSet(StringComparer.Ordinal), TimeSpan.FromMinutes(quietMinutes),
-                TimeSpan.FromMinutes(maxAgeMinutes), bypassQuiet,
-                out var nextQuietWake, out var quietWaiting, out var waitingGroups, out var waitingJobs);
-            var previewJobs = waitingJobs.Take(AcademicProcessingLedgerBuilder.MaximumLivePreviewMessages).ToArray();
-            var waitingSources = previewJobs.Select(job => job.Source).ToArray();
-            IReadOnlyList<AcademicProcessingLiveMessage>? nextQuietMessages = null;
-            bool needQuietMessageRefresh;
-            lock (_gate) needQuietMessageRefresh = !_quietWaitingSources.SequenceEqual(waitingSources);
-            if (needQuietMessageRefresh)
-                nextQuietMessages = BuildQuietWaitingMessages(account, previewJobs, token);
-            var quietStatusChanged = false;
-            lock (_gate)
-            {
-                token.ThrowIfCancellationRequested();
-                if (quietWindowRevision != _quietWindowRevision) return false;
-                if (_quietWindowWakeUtc != nextQuietWake || _quietWindowWaitingCount != quietWaiting ||
-                    _quietWindowMinutes != quietMinutes || !_quietWaitingGroups.SequenceEqual(waitingGroups) ||
-                    nextQuietMessages is not null)
-                {
-                    _quietWindowWakeUtc = nextQuietWake;
-                    _quietWindowWaitingCount = quietWaiting;
-                    _quietWindowMinutes = quietMinutes;
-                    _quietWaitingGroups = waitingGroups;
-                    if (nextQuietMessages is not null)
-                    {
-                        _quietWaitingMessages = nextQuietMessages;
-                        _quietWaitingSources = waitingSources;
-                    }
-                    quietStatusChanged = true;
-                }
-            }
-            if (quietStatusChanged) Changed?.Invoke();
+            var jobs = queue.DueJobs;
             if (allowed.Count > 0 && !snapshot.PreviewSeeded && jobs.All(job => job.IsPreview))
             {
                 var initial = _session.ReadAcademicPreviewSources(account, allowed, snapshot.EnabledAtUtc!.Value, token);
@@ -936,11 +895,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             }
             if (jobs.Count == 0)
             {
-                var clearedFlush = false;
                 lock (_gate)
                 {
-                    clearedFlush = _flushQuietRequested;
-                    _flushQuietRequested = false;
                     if (_officialSummaryCycleActive && !archiveRefreshPending)
                     {
                         _officialSummaryCycleActive = false;
@@ -955,7 +911,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 var more = !memory.Unavailable && await ResummarizeAsync(store, account, allowed, snapshot, token, memory.Text, selectedProvider);
                 if (!more)
                 {
-                    var notify = clearedFlush;
+                    var notify = false;
                     lock (_gate)
                     {
                         token.ThrowIfCancellationRequested();
@@ -990,14 +946,16 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             // Retrying separately lets a malformed or unusually dense notice
             // fail independently of the other notices in its original batch.
             var batch = first.Attempts > 0 || first.ManualRetryGranted ? [first] : jobs.Where(job =>
-                job.Attempts == 0 && !job.ManualRetryGranted && job.Source.GroupId == first.Source.GroupId && job.IsPreview == first.IsPreview).ToArray();
+                job.Attempts == 0 && !job.ManualRetryGranted && job.Source.GroupId == first.Source.GroupId &&
+                job.IsPreview == first.IsPreview && job.QuietBatchId == first.QuietBatchId).ToArray();
             if (!first.IsPreview)
             {
                 lock (_gate)
                 {
-                    if (intervalApplies && !_refreshRequested && !_flushQuietRequested && !_officialSummaryCycleActive &&
-                        DateTimeOffset.UtcNow < _officialNextSummaryUtc) return false;
-                    _officialSummaryCycleActive = true;
+                    var cadenceOnHold = intervalApplies && !_refreshRequested && !_officialSummaryCycleActive &&
+                        DateTimeOffset.UtcNow < _officialNextSummaryUtc;
+                    if (cadenceOnHold && !first.IsFirstManualQuietDispatch) return false;
+                    if (!cadenceOnHold) _officialSummaryCycleActive = true;
                 }
             }
             var notices = new List<AcademicNotice>();
@@ -1058,7 +1016,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var batchGroupName = first.Source.GroupName;
             var triggerReason = first.ManualRetryGranted ? "手动重试一次" : first.Attempts > 0 ? "失败重试"
                 : selected.Any(job => job.ReplacesEarlierResults) ? "手动重跑批次"
-                : wasFlushQuietRequested ? "手动立即整理"
+                : first.ManuallyFlushedQuietBatch ? "手动立即整理"
                 : wasRefreshRequested ? "全面刷新"
                 : quietMinutes > 0 ? "新消息静默封批"
                 : "新消息到达";
@@ -1091,10 +1049,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         if (attempted.Length == 0) throw new OfficialDispatchDeferredException();
                         selected = attempted.ToList();
                         sent = true;
+                        lock (_gate) ScheduleQuietTimer(TimeSpan.Zero);
+                        SetBusy(true, batchGroupName, $"模型正在提炼并核对本批 {notices.Count} 条通知", batchStartedUtc);
                     }
                 }, () => part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
                         ? ExtractNoticeSegmentsAsync(longNotice, segments => Extract(segments, acceptPartial: false), token)
-                        : Extract(part, acceptPartial: true)), token);
+                        : Extract(part, acceptPartial: true),
+                    onWaitingForChat: () => SetBusy(true, batchGroupName, "已封批，等待主对话完成后整理", batchStartedUtc)), token);
 
                 Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> Extract(
                     IReadOnlyList<AcademicNotice> part, bool acceptPartial) =>
@@ -1174,6 +1135,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             lock (_gate)
             {
                 if (ReferenceEquals(_running, operation)) _running = null;
+                if (attempted.Length > 0) ScheduleQuietTimer(TimeSpan.Zero);
                 operation.Dispose();
             }
         }
@@ -1254,42 +1216,25 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         }
     }
 
-    private void ReceiveRealtimeJobs(string account, AcademicWorkflowStore store,
-        IReadOnlyDictionary<string, string> allowed, int capacity, CancellationToken token)
-    {
-        // A group missing from the current directory cannot be acknowledged as processed.
-        // Filter before applying the receipt limit so its retained rows do not starve other groups.
-        var receipts = _session.ReadAcademicRealtimeReceipts(account, capacity, allowed.Keys.ToArray());
-        if (receipts.Count == 0) return;
-        lock (_gate)
-        {
-            token.ThrowIfCancellationRequested();
-            store.EnqueueBatch(receipts.Where(receipt => allowed.ContainsKey(receipt.GroupId))
-                .Select(receipt => LiveDesktopSession.ToAcademicSource(receipt, allowed[receipt.GroupId])).ToArray(),
-                respectPreviewBoundary: true, receivedAtUtc: DateTimeOffset.UtcNow);
-            // Queue inserts are idempotent by canonical ID if shutdown occurs
-            // after the queue commit and before this receipt acknowledgement.
-            _session.CompleteAcademicRealtimeReceipts(account, receipts.Select(receipt => receipt.MessageId).ToArray());
-        }
-        Changed?.Invoke();
-    }
-
     private bool ReceiveArchiveRefreshPage(string account, AcademicWorkflowStore store,
         IReadOnlyDictionary<string, string> allowed, long authorizationVersion, IReadOnlySet<string> ignoredGroups,
-        CancellationToken token)
+        CancellationToken token, out bool scanned)
     {
+        scanned = false;
         var refresh = store.ReadArchiveRefresh(authorizationVersion, allowed.Keys.ToHashSet(StringComparer.Ordinal), ignoredGroups);
         if (refresh is null) return false;
-        var capacity = Math.Min(256, AcademicWorkflowStore.MaximumPendingJobs - store.Snapshot(false).Pending);
+        var capacity = store.OfficialQueueCapacity(256);
         if (capacity <= 0) return false;
         var sources = _session.ReadAcademicRefreshPage(account, allowed, refresh, capacity + 1, token);
-        var complete = sources.Count <= capacity;
         lock (_gate)
         {
             token.ThrowIfCancellationRequested();
-            store.ApplyArchiveRefreshPage(refresh, sources.Take(capacity).ToArray(), complete, DateTimeOffset.UtcNow);
+            capacity = store.OfficialQueueCapacity(capacity);
+            if (capacity == 0) return false;
+            var complete = sources.Count <= capacity;
+            scanned = store.ApplyArchiveRefreshPage(refresh, sources.Take(capacity).ToArray(), complete, DateTimeOffset.UtcNow);
+            return !complete;
         }
-        return !complete;
     }
 
     internal static async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractNoticeSegmentsAsync(
@@ -1447,8 +1392,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 failedRun: run.Status != AcademicProcessingRunStatus.Succeeded || run.Entries.Any(entry => entry.Outcome == AcademicProcessingEntryOutcome.Failed));
             if (queued == 0) return;
             _officialNextSummaryUtc = default;
-            _quietWindowWakeUtc = null;
-            _flushQuietRequested = true;
             ClearFailureHold();
             return;
         }
@@ -1609,6 +1552,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             _session.ReadsAcademicImages = null;
             _lifetime.Cancel();
         }
+        await _quietTimer.DisposeAsync();
         await Task.WhenAll(_worker, _communityWorker, _learningWorker);
         if (_groupBackgroundTask is { } backgroundTask) await backgroundTask;
         if (_groupBackgroundClearTask is { } clearTask)

@@ -4,9 +4,14 @@ namespace QqAiAssistant.App.Services.LocalAi;
 internal sealed class BackgroundLocalAiClient(ILocalAiClient client, Func<CancellationToken, Task> waitForChat)
     : ILocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient
 {
-    private sealed class PendingDispatch(BackgroundLocalAiClient owner, Action claim)
+    private sealed class PendingDispatch(BackgroundLocalAiClient owner, Action claim, Action? onWaitingForChat)
     {
         private Action? _claim = claim;
+        internal void WaitingForChat(BackgroundLocalAiClient actual)
+        {
+            if (ReferenceEquals(actual, owner) && Volatile.Read(ref _claim) is not null) onWaitingForChat?.Invoke();
+        }
+
         internal void BeforeCall(BackgroundLocalAiClient actual)
         {
             if (ReferenceEquals(actual, owner)) Interlocked.Exchange(ref _claim, null)?.Invoke();
@@ -16,7 +21,8 @@ internal sealed class BackgroundLocalAiClient(ILocalAiClient client, Func<Cancel
     private static readonly AsyncLocal<PendingDispatch?> Pending = new();
 
     // A background extraction can wait for foreground chat or finish locally without making a request.
-    internal static async Task<T> OnDispatchAsync<T>(ILocalAiClient client, Action beforeDispatch, Func<Task<T>> operation)
+    internal static async Task<T> OnDispatchAsync<T>(ILocalAiClient client, Action beforeDispatch, Func<Task<T>> operation,
+        Action? onWaitingForChat = null)
     {
         if (client is not BackgroundLocalAiClient background)
         {
@@ -24,7 +30,7 @@ internal sealed class BackgroundLocalAiClient(ILocalAiClient client, Func<Cancel
             return await operation().ConfigureAwait(false);
         }
         var previous = Pending.Value;
-        Pending.Value = new(background, beforeDispatch);
+        Pending.Value = new(background, beforeDispatch, onWaitingForChat);
         try { return await operation().ConfigureAwait(false); }
         finally { Pending.Value = previous; }
     }
@@ -36,7 +42,9 @@ internal sealed class BackgroundLocalAiClient(ILocalAiClient client, Func<Cancel
 
     public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
     {
-        await waitForChat(cancellationToken).ConfigureAwait(false);
+        var wait = waitForChat(cancellationToken);
+        if (!wait.IsCompleted) Pending.Value?.WaitingForChat(this);
+        await wait.ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         Pending.Value?.BeforeCall(this);
         return await client.CompleteAsync(request, cancellationToken).ConfigureAwait(false);

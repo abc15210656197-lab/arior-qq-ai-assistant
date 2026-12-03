@@ -197,7 +197,7 @@ internal partial class AcademicDrawer
             {
                 var remaining = group.ReadyAtUtc - now;
                 var countdown = remaining <= TimeSpan.Zero
-                    ? "即将打包"
+                    ? "静默期已到，等待封批"
                     : remaining.TotalMinutes >= 1
                         ? $"约 {(int)remaining.TotalMinutes} 分 {remaining.Seconds:D2} 秒后打包"
                         : $"约 {Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds))} 秒后打包";
@@ -208,7 +208,9 @@ internal partial class AcademicDrawer
             if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerProcessing;
             SetHeroDotBreathing(true);
             LedgerHeroTitle.Text = "静默打包等待中";
-            LedgerHeroMeta.Text = $"缓冲 {totalWaiting} 条新消息";
+            var sealedCount = live.SealedWaitingGroups.Sum(group => group.MessageCount);
+            LedgerHeroMeta.Text = JoinLedgerStatus($"缓冲 {totalWaiting} 条新消息",
+                sealedCount > 0 ? $"已封批 {sealedCount} 条等待整理" : null);
             LedgerHeroSubtitle.Text = JoinLedgerStatus(string.Join("；", parts) + more, live.ArchiveStatus);
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Visible;
@@ -251,7 +253,9 @@ internal partial class AcademicDrawer
                 if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerProcessing;
                 SetHeroDotBreathing(true);
             }
-            LedgerHeroTitle.Text = retryCount > 0 && queued == 0 ? "队列中有失败通知待手动重试" : "学业通知待处理";
+            var sealedCount = live?.SealedWaitingGroups.Sum(group => group.MessageCount) ?? 0;
+            LedgerHeroTitle.Text = retryCount > 0 && queued == 0 ? "队列中有失败通知待手动重试"
+                : sealedCount > 0 ? "学业通知已封批，等待整理" : "学业通知待处理";
             LedgerHeroMeta.Text = JoinLedgerStatus(queued > 0 ? $"排队 {queued:N0} 条" : null,
                 retryCount > 0 ? $"失败待手动重试 {retryCount:N0} 条" : null);
             LedgerHeroSubtitle.Text = JoinLedgerStatus(live?.ArchiveStatus,

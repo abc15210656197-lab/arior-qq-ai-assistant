@@ -83,13 +83,98 @@ public sealed class AcademicQuietWindowTenMinuteTests
         var store = fixture.Open();
         store.Enable(["10002"], Arrived.AddHours(-1));
         store.EnqueueBatch([Source("one")], receivedAtUtc: Arrived);
-        store.EnqueueBatch([Source("two")], receivedAtUtc: Arrived.AddMinutes(15));
+        store.EnqueueBatch([Source("two")], receivedAtUtc: Arrived.AddMinutes(9));
+        store.EnqueueBatch([Source("three")], receivedAtUtc: Arrived.AddMinutes(18));
         Assert.Empty(Due(store, Arrived.AddMinutes(19), out var deadline));
         Assert.Equal(Arrived.AddMinutes(20), deadline);
-        Assert.Equal(2, Due(store, Arrived.AddMinutes(20), out _).Count);
-        Assert.Equal(2, store.GetDueJobsWithQuietWindow(Arrived.AddMinutes(16), 12, null,
+        Assert.Equal(3, Due(store, Arrived.AddMinutes(20), out _).Count);
+        Assert.Equal(3, store.GetDueJobsWithQuietWindow(Arrived.AddMinutes(18), 12, null,
             TimeSpan.FromMinutes(10), TimeSpan.FromMinutes(20), bypassQuietWindow: true, out _, out _, out _).Count);
     }
+
+    [Fact]
+    public void LateWakeAndReopenPreserveBatchBoundaryAtTheExactLocalDeadline()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable(["10002", "10003"], Arrived.AddHours(-1));
+        store.EnqueueBatch([Source("first"), Source("other", "10003")], receivedAtUtc: Arrived);
+        store.EnqueueBatch([Source("before")], receivedAtUtc: Arrived.AddMinutes(9));
+        store.EnqueueBatch([Source("boundary")], receivedAtUtc: Arrived.AddMinutes(19));
+        var queue = Advance(store, Arrived.AddMinutes(20).ToOffset(TimeSpan.FromHours(8)));
+        Assert.Equal(3, queue.DueJobs.Count);
+        Assert.Equal(new[] { "first", "first", "other" }, queue.DueJobs.Select(job => job.QuietBatchId));
+        Assert.Equal("boundary", Assert.Single(queue.QuietJobs).Source.MessageId);
+        Assert.Equal(Arrived.AddMinutes(29), queue.NextQuietWakeUtc);
+
+        store = fixture.Open();
+        store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietWindow, 30);
+        var reopened = Advance(store, Arrived.AddMinutes(21));
+        Assert.Equal(queue.DueJobs, reopened.DueJobs);
+        Assert.Equal("boundary", Assert.Single(reopened.QuietJobs).Source.MessageId);
+        Assert.Equal(Arrived.AddMinutes(39), reopened.NextQuietWakeUtc);
+    }
+
+    [Fact]
+    public void ServiceHoldSealsLocallyAndDoesNotConsumeOrRestartAttempts()
+    {
+        using var fixture = new Fixture();
+        var now = DateTimeOffset.UtcNow;
+        var store = fixture.Open();
+        var arrived = now.AddMinutes(-10);
+        var holdUntil = now.AddMinutes(5);
+        store.Enable(["10002"], arrived.AddHours(-1));
+        store.EnqueueBatch([Source("held")], receivedAtUtc: arrived);
+        var preDeadline = Advance(store, now.AddTicks(-1));
+        Assert.Single(preDeadline.QuietGroups);
+        store.ObserveAcademicServiceHold(holdUntil);
+
+        var held = Advance(store, now);
+        Assert.Empty(held.QuietGroups);
+        Assert.Empty(held.DueJobs);
+        Assert.Equal(1, Assert.Single(held.SealedGroups).MessageCount);
+        var eligible = Assert.Single(Advance(store, holdUntil).DueJobs);
+        Assert.Equal(0, eligible.Attempts);
+        var claimed = Assert.Single(store.BeginOfficialAttempts([eligible], holdUntil));
+        Assert.Empty(store.BeginOfficialAttempts([eligible], holdUntil));
+        Assert.Empty(Advance(store, holdUntil).SealedGroups);
+
+        var retryAt = holdUntil.AddMinutes(2);
+        store.FinishOfficialAttempts([claimed], holdUntil, retryAt);
+        var retry = Advance(store, retryAt.AddTicks(-1));
+        Assert.Equal(1, retry.RetryWaitingCount);
+        Assert.Equal(retryAt, retry.NextRetryUtc);
+        Assert.Empty(retry.DueJobs);
+        Assert.Empty(retry.QuietGroups);
+        Assert.Empty(retry.SealedGroups);
+        var readyRetry = Assert.Single(Advance(store, retryAt).DueJobs);
+        Assert.Equal(1, readyRetry.Attempts);
+        Assert.Equal(eligible.QuietBatchId, readyRetry.QuietBatchId);
+    }
+
+    [Fact]
+    public void ManualFlushIsPrioritizedForItsFirstDispatchAndResumesNormalOrderOnRetry()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable(["10002", "10003"], Arrived.AddHours(-1));
+        store.EnqueueBatch([Source("earlier")], receivedAtUtc: Arrived);
+        store.EnqueueBatch([Source("manual", "10003")], receivedAtUtc: Arrived.AddMinutes(9));
+        var now = Arrived.AddMinutes(10);
+        var groups = new HashSet<string>(["10002", "10003"], StringComparer.Ordinal);
+        var flush = store.AdvanceOfficialQuietWindow(now, 12, groups, false, manualFlushTimesUtc: [now]);
+        Assert.Equal(new[] { "manual", "earlier" }, flush.DueJobs.Select(job => job.Source.MessageId));
+        var manual = flush.DueJobs[0];
+        Assert.True(manual.IsFirstManualQuietDispatch);
+        var attempt = Assert.Single(store.BeginOfficialAttempts([manual], now));
+        store.FinishOfficialAttempts([attempt], now);
+        var afterRetry = Advance(store, now.AddSeconds(10));
+        Assert.Equal(new[] { "earlier", "manual" }, afterRetry.DueJobs.Select(job => job.Source.MessageId));
+        Assert.False(afterRetry.DueJobs[1].IsFirstManualQuietDispatch);
+    }
+
+    private static AcademicOfficialQueue Advance(AcademicWorkflowStore store, DateTimeOffset now) =>
+        store.AdvanceOfficialQuietWindow(now, 12, new HashSet<string>(["10002", "10003"], StringComparer.Ordinal), false);
 
     private static IReadOnlyList<AcademicJob> Due(AcademicWorkflowStore store, DateTimeOffset now, out DateTimeOffset? deadline)
     {

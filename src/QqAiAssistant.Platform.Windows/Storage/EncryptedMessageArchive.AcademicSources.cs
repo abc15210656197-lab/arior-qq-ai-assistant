@@ -3,7 +3,10 @@ using QqAiAssistant.Search.Authorization;
 
 namespace QqAiAssistant.Platform.Windows.Storage;
 
-public sealed record AcademicArchiveMessageIndex(string MessageId, string GroupId, DateTimeOffset SentAtUtc, string SenderId);
+public sealed record AcademicArchiveMessageIndex(string MessageId, string GroupId, DateTimeOffset SentAtUtc, string SenderId)
+{
+    public DateTimeOffset? FirstObservedAtUtc { get; init; }
+}
 
 public sealed partial class EncryptedMessageArchive
 {
@@ -85,10 +88,15 @@ public sealed partial class EncryptedMessageArchive
                 $" WHERE m.group_id IN ({string.Join(',', groups.Select(_ => '?'))})";
             var parameters = groups is null ? new object?[] { limit } : groups.Cast<object?>().Append(limit).ToArray();
             return _connection.Query($"""
-                SELECT m.id,m.group_id,m.sent_ticks,m.sender_id FROM academic_realtime_receipts r JOIN messages m ON m.id=r.message_id
+                SELECT m.id, m.group_id, m.sent_ticks, m.sender_id, json_extract(m.payload, '$.FirstObservedAtUtc')
+                FROM academic_realtime_receipts r JOIN messages m ON m.id=r.message_id
                 {filter}
                 ORDER BY r.rowid LIMIT ?
-                """, parameters).Select(ToAcademicIndex).ToArray();
+                """, parameters).Select(row => ToAcademicIndex(row) with
+                {
+                    FirstObservedAtUtc = DateTimeOffset.TryParse(row[4], System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AssumeUniversal, out var observed) ? observed.ToUniversalTime() : null
+                }).ToArray();
         }
     }
 
