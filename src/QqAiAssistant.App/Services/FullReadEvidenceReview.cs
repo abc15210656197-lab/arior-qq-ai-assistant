@@ -104,7 +104,7 @@ public static partial class FullReadFindings
             }
         }
 
-        var placed = new HashSet<string>(StringComparer.Ordinal);
+        var placed = new Dictionary<string, string>(StringComparer.Ordinal);
         var orderedFindings = new List<FullReadFinding>();
         var topicOrder = new List<string>();
         var topicIds = new Dictionary<string, List<string>>(StringComparer.Ordinal);
@@ -113,7 +113,12 @@ public static partial class FullReadFindings
             var fields = ReadObject(row, ["key", "topic"], ["key", "topic"], InvalidEvidenceReview);
             var key = ReviewString(fields["key"], 80);
             var topic = ReviewString(fields["topic"], 160);
-            if (!finalByKey.TryGetValue(key, out var finding) || !placed.Add(key)) throw InvalidEvidenceReview();
+            if (!finalByKey.TryGetValue(key, out var finding)) throw InvalidEvidenceReview();
+            if (!placed.TryAdd(key, topic))
+            {
+                if (!string.Equals(placed[key], topic, StringComparison.Ordinal)) throw InvalidEvidenceReview();
+                continue;
+            }
             if (!topicIds.TryGetValue(topic, out var ids))
             {
                 topicIds.Add(topic, ids = []);
@@ -122,7 +127,7 @@ public static partial class FullReadFindings
             ids.Add(finding.Id);
             orderedFindings.Add(finding);
         }
-        // Missing/duplicate/unknown keys fail atomically; a topic error must never drop a fact.
+        // An identical placement does not count toward coverage of another finding.
         if (placed.Count != finalByKey.Count) throw InvalidEvidenceReview();
         var sections = topicOrder.Select(topic => new FullReadFindingSection(topic, topicIds[topic])).ToImmutableArray();
         var result = new FullReadEvidenceReviewResult(new(orderedFindings, sections), added, replaced, excluded.Count);

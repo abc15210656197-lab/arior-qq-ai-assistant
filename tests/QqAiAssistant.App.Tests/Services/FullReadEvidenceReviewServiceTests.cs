@@ -101,6 +101,62 @@ public sealed class FullReadEvidenceReviewServiceTests
     }
 
     [Theory]
+    [InlineData("补充条件", true, true)]
+    [InlineData("冲突的主题", true, false)]
+    [InlineData("补充条件", false, false)]
+    public async Task RepeatedPlacementMustHaveTheSameTopicAndCoverEveryFinding(
+        string repeatedTopic, bool placeOriginal, bool shouldSucceed)
+    {
+        var fixture = Create();
+        const string newFact = "第2条独立原文";
+        var client = new Client(request =>
+        {
+            if (!request.IsEvidenceReview) return Completed(Draft(request));
+            var original = Assert.Single(request.ReviewFindings);
+            var source = request.Evidence[1];
+            var placements = new List<(string Key, string Topic)> { ("a1", "补充条件") };
+            if (placeOriginal) placements.Add((original.Key, "原有事项"));
+            placements.Add(("a1", repeatedTopic));
+            return Completed(JsonSerializer.Serialize(new
+            {
+                findings = new[]
+                {
+                    new
+                    {
+                        key = "a1",
+                        text = newFact,
+                        sources = new[] { new { message_id = source.MessageId, quote = source.Text } }
+                    }
+                },
+                exclude = Array.Empty<object>(),
+                placements = placements.Select(row => new { key = row.Key, topic = row.Topic })
+            }));
+        });
+        var initial = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model, "总结");
+        var snapshot = Assert.IsType<FullReadReviewSnapshot>(initial.ReviewSnapshot);
+
+        if (!shouldSucceed)
+        {
+            var error = await Assert.ThrowsAsync<LocalAiException>(() => snapshot.ReviewAsync());
+            Assert.Equal("full_read_invalid_evidence_review", error.Code);
+            Assert.DoesNotContain(newFact, initial.Completion.Answer);
+            Assert.True(snapshot.IsAvailable);
+            return;
+        }
+
+        var reviewed = await snapshot.ReviewAsync();
+        Assert.Equal(2, reviewed.FindingCount);
+        Assert.Equal(1, reviewed.ReviewAddedFindings);
+        Assert.Equal(1, reviewed.ReviewRequestCount);
+        Assert.Equal(2, client.Requests.Count);
+        var originalId = client.Requests[1].Evidence[0].MessageId;
+        var addedId = client.Requests[1].Evidence[1].MessageId;
+        Assert.Equal($"## 补充条件\n\n{newFact} [message_id:{addedId}]\n\n## 原有事项\n\n保留的原有事实 [message_id:{originalId}]",
+            reviewed.Completion.Answer);
+        Assert.Equal([addedId, originalId], reviewed.SourceEvidence!.Select(source => source.MessageId));
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task ReviewRebuildsTheOverviewAndCompleteLedgerOrFallsBackToOnlyTheLedger(bool invalidOverviewAfterReview)
