@@ -10,6 +10,83 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 public sealed class FullReadTimelineTests
 {
     [Fact]
+    public void ReadingAppearsOnDispatchAndBranchesOnlyWhenASecondBatchExists()
+    {
+        var timeline = new FullReadProgressTimeline();
+        var changes = new List<string?>();
+        timeline.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+        timeline.Apply(Update(FullReadProgressKind.ScopeKnown) with { OriginalMessageTotal = 4000 });
+        timeline.ReportParsedAttachments(380);
+        timeline.Apply(Update(FullReadProgressKind.BatchPrepared, 1, 560000));
+        Assert.False(timeline.ShowFullReadReading);
+        Assert.Null(timeline.FullReadSingleBatch);
+
+        timeline.Apply(Update(FullReadProgressKind.BatchSent, 1));
+        Assert.True(timeline.ShowFullReadReading);
+        Assert.False(timeline.IsFullReadMultiBatch);
+        Assert.Equal("模型阅读", timeline.FullReadReadingTitle);
+        Assert.Equal("预计输入 560,000 token", timeline.FullReadSingleBatch!.InputTokensText);
+        Assert.Contains(nameof(timeline.ShowFullReadReading), changes);
+        Assert.Contains(nameof(timeline.FullReadSingleBatch), changes);
+        timeline.Apply(Update(FullReadProgressKind.BatchCompleted, 1) with { ReportedInputTokens = 421700 });
+        timeline.Apply(Update(FullReadProgressKind.BatchSent, 1));
+        Assert.False(timeline.IsFullReadMultiBatch);
+        Assert.Equal("已读完", timeline.FullReadSingleBatch.StatusText);
+
+        changes.Clear();
+        timeline.Apply(Update(FullReadProgressKind.BatchPrepared, 2));
+        Assert.True(timeline.IsFullReadMultiBatch);
+        Assert.Null(timeline.FullReadSingleBatch);
+        Assert.Equal("分批阅读", timeline.FullReadReadingTitle);
+        Assert.Equal("待发送", timeline.FullReadBatchRows[1].StatusText);
+        Assert.Contains(nameof(timeline.IsFullReadMultiBatch), changes);
+        Assert.Contains(nameof(timeline.FullReadReadingTitle), changes);
+        Assert.False(timeline.HasFullReadFinalBatchTotal);
+    }
+
+    [Fact]
+    public void LocalOnlyCancellationAndSingleReadHistoryRestoreTheirObservedStage()
+    {
+        var local = new FullReadProgressTimeline();
+        local.Apply(Update(FullReadProgressKind.BatchPrepared, 1));
+        local.Apply(Update(FullReadProgressKind.BatchPrepared, 2));
+        local.End(ChatHistoryFullReadEnd.Cancelled);
+        var cancelled = RoundTrip(ChatHistoryCodecTests.Turn() with { FullReadProgress = local.Capture() });
+        Assert.False(cancelled.ShowFullReadReading);
+        Assert.False(cancelled.IsFullReadMultiBatch);
+
+        var single = new FullReadProgressTimeline();
+        single.Apply(Update(FullReadProgressKind.BatchSent, 1));
+        single.Apply(Update(FullReadProgressKind.BatchCompleted, 1) with { ReportedInputTokens = 1050 });
+        single.Apply(Update(FullReadProgressKind.ProducerCompleted));
+        single.End(ChatHistoryFullReadEnd.Completed);
+        var restored = RoundTrip(ChatHistoryCodecTests.Turn() with { FullReadProgress = single.Capture() });
+        Assert.True(restored.ShowFullReadReading);
+        Assert.False(restored.IsFullReadMultiBatch);
+        Assert.Equal("模型阅读", restored.FullReadReadingTitle);
+        Assert.Equal("输入 1,050 token（实测）", restored.FullReadSingleBatch!.InputTokensText);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void CachedResultsRemainVisibleAndLocalSkipsDoNotImplyModelReading(bool reused)
+    {
+        var timeline = new FullReadProgressTimeline();
+        timeline.Apply(Update(FullReadProgressKind.BatchCompleted, 1) with { Reused = reused, SkippedLocally = !reused });
+        timeline.Apply(Update(FullReadProgressKind.ProducerCompleted));
+        timeline.End(ChatHistoryFullReadEnd.Completed);
+        var restored = RoundTrip(ChatHistoryCodecTests.Turn() with { FullReadProgress = timeline.Capture() });
+        foreach (var item in new[] { timeline, restored })
+        {
+            Assert.Equal(reused, item.ShowFullReadReading);
+            Assert.False(item.IsFullReadMultiBatch);
+            Assert.Equal(0, item.LastDispatchedBatch);
+            if (reused) Assert.Equal("已复用", item.FullReadSingleBatch!.StatusText);
+        }
+    }
+
+    [Fact]
     public void TracksOnlyActualDispatchAndWaitsForEofAndVerifiedBatchesBeforeArrangement()
     {
         var timeline = new FullReadProgressTimeline();

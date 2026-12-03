@@ -938,7 +938,7 @@ public sealed partial class MainWindowViewModel
                                 "loading" => "读取所选归档",
                                 "preparing_batches" => "整理阅读材料",
                                 "connecting" => "连接模型",
-                                "waiting_model" when FullReadTimeline.LastDispatchedBatch == 0 => "准备发送首批",
+                                "waiting_model" when FullReadTimeline.LastDispatchedBatch == 0 => "准备发送材料",
                                 "waiting_model" => "等待模型响应",
                                 "dispatched" when firstDispatch => "等待模型响应",
                                 "streaming" => "正在生成",

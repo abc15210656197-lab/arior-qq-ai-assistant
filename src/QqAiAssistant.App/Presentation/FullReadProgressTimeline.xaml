@@ -45,9 +45,6 @@
     </Grid.ColumnDefinitions>
     <Grid.RowDefinitions>
       <RowDefinition Height="Auto"/>
-      <RowDefinition Height="10"/>
-      <RowDefinition Height="Auto"/>
-      <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
       <RowDefinition Height="Auto"/>
     </Grid.RowDefinitions>
@@ -69,144 +66,218 @@
       </TextBlock>
       <TextBlock Grid.Column="1" Style="{StaticResource ProgressCaption}" Text="{Binding FullReadParsedAttachmentText}"/>
     </Grid>
-    <Border Grid.Row="1" Style="{StaticResource RailStroke}"/>
-
-    <Viewbox Grid.Row="2" Width="13" Height="13" VerticalAlignment="Center">
-      <Canvas Width="16" Height="16">
-        <Path Data="M1,8 H15 M3.1,8 C4.9,8 4.9,4.4 7,4.4 H9 C11.1,4.4 11.1,8 12.9,8 M3.1,8 C4.9,8 4.9,11.6 7,11.6 H9 C11.1,11.6 11.1,8 12.9,8"
-              Style="{StaticResource StageIconStroke}"/>
-      </Canvas>
-    </Viewbox>
-    <Grid x:Name="ReadingStageRow" Grid.Row="2" Grid.Column="2" MinHeight="22">
+    <Grid Grid.Row="1" Grid.ColumnSpan="3"
+          Visibility="{Binding ShowFullReadReading, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">
       <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="22"/>
+        <ColumnDefinition Width="10"/>
         <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
       </Grid.ColumnDefinitions>
-      <WrapPanel VerticalAlignment="Center">
-        <TextBlock Text="分批阅读" Style="{StaticResource StageText}"/>
-        <TextBlock Text="{Binding FullReadFinalBatchTotalText}" Style="{StaticResource ProgressCaption}" Margin="8,0,0,0"
-                   Visibility="{Binding HasFullReadFinalBatchTotal, Converter={StaticResource BooleanVisibility}}"/>
-      </WrapPanel>
-      <TextBlock Grid.Column="1" Text="{Binding FullReadSentBatchesText}" Style="{StaticResource ProgressCaption}"
-                 AutomationProperties.LiveSetting="Polite"/>
-    </Grid>
-
-    <Border Grid.Row="3" Style="{StaticResource RailStroke}" Margin="0,-2,0,0"
-            Visibility="{Binding HasFullReadBatchRows, Converter={StaticResource BooleanVisibility}}"/>
-    <Grid Grid.Row="3" Grid.Column="2" Margin="0,0,16,7">
       <Grid.RowDefinitions>
+        <RowDefinition Height="10"/>
+        <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
         <RowDefinition Height="Auto"/>
       </Grid.RowDefinitions>
-      <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="*"/>
-        <ColumnDefinition Width="Auto"/>
-      </Grid.ColumnDefinitions>
-      <TextBlock Text="{Binding FullReadOriginalMessagesText}" Style="{StaticResource ProgressCaption}" TextWrapping="Wrap"/>
-      <TextBlock Grid.Column="1" Text="{Binding FullReadMessagePercentText}"
-                 Style="{StaticResource ProgressCaption}" Foreground="{StaticResource BrandGoldInkBrush}" Margin="8,0,0,0"
-                 Visibility="{Binding HasFullReadMessageTotal, Converter={StaticResource BooleanVisibility}}"/>
-      <ProgressBar x:Name="MessageRatioBar" Grid.Row="1" Grid.ColumnSpan="2" Height="3" Margin="0,4,0,0"
-                   Maximum="100" Value="{Binding FullReadMessageProgressValue, Mode=OneWay}"
-                   AutomationProperties.Name="已发送的原消息比例"
-                   Visibility="{Binding HasFullReadMessageTotal, Converter={StaticResource BooleanVisibility}}">
-        <ProgressBar.Template>
-          <ControlTemplate TargetType="ProgressBar">
-            <Grid x:Name="PART_Track">
-              <Border Background="{StaticResource AcademicGoldLine}" CornerRadius="1.5"/>
-              <Border x:Name="PART_Indicator" Background="{StaticResource AcademicGoldFrame}" CornerRadius="1.5"
-                      HorizontalAlignment="Left"/>
-            </Grid>
-          </ControlTemplate>
-        </ProgressBar.Template>
-      </ProgressBar>
+      <Border Style="{StaticResource RailStroke}"/>
+
+      <Viewbox Grid.Row="1" Width="13" Height="13" VerticalAlignment="Center">
+        <Canvas Width="16" Height="16">
+          <Path>
+            <Path.Style>
+              <Style TargetType="Path" BasedOn="{StaticResource StageIconStroke}">
+                <Setter Property="Data" Value="{Binding Source=Read, Converter={StaticResource StageIcon}}"/>
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding IsFullReadMultiBatch}" Value="True">
+                    <Setter Property="Data"
+                            Value="M1,8 H15 M3.1,8 C4.9,8 4.9,4.4 7,4.4 H9 C11.1,4.4 11.1,8 12.9,8 M3.1,8 C4.9,8 4.9,11.6 7,11.6 H9 C11.1,11.6 11.1,8 12.9,8"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </Path.Style>
+          </Path>
+        </Canvas>
+      </Viewbox>
+      <Grid x:Name="ReadingStageRow" Grid.Row="1" Grid.Column="2" MinHeight="22">
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <WrapPanel VerticalAlignment="Center">
+          <TextBlock Text="{Binding FullReadReadingTitle}" Style="{StaticResource StageText}"/>
+          <TextBlock Text="{Binding FullReadFinalBatchTotalText}" Margin="8,0,0,0">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock" BasedOn="{StaticResource ProgressCaption}">
+                <Setter Property="Visibility" Value="Collapsed"/>
+                <Style.Triggers>
+                  <MultiDataTrigger>
+                    <MultiDataTrigger.Conditions>
+                      <Condition Binding="{Binding IsFullReadMultiBatch}" Value="True"/>
+                      <Condition Binding="{Binding HasFullReadFinalBatchTotal}" Value="True"/>
+                    </MultiDataTrigger.Conditions>
+                    <Setter Property="Visibility" Value="Visible"/>
+                  </MultiDataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+          <TextBlock Text="{Binding FullReadSingleBatch.InputTokensText}" Margin="8,0,0,0">
+            <TextBlock.Style>
+              <Style TargetType="TextBlock" BasedOn="{StaticResource ProgressCaption}">
+                <Style.Triggers>
+                  <DataTrigger Binding="{Binding IsFullReadMultiBatch}" Value="True">
+                    <Setter Property="Visibility" Value="Collapsed"/>
+                  </DataTrigger>
+                </Style.Triggers>
+              </Style>
+            </TextBlock.Style>
+          </TextBlock>
+        </WrapPanel>
+        <TextBlock Grid.Column="1" Text="{Binding FullReadSentBatchesText}" Style="{StaticResource ProgressCaption}"
+                   Visibility="{Binding IsFullReadMultiBatch, Converter={StaticResource BooleanVisibility}}"
+                   AutomationProperties.LiveSetting="Polite"/>
+        <TextBlock Grid.Column="1" AutomationProperties.LiveSetting="Polite">
+          <TextBlock.Style>
+            <Style TargetType="TextBlock" BasedOn="{StaticResource ProgressCaption}">
+              <Style.Triggers>
+                <DataTrigger Binding="{Binding IsFullReadMultiBatch}" Value="True">
+                  <Setter Property="Visibility" Value="Collapsed"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding FullReadSingleBatch.IsActive}" Value="True">
+                  <Setter Property="Foreground" Value="{StaticResource BrandGoldInkBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding FullReadSingleBatch.IsTerminal}" Value="True">
+                  <Setter Property="Foreground" Value="{StaticResource ReadFailedBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding FullReadSingleBatch.IsComplete}" Value="True">
+                  <Setter Property="Foreground" Value="{StaticResource ReadReceiptBrush}"/>
+                </DataTrigger>
+              </Style.Triggers>
+            </Style>
+          </TextBlock.Style>
+          <p:AiLoadingStepTitle Text="{Binding FullReadSingleBatch.StatusText, Mode=OneWay}"
+                                IsActive="{Binding FullReadSingleBatch.IsActive}"/>
+        </TextBlock>
+      </Grid>
+
+      <Border Grid.Row="2" Style="{StaticResource RailStroke}" Margin="0,-2,0,0"
+              Visibility="{Binding IsFullReadMultiBatch, Converter={StaticResource BooleanVisibility}}"/>
+      <Grid Grid.Row="2" Grid.Column="2" Margin="0,0,16,7">
+        <Grid.RowDefinitions>
+          <RowDefinition Height="Auto"/>
+          <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+        <Grid.ColumnDefinitions>
+          <ColumnDefinition Width="*"/>
+          <ColumnDefinition Width="Auto"/>
+        </Grid.ColumnDefinitions>
+        <TextBlock Text="{Binding FullReadOriginalMessagesText}" Style="{StaticResource ProgressCaption}" TextWrapping="Wrap"/>
+        <TextBlock Grid.Column="1" Text="{Binding FullReadMessagePercentText}"
+                   Style="{StaticResource ProgressCaption}" Foreground="{StaticResource BrandGoldInkBrush}" Margin="8,0,0,0"
+                   Visibility="{Binding HasFullReadMessageTotal, Converter={StaticResource BooleanVisibility}}"/>
+        <ProgressBar x:Name="MessageRatioBar" Grid.Row="1" Grid.ColumnSpan="2" Height="3" Margin="0,4,0,0"
+                     Maximum="100" Value="{Binding FullReadMessageProgressValue, Mode=OneWay}"
+                     AutomationProperties.Name="已发送的原消息比例"
+                     Visibility="{Binding HasFullReadMessageTotal, Converter={StaticResource BooleanVisibility}}">
+          <ProgressBar.Template>
+            <ControlTemplate TargetType="ProgressBar">
+              <Grid x:Name="PART_Track">
+                <Border Background="{StaticResource AcademicGoldLine}" CornerRadius="1.5"/>
+                <Border x:Name="PART_Indicator" Background="{StaticResource AcademicGoldFrame}" CornerRadius="1.5"
+                        HorizontalAlignment="Left"/>
+              </Grid>
+            </ControlTemplate>
+          </ProgressBar.Template>
+        </ProgressBar>
+      </Grid>
+
+      <StackPanel Grid.Row="3" Grid.ColumnSpan="3"
+                  Visibility="{Binding IsFullReadMultiBatch, Converter={StaticResource BooleanVisibility}}">
+        <TextBlock Text="{Binding FullReadOmittedBatchesText}" Style="{StaticResource ProgressCaption}"
+                   Margin="32,0,0,4" Visibility="{Binding HasFullReadOmittedBatches, Converter={StaticResource BooleanVisibility}}"/>
+        <ItemsControl x:Name="BatchRows" ItemsSource="{Binding FullReadBatchRows}" MaxHeight="230" Focusable="False"
+                      Visibility="{Binding HasFullReadBatchRows, Converter={StaticResource BooleanVisibility}}"
+                      VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
+                      VirtualizingPanel.ScrollUnit="Pixel" AutomationProperties.Name="分批阅读记录">
+          <ItemsControl.Template>
+            <ControlTemplate TargetType="ItemsControl">
+              <ScrollViewer x:Name="BatchScroll" CanContentScroll="True" Focusable="True"
+                            FocusVisualStyle="{StaticResource DisclosureKeyboardFocus}"
+                            VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                            AutomationProperties.Name="分批阅读记录" ScrollChanged="BatchScroll_OnScrollChanged"
+                            PreviewMouseWheel="BatchScroll_OnPreviewMouseWheel">
+                <ItemsPresenter/>
+              </ScrollViewer>
+            </ControlTemplate>
+          </ItemsControl.Template>
+          <ItemsControl.ItemsPanel>
+            <ItemsPanelTemplate>
+              <VirtualizingStackPanel/>
+            </ItemsPanelTemplate>
+          </ItemsControl.ItemsPanel>
+          <ItemsControl.ItemTemplate>
+            <DataTemplate>
+              <Grid MinHeight="32">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="22"/>
+                  <ColumnDefinition Width="10"/>
+                  <ColumnDefinition Width="*"/>
+                  <ColumnDefinition Width="16"/>
+                </Grid.ColumnDefinitions>
+                <Border Style="{StaticResource RailStroke}"/>
+                <Path Grid.ColumnSpan="2" Data="M11,0 Q11,4 16,4 H32" Width="32" Height="5"
+                      Margin="0,-5,0,0" VerticalAlignment="Center" HorizontalAlignment="Left"
+                      Stroke="{StaticResource AcademicGoldLine}" StrokeThickness="1.2" IsHitTestVisible="False"/>
+                <Border x:Name="BatchSurface" Grid.Column="2" BorderBrush="{StaticResource AcademicGoldLine}"
+                        BorderThickness="1" CornerRadius="6" Margin="0,2" Padding="8,4">
+                  <Grid>
+                    <Grid.ColumnDefinitions>
+                      <ColumnDefinition Width="18"/>
+                      <ColumnDefinition Width="79"/>
+                      <ColumnDefinition Width="*"/>
+                      <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Viewbox Width="12.5" Height="12.5" HorizontalAlignment="Left">
+                      <Canvas Width="16" Height="16">
+                        <Path Data="{Binding Source=Read, Converter={StaticResource StageIcon}}" Style="{StaticResource StageIconStroke}"/>
+                      </Canvas>
+                    </Viewbox>
+                    <TextBlock Grid.Column="1" Style="{StaticResource StageText}" FontSize="12.5">
+                      <p:AiLoadingStepTitle Text="{Binding BatchText, Mode=OneWay}" IsActive="{Binding IsActive}"
+                                            Foreground="{StaticResource InkBrush}"/>
+                    </TextBlock>
+                    <TextBlock Grid.Column="2" Text="{Binding InputTokensText}" Style="{StaticResource ProgressCaption}"
+                               TextTrimming="CharacterEllipsis" ToolTip="{Binding InputTokensText}" Margin="0,0,6,0"/>
+                    <TextBlock x:Name="BatchState" Grid.Column="3" Text="{Binding StatusText}" Style="{StaticResource ProgressCaption}"/>
+                  </Grid>
+                </Border>
+                <Path x:Name="BatchReturnStroke" Grid.Column="3" Data="M0,0 H8 Q12,0 12,4"
+                      Width="13" Height="5" Margin="0,4,0,0" VerticalAlignment="Center" HorizontalAlignment="Left"
+                      StrokeThickness="1.2" Stroke="{StaticResource ReadReceiptBrush}" Opacity="0.74"
+                      Visibility="Collapsed" IsHitTestVisible="False"/>
+              </Grid>
+              <DataTemplate.Triggers>
+                <DataTrigger Binding="{Binding IsActive}" Value="True">
+                  <Setter TargetName="BatchState" Property="Foreground" Value="{StaticResource BrandGoldInkBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsTerminal}" Value="True">
+                  <Setter TargetName="BatchState" Property="Foreground" Value="{StaticResource ReadFailedBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding IsComplete}" Value="True">
+                  <Setter TargetName="BatchSurface" Property="BorderBrush" Value="{StaticResource ReadReceiptEdge}"/>
+                  <Setter TargetName="BatchState" Property="Foreground" Value="{StaticResource ReadReceiptBrush}"/>
+                </DataTrigger>
+                <DataTrigger Binding="{Binding HasModelReceipt}" Value="True">
+                  <Setter TargetName="BatchReturnStroke" Property="Visibility" Value="Visible"/>
+                </DataTrigger>
+              </DataTemplate.Triggers>
+            </DataTemplate>
+          </ItemsControl.ItemTemplate>
+        </ItemsControl>
+      </StackPanel>
     </Grid>
 
-    <StackPanel Grid.Row="4" Grid.ColumnSpan="3">
-      <TextBlock Text="{Binding FullReadOmittedBatchesText}" Style="{StaticResource ProgressCaption}"
-                 Margin="32,0,0,4" Visibility="{Binding HasFullReadOmittedBatches, Converter={StaticResource BooleanVisibility}}"/>
-      <ItemsControl x:Name="BatchRows" ItemsSource="{Binding FullReadBatchRows}" MaxHeight="230" Focusable="False"
-                    Visibility="{Binding HasFullReadBatchRows, Converter={StaticResource BooleanVisibility}}"
-                    VirtualizingPanel.IsVirtualizing="True" VirtualizingPanel.VirtualizationMode="Recycling"
-                    VirtualizingPanel.ScrollUnit="Pixel" AutomationProperties.Name="分批阅读记录">
-        <ItemsControl.Template>
-          <ControlTemplate TargetType="ItemsControl">
-            <ScrollViewer x:Name="BatchScroll" CanContentScroll="True" Focusable="True"
-                          FocusVisualStyle="{StaticResource DisclosureKeyboardFocus}"
-                          VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
-                          AutomationProperties.Name="分批阅读记录" ScrollChanged="BatchScroll_OnScrollChanged"
-                          PreviewMouseWheel="BatchScroll_OnPreviewMouseWheel">
-              <ItemsPresenter/>
-            </ScrollViewer>
-          </ControlTemplate>
-        </ItemsControl.Template>
-        <ItemsControl.ItemsPanel>
-          <ItemsPanelTemplate>
-            <VirtualizingStackPanel/>
-          </ItemsPanelTemplate>
-        </ItemsControl.ItemsPanel>
-        <ItemsControl.ItemTemplate>
-          <DataTemplate>
-            <Grid MinHeight="32">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="22"/>
-                <ColumnDefinition Width="10"/>
-                <ColumnDefinition Width="*"/>
-                <ColumnDefinition Width="16"/>
-              </Grid.ColumnDefinitions>
-              <Border Style="{StaticResource RailStroke}"/>
-              <Path Grid.ColumnSpan="2" Data="M11,0 Q11,4 16,4 H32" Width="32" Height="5"
-                    Margin="0,-5,0,0" VerticalAlignment="Center" HorizontalAlignment="Left"
-                    Stroke="{StaticResource AcademicGoldLine}" StrokeThickness="1.2" IsHitTestVisible="False"/>
-              <Border x:Name="BatchSurface" Grid.Column="2" BorderBrush="{StaticResource AcademicGoldLine}"
-                      BorderThickness="1" CornerRadius="6" Margin="0,2" Padding="8,4">
-                <Grid>
-                  <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="18"/>
-                    <ColumnDefinition Width="79"/>
-                    <ColumnDefinition Width="*"/>
-                    <ColumnDefinition Width="Auto"/>
-                  </Grid.ColumnDefinitions>
-                  <Viewbox Width="12.5" Height="12.5" HorizontalAlignment="Left">
-                    <Canvas Width="16" Height="16">
-                      <Path Data="{Binding Source=Read, Converter={StaticResource StageIcon}}" Style="{StaticResource StageIconStroke}"/>
-                    </Canvas>
-                  </Viewbox>
-                  <TextBlock Grid.Column="1" Style="{StaticResource StageText}" FontSize="12.5">
-                    <p:AiLoadingStepTitle Text="{Binding BatchText, Mode=OneWay}" IsActive="{Binding IsActive}"
-                                          Foreground="{StaticResource InkBrush}"/>
-                  </TextBlock>
-                  <TextBlock Grid.Column="2" Text="{Binding InputTokensText}" Style="{StaticResource ProgressCaption}"
-                             TextTrimming="CharacterEllipsis" ToolTip="{Binding InputTokensText}" Margin="0,0,6,0"/>
-                  <TextBlock x:Name="BatchState" Grid.Column="3" Text="{Binding StatusText}" Style="{StaticResource ProgressCaption}"/>
-                </Grid>
-              </Border>
-              <Path x:Name="BatchReturnStroke" Grid.Column="3" Data="M0,0 H8 Q12,0 12,4"
-                    Width="13" Height="5" Margin="0,4,0,0" VerticalAlignment="Center" HorizontalAlignment="Left"
-                    StrokeThickness="1.2" Stroke="{StaticResource ReadReceiptBrush}" Opacity="0.74"
-                    Visibility="Collapsed" IsHitTestVisible="False"/>
-            </Grid>
-            <DataTemplate.Triggers>
-              <DataTrigger Binding="{Binding IsActive}" Value="True">
-                <Setter TargetName="BatchState" Property="Foreground" Value="{StaticResource BrandGoldInkBrush}"/>
-              </DataTrigger>
-              <DataTrigger Binding="{Binding IsTerminal}" Value="True">
-                <Setter TargetName="BatchState" Property="Foreground" Value="{StaticResource ReadFailedBrush}"/>
-              </DataTrigger>
-              <DataTrigger Binding="{Binding IsComplete}" Value="True">
-                <Setter TargetName="BatchSurface" Property="BorderBrush" Value="{StaticResource ReadReceiptEdge}"/>
-                <Setter TargetName="BatchState" Property="Foreground" Value="{StaticResource ReadReceiptBrush}"/>
-              </DataTrigger>
-              <DataTrigger Binding="{Binding HasModelReceipt}" Value="True">
-                <Setter TargetName="BatchReturnStroke" Property="Visibility" Value="Visible"/>
-              </DataTrigger>
-            </DataTemplate.Triggers>
-          </DataTemplate>
-        </ItemsControl.ItemTemplate>
-      </ItemsControl>
-    </StackPanel>
-
-    <Grid x:Name="ArrangementStageRow" Grid.Row="5" Grid.ColumnSpan="3"
+    <Grid x:Name="ArrangementStageRow" Grid.Row="2" Grid.ColumnSpan="3"
           Visibility="{Binding ShowFullReadArrangement, Converter={StaticResource BooleanVisibility}}">
       <Grid.RowDefinitions>
         <RowDefinition Height="9"/>

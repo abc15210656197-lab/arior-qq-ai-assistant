@@ -12,6 +12,7 @@ public sealed class FullReadProgressTimeline : ObservableObject
     private bool _producerCompleted;
     private int _parsedAttachments;
     private int _lastDispatchedBatch;
+    private bool _hasReadingResult;
     private int _sentOriginalMessages;
     private int? _originalMessageTotal;
     private ChatHistoryFullReadEnd? _end;
@@ -36,6 +37,13 @@ public sealed class FullReadProgressTimeline : ObservableObject
         : $"已发送至第 {_lastDispatchedBatch:N0} 批";
     public ReadOnlyObservableCollection<FullReadBatchProgressRow> FullReadBatchRows { get; }
     public bool HasFullReadBatchRows => _batches.Count != 0;
+    public bool ShowFullReadReading => _lastDispatchedBatch > 0 || _hasReadingResult;
+    public bool IsFullReadMultiBatch => ShowFullReadReading && (_lastDispatchedBatch > 1 ||
+        _omittedBatches > 0 || (_batches.Count > 0 && _batches[^1].BatchIndex > 1));
+    public string FullReadReadingTitle => IsFullReadMultiBatch ? "分批阅读" :
+        _lastDispatchedBatch > 0 ? "模型阅读" : "阅读记录";
+    public FullReadBatchProgressRow? FullReadSingleBatch =>
+        ShowFullReadReading && !IsFullReadMultiBatch && _batches.Count == 1 ? _batches[0] : null;
     public bool HasFullReadFinalBatchTotal => _producerCompleted && (_batches.Count != 0 || _omittedBatches != 0);
     public string FullReadFinalBatchTotalText => HasFullReadFinalBatchTotal ? $"共 {_batches.Count + _omittedBatches:N0} 批" : string.Empty;
     public bool HasFullReadMessageTotal => _originalMessageTotal.HasValue;
@@ -97,15 +105,27 @@ public sealed class FullReadProgressTimeline : ObservableObject
             case FullReadProgressKind.BatchCompleted:
             case FullReadProgressKind.BatchFailed:
                 if (update.BatchIndex <= 0) break;
+                var showedReading = ShowFullReadReading;
+                var wasMultiBatch = IsFullReadMultiBatch;
+                var previousTitle = FullReadReadingTitle;
                 UpdateBatch(update);
-                if (kind != FullReadProgressKind.BatchSent) break;
-                if (update.BatchIndex > _lastDispatchedBatch)
+                if (kind == FullReadProgressKind.BatchCompleted && !update.SkippedLocally)
+                    _hasReadingResult = true;
+                if (kind == FullReadProgressKind.BatchSent && update.BatchIndex > _lastDispatchedBatch)
                     SetProperty(ref _lastDispatchedBatch, update.BatchIndex, nameof(FullReadSentBatchesText));
-                if (update.SentOriginalMessageCount > _sentOriginalMessages)
+                if (kind == FullReadProgressKind.BatchSent && update.SentOriginalMessageCount > _sentOriginalMessages)
                 {
                     _sentOriginalMessages = update.SentOriginalMessageCount;
                     NotifyMessageProgressChanged();
                 }
+                if (showedReading != ShowFullReadReading)
+                    OnPropertyChanged(nameof(ShowFullReadReading));
+                if (wasMultiBatch != IsFullReadMultiBatch)
+                    OnPropertyChanged(nameof(IsFullReadMultiBatch));
+                if (previousTitle != FullReadReadingTitle)
+                    OnPropertyChanged(nameof(FullReadReadingTitle));
+                if (showedReading != ShowFullReadReading || wasMultiBatch != IsFullReadMultiBatch)
+                    OnPropertyChanged(nameof(FullReadSingleBatch));
                 break;
             case FullReadProgressKind.ArrangementStarted:
                 if (!_producerCompleted || _batches.Any(row => !row.IsComplete)) break;
@@ -177,6 +197,8 @@ public sealed class FullReadProgressTimeline : ObservableObject
             _producerCompleted = snapshot.ProducerCompleted,
             _parsedAttachments = snapshot.ParsedAttachments,
             _lastDispatchedBatch = snapshot.LastDispatchedBatch,
+            _hasReadingResult = snapshot.Batches.Any(batch =>
+                batch.State is ChatHistoryFullReadBatchState.Completed or ChatHistoryFullReadBatchState.Reused),
             _sentOriginalMessages = snapshot.SentOriginalMessages,
             _originalMessageTotal = snapshot.OriginalMessageTotal,
             _arrangementStarted = snapshot.ArrangementStarted,

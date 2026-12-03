@@ -1333,8 +1333,19 @@
                   </WrapPanel.Style>
                   <TextBlock Text="{Binding FullReadTimeline.FullReadParsedAttachmentText}" FontSize="12"
                              Foreground="{StaticResource MutedInkBrush}" Margin="0,0,12,0"/>
-                  <TextBlock Text="{Binding FullReadTimeline.FullReadSentBatchesText}" FontSize="12"
-                             Foreground="{StaticResource MutedInkBrush}" AutomationProperties.LiveSetting="Polite"/>
+                  <TextBlock FontSize="12" Foreground="{StaticResource MutedInkBrush}" AutomationProperties.LiveSetting="Polite"
+                             Visibility="{Binding FullReadTimeline.ShowFullReadReading, Converter={StaticResource BooleanVisibility}}">
+                    <TextBlock.Style>
+                      <Style TargetType="TextBlock">
+                        <Setter Property="Text" Value="{Binding FullReadTimeline.FullReadOriginalMessagesText}"/>
+                        <Style.Triggers>
+                          <DataTrigger Binding="{Binding FullReadTimeline.IsFullReadMultiBatch}" Value="True">
+                            <Setter Property="Text" Value="{Binding FullReadTimeline.FullReadSentBatchesText}"/>
+                          </DataTrigger>
+                        </Style.Triggers>
+                      </Style>
+                    </TextBlock.Style>
+                  </TextBlock>
                 </WrapPanel>
                 <TextBlock Text="{Binding AiStageLabel}" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
                            Margin="33,2,0,0" TextWrapping="Wrap">
