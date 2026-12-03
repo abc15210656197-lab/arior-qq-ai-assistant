@@ -146,6 +146,8 @@ public sealed partial class MainWindowViewModel
 
     private void RecordAiFailure(string question, string message, bool cancelled = false)
     {
+        if (ShowFullReadProgress)
+            FullReadTimeline.End(cancelled ? ChatHistoryFullReadEnd.Cancelled : ChatHistoryFullReadEnd.Failed);
         var elapsed = _aiStopwatch?.Elapsed ?? TimeSpan.Zero;
         _lastAiFailureQuestion = question ?? string.Empty;
         _lastAiFailureHeading = cancelled ? "本次提问已中断" : "本次提问未完成";
@@ -355,8 +357,10 @@ public sealed partial class MainWindowViewModel
         try { account = _chatHistoryStore?.AccountId; }
         catch { ReportHistoryFailure(); }
         var elapsed = _aiStopwatch?.Elapsed ?? TimeSpan.Zero;
-        var processingSteps = _aiLoadingTrail.CaptureCompletedSnapshot(elapsed,
-            string.IsNullOrWhiteSpace(modelLabel) ? "已完成本次处理" : $"已完成：{modelLabel}");
+        var fullReadProgress = fullRead is null ? null : CaptureFullReadTimeline(
+            fullRead.Completion.Status == AiCompletionStatus.Completed ? ChatHistoryFullReadEnd.Completed : ChatHistoryFullReadEnd.Failed);
+        var processingSteps = fullReadProgress is null ? _aiLoadingTrail.CaptureCompletedSnapshot(elapsed,
+            string.IsNullOrWhiteSpace(modelLabel) ? "已完成本次处理" : $"已完成：{modelLabel}") : null;
         // A card is authorized by the explicit mention in this request, not by its chat range.
         var hasMentionedCards = referencedAcademicItems is { Count: > 0 };
         var carriesAcademicContext = isAcademicChatContext && sources is not { Count: > 0 };
@@ -387,7 +391,8 @@ public sealed partial class MainWindowViewModel
             TokenUsage = _answerTokenUsage,
             ModelRequests = _answerModelRequests,
             UsageReportedRequests = _answerUsageRequests,
-            ProcessingSteps = processingSteps
+            ProcessingSteps = processingSteps,
+            FullReadProgress = fullReadProgress
         };
         completed.RequestCompletionEntrance();
         ClearLastAiFailure();

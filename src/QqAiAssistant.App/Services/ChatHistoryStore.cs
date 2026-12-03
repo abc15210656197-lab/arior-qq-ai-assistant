@@ -31,6 +31,41 @@ public sealed record ChatHistoryProcessingStep(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Detail = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Elapsed = null);
 
+internal enum ChatHistoryFullReadEnd { Completed, Cancelled, Failed }
+internal enum ChatHistoryFullReadBatchState { Prepared, Sent, Completed, Reused, Failed, Cancelled, SkippedLocally, Interrupted }
+
+internal sealed record ChatHistoryFullReadBatch(int Index, ChatHistoryFullReadBatchState State,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? EstimatedInputTokens,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] long? ReportedInputTokens);
+
+internal sealed record ChatHistoryFullReadProgress(ChatHistoryFullReadEnd End, bool ProducerCompleted,
+    int ParsedAttachments, int LastDispatchedBatch, int SentOriginalMessages, int? OriginalMessageTotal,
+    bool ArrangementStarted, int OmittedBatches, ChatHistoryFullReadBatch[] Batches)
+{
+    internal const int MaximumBatches = 2048;
+
+    internal bool IsValid()
+    {
+        if (!Enum.IsDefined(End) || ParsedAttachments < 0 || LastDispatchedBatch < 0 || SentOriginalMessages < 0 ||
+            OriginalMessageTotal is < 0 || SentOriginalMessages > OriginalMessageTotal ||
+            ArrangementStarted && !ProducerCompleted || OmittedBatches < 0 ||
+            Batches is null || Batches.Length > MaximumBatches || OmittedBatches > int.MaxValue - Batches.Length)
+            return false;
+        var previousIndex = 0;
+        foreach (var row in Batches)
+        {
+            if (row is null || row.Index <= previousIndex || row.EstimatedInputTokens is < 0 ||
+                row.ReportedInputTokens is < 0 || row.ReportedInputTokens.HasValue && row.State != ChatHistoryFullReadBatchState.Completed ||
+                row.State is not (ChatHistoryFullReadBatchState.Completed or ChatHistoryFullReadBatchState.Reused or
+                    ChatHistoryFullReadBatchState.Failed or ChatHistoryFullReadBatchState.Cancelled or
+                    ChatHistoryFullReadBatchState.SkippedLocally or ChatHistoryFullReadBatchState.Interrupted))
+                return false;
+            previousIndex = row.Index;
+        }
+        return true;
+    }
+}
+
 public sealed record ChatHistoryTurn(string TurnId, string Question, string Answer, string Citations,
     string EvidenceNotice, string ModelLabel, AiEvidence[] Sources, ChatHistoryScope? Scope,
     DateTimeOffset StartedAtUtc, DateTimeOffset? CompletedAtUtc, long ElapsedTicks, AiTokenUsage? TokenUsage,
@@ -49,6 +84,9 @@ public sealed record ChatHistoryTurn(string TurnId, string Question, string Answ
     public ChatHistoryScope? ContextScope { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ChatHistoryProcessingStep[]? ProcessingSteps { get; init; }
+    // Stored beside the version-1 turn payload so installed older clients can still read history.
+    [JsonIgnore]
+    internal ChatHistoryFullReadProgress? FullReadProgress { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FullReadAnswerDraft? AnswerDraft { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -116,16 +154,16 @@ public sealed class EncryptedArchiveChatHistoryStore(EncryptedMessageArchive arc
         var page = _archive.ReadChatHistoryTurns(AccountId, sessionId, beforeSequence, count);
         return new(page.Turns.Select(item =>
         {
-            var turn = ChatHistoryCodec.Decode(item.Payload, AccountId);
+            var turn = ChatHistoryCodec.Decode(item.Payload, AccountId, item.ProgressPayload);
             if (turn.TurnId != item.TurnId) throw new InvalidDataException("Chat turn identity mismatch.");
             return turn;
         }).ToArray(), page.OlderSequence);
     }
     public void SaveTurn(ChatHistorySession session, ChatHistoryTurn turn)
     {
-        var payload = ChatHistoryCodec.Encode(turn, AccountId);
+        var (payload, progress) = ChatHistoryCodec.EncodeWithProgress(turn, AccountId);
         _archive.SaveChatHistoryTurn(AccountId, session.SessionId, session.Title, session.CreatedAtUtc,
-            session.UpdatedAtUtc, turn.TurnId, payload);
+            session.UpdatedAtUtc, turn.TurnId, payload, progress);
     }
 }
 
@@ -138,6 +176,26 @@ internal static class ChatHistoryCodec
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         MaxDepth = 32
     };
+
+    internal static (string Payload, string? ProgressPayload) EncodeWithProgress(ChatHistoryTurn turn, string accountId)
+    {
+        var payload = Encode(turn, accountId);
+        if (turn.FullReadProgress is not { } progress || !IsValidProgress(progress, turn.Status)) return (payload, null);
+
+        var maximum = Math.Min(EncryptedMessageArchive.MaximumChatTurnProgressBytes,
+            EncryptedMessageArchive.MaximumChatTurnBytes - Encoding.UTF8.GetByteCount(payload));
+        var details = JsonSerializer.Serialize(progress, Options);
+        if (Encoding.UTF8.GetByteCount(details) <= maximum) return (payload, details);
+
+        // The existing answer and its presentation take priority when a turn is near the size limit.
+        var summary = JsonSerializer.Serialize(progress with
+        {
+            Batches = [],
+            OmittedBatches = progress.OmittedBatches + progress.Batches.Length
+        }, Options);
+        return (payload, Encoding.UTF8.GetByteCount(summary) <= maximum ? summary : null);
+    }
+
     internal static string Encode(ChatHistoryTurn turn, string accountId)
     {
         Validate(turn, accountId);
@@ -162,7 +220,7 @@ internal static class ChatHistoryCodec
             throw new InvalidDataException("Chat history turn exceeds its storage budget.");
         return json;
     }
-    internal static ChatHistoryTurn Decode(string json, string accountId)
+    internal static ChatHistoryTurn Decode(string json, string accountId, string? progressPayload = null)
     {
         if (Encoding.UTF8.GetByteCount(json) > EncryptedMessageArchive.MaximumChatTurnBytes)
             throw new InvalidDataException("Chat history turn exceeds its read budget.");
@@ -170,7 +228,19 @@ internal static class ChatHistoryCodec
         if (envelope.SchemaVersion != 1 || envelope.Turn is null) throw new InvalidDataException("Unsupported chat history version.");
         var turn = envelope.Turn;
         Validate(turn, accountId);
-        return DropInvalidAnswerDraft(turn);
+        return DropInvalidAnswerDraft(turn with { FullReadProgress = DecodeProgress(progressPayload, turn.Status) });
+    }
+
+    private static ChatHistoryFullReadProgress? DecodeProgress(string? payload, ChatHistoryTurnStatus status)
+    {
+        if (payload is null || Encoding.UTF8.GetByteCount(payload) > EncryptedMessageArchive.MaximumChatTurnProgressBytes)
+            return null;
+        try
+        {
+            var progress = JsonSerializer.Deserialize<ChatHistoryFullReadProgress>(payload, Options);
+            return progress is not null && IsValidProgress(progress, status) ? progress : null;
+        }
+        catch (JsonException) { return null; }
     }
 
     private static ChatHistoryTurn DropInvalidAnswerDraft(ChatHistoryTurn turn)
@@ -265,4 +335,8 @@ internal static class ChatHistoryCodec
                 (step.Elapsed is not null && (step.Elapsed.Length > 32 || step.Elapsed.Contains('\0'))))))
             throw new InvalidDataException("Invalid chat history processing steps.");
     }
+
+    private static bool IsValidProgress(ChatHistoryFullReadProgress progress, ChatHistoryTurnStatus status) =>
+        status != ChatHistoryTurnStatus.Pending && progress.IsValid() &&
+        (status != ChatHistoryTurnStatus.Interrupted || progress.End != ChatHistoryFullReadEnd.Completed);
 }

@@ -6,7 +6,10 @@ namespace QqAiAssistant.Platform.Windows.Storage;
 
 public sealed record ArchiveChatSession(string SessionId, string Title, DateTimeOffset CreatedAtUtc,
     DateTimeOffset UpdatedAtUtc, long TurnCount);
-public sealed record ArchiveChatTurn(long Sequence, string TurnId, string Payload);
+public sealed record ArchiveChatTurn(long Sequence, string TurnId, string Payload)
+{
+    public string? ProgressPayload { get; init; }
+}
 public sealed record ArchiveChatTurnPage(IReadOnlyList<ArchiveChatTurn> Turns, long? OlderSequence);
 
 /// <summary>
@@ -20,6 +23,7 @@ public sealed class ChatHistoryLimitException()
 public sealed partial class EncryptedMessageArchive
 {
     public const int MaximumChatTurnBytes = 4 * 1024 * 1024;
+    public const int MaximumChatTurnProgressBytes = 256 * 1024;
     public const long MaximumChatHistoryBytes = 256L * 1024 * 1024;
 
     private void InitializeChatHistory()
@@ -28,11 +32,23 @@ public sealed partial class EncryptedMessageArchive
         _connection.Execute("CREATE INDEX IF NOT EXISTS chat_sessions_account_updated ON chat_sessions(account_id,updated_ticks DESC,session_id)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS chat_turns(sequence INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES chat_sessions(session_id), turn_id TEXT NOT NULL, payload TEXT NOT NULL, payload_bytes INTEGER NOT NULL, UNIQUE(session_id,turn_id))");
         _connection.Execute("CREATE INDEX IF NOT EXISTS chat_turns_session_sequence ON chat_turns(session_id,sequence DESC)");
+        _connection.Execute("CREATE TABLE IF NOT EXISTS chat_turn_progress(turn_sequence INTEGER PRIMARY KEY REFERENCES chat_turns(sequence) ON DELETE CASCADE, payload TEXT NOT NULL, payload_bytes INTEGER NOT NULL)");
+        // An older client can update the original turn without writing a corresponding progress record.
+        _connection.Execute("""
+            CREATE TRIGGER IF NOT EXISTS chat_turn_progress_invalidate AFTER UPDATE OF payload ON chat_turns
+            BEGIN
+                DELETE FROM chat_turn_progress WHERE turn_sequence=OLD.sequence;
+            END
+            """);
     }
 
     /// <summary>Question and answer payloads never leave the already encrypted database.</summary>
     public void SaveChatHistoryTurn(string accountId, string sessionId, string title,
-        DateTimeOffset createdAtUtc, DateTimeOffset updatedAtUtc, string turnId, string payload)
+        DateTimeOffset createdAtUtc, DateTimeOffset updatedAtUtc, string turnId, string payload) =>
+        SaveChatHistoryTurn(accountId, sessionId, title, createdAtUtc, updatedAtUtc, turnId, payload, progressPayload: null);
+
+    public void SaveChatHistoryTurn(string accountId, string sessionId, string title,
+        DateTimeOffset createdAtUtc, DateTimeOffset updatedAtUtc, string turnId, string payload, string? progressPayload)
     {
         accountId = ConversationRef.RequireQqId(accountId, nameof(accountId));
         ValidateChatId(sessionId); ValidateChatId(turnId);
@@ -40,10 +56,13 @@ public sealed partial class EncryptedMessageArchive
             createdAtUtc == default || updatedAtUtc < createdAtUtc || string.IsNullOrEmpty(payload))
             throw new ArgumentException("Invalid chat history metadata.");
         var bytes = Encoding.UTF8.GetByteCount(payload);
-        if (bytes > MaximumChatTurnBytes) throw new ArgumentException("Chat history turn exceeds its storage limit.");
-        using (var json = JsonDocument.Parse(payload, new JsonDocumentOptions { MaxDepth = 32 }))
-            if (json.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid chat history payload.");
-        Write(bytes * 3L + 65536, () =>
+        var progressBytes = progressPayload is null ? 0 : Encoding.UTF8.GetByteCount(progressPayload);
+        if (progressBytes > MaximumChatTurnProgressBytes || bytes > MaximumChatTurnBytes - progressBytes)
+            throw new ArgumentException("Chat history turn exceeds its storage limit.");
+        EnsureChatHistoryObject(payload);
+        if (progressPayload is not null) EnsureChatHistoryObject(progressPayload);
+        var totalBytes = bytes + progressBytes;
+        Write(totalBytes * 3L + 65536, () =>
         {
             lock (_sync)
             {
@@ -54,16 +73,27 @@ public sealed partial class EncryptedMessageArchive
                     var prior = _connection.Query("SELECT account_id,created_ticks FROM chat_sessions WHERE session_id=?", sessionId).FirstOrDefault();
                     if (prior is not null && (prior[0] != accountId || ParseLong(prior[1]!) != createdAtUtc.UtcTicks))
                         throw new InvalidDataException("Chat history identity does not match.");
-                    var oldBytes = _connection.Query("SELECT payload_bytes FROM chat_turns WHERE session_id=? AND turn_id=?", sessionId, turnId).FirstOrDefault();
-                    var totals = _connection.Query("SELECT count(*),coalesce(sum(payload_bytes),0) FROM chat_turns")[0];
+                    var oldBytes = _connection.Query("""
+                        SELECT t.payload_bytes+coalesce(p.payload_bytes,0) FROM chat_turns t
+                        LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence WHERE t.session_id=? AND t.turn_id=?
+                        """, sessionId, turnId).FirstOrDefault();
+                    var totals = _connection.Query("""
+                        SELECT count(*),coalesce(sum(payload_bytes),0)+(SELECT coalesce(sum(payload_bytes),0) FROM chat_turn_progress)
+                        FROM chat_turns
+                        """)[0];
                     if ((oldBytes is null && ParseLong(totals[0]!) >= 100_000) ||
-                        ParseLong(totals[1]!) - (oldBytes is null ? 0 : ParseLong(oldBytes[0]!)) + bytes > MaximumChatHistoryBytes ||
+                        ParseLong(totals[1]!) - (oldBytes is null ? 0 : ParseLong(oldBytes[0]!)) + totalBytes > MaximumChatHistoryBytes ||
                         (prior is null && ParseLong(_connection.Query("SELECT count(*) FROM chat_sessions")[0][0]!) >= 5000))
                         throw new ChatHistoryLimitException();
                     _connection.Execute("INSERT INTO chat_sessions VALUES(?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET updated_ticks=max(updated_ticks,excluded.updated_ticks)",
                         sessionId, accountId, title, createdAtUtc.UtcTicks, updatedAtUtc.UtcTicks);
                     _connection.Execute("INSERT INTO chat_turns(session_id,turn_id,payload,payload_bytes) VALUES(?,?,?,?) ON CONFLICT(session_id,turn_id) DO UPDATE SET payload=excluded.payload,payload_bytes=excluded.payload_bytes",
                         sessionId, turnId, payload, bytes);
+                    if (progressPayload is not null)
+                        _connection.Execute("""
+                            INSERT INTO chat_turn_progress(turn_sequence,payload,payload_bytes)
+                            SELECT sequence,?,? FROM chat_turns WHERE session_id=? AND turn_id=?
+                            """, progressPayload, progressBytes, sessionId, turnId);
                     _connection.Execute("COMMIT");
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }
@@ -94,7 +124,12 @@ public sealed partial class EncryptedMessageArchive
             ThrowIfDisposed(); RequireBoundAccount(accountId);
             var owner = _connection.Query("SELECT account_id FROM chat_sessions WHERE session_id=?", sessionId).FirstOrDefault();
             if (owner is null || owner[0] != accountId) throw new InvalidDataException("Chat history session is unavailable.");
-            var rows = _connection.Query("SELECT sequence,turn_id,payload_bytes,length(CAST(payload AS BLOB)) FROM chat_turns WHERE session_id=? AND sequence<? ORDER BY sequence DESC LIMIT ?", sessionId, beforeSequence ?? long.MaxValue, count + 1);
+            var rows = _connection.Query("""
+                SELECT t.sequence,t.turn_id,t.payload_bytes,length(CAST(t.payload AS BLOB)),
+                    coalesce(p.payload_bytes,0),coalesce(length(CAST(p.payload AS BLOB)),0)
+                FROM chat_turns t LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence
+                WHERE t.session_id=? AND t.sequence<? ORDER BY t.sequence DESC LIMIT ?
+                """, sessionId, beforeSequence ?? long.MaxValue, count + 1);
             if (rows.Any(row => ParseLong(row[2]!) is < 1 or > MaximumChatTurnBytes || row[2] != row[3]))
                 throw new InvalidDataException("Chat history payload size is invalid.");
             // Inspect lengths before loading payload bytes. A large page is shortened, never silently dropped.
@@ -103,10 +138,18 @@ public sealed partial class EncryptedMessageArchive
             foreach (var row in rows.Take(count))
             {
                 var bytes = ParseLong(row[2]!);
-                if (pageBytes + bytes > 32L * 1024 * 1024) break;
-                var payload = _connection.Query("SELECT payload FROM chat_turns WHERE sequence=?", ParseLong(row[0]!))[0][0]!;
-                selected.Add(new ArchiveChatTurn(ParseLong(row[0]!), row[1]!, payload));
-                pageBytes += bytes;
+                var hasProgress = long.TryParse(row[4], out var progressBytes) &&
+                    progressBytes is > 0 and <= MaximumChatTurnProgressBytes &&
+                    row[4] == row[5] && bytes <= MaximumChatTurnBytes - progressBytes;
+                var totalBytes = bytes + (hasProgress ? progressBytes : 0);
+                if (pageBytes + totalBytes > 32L * 1024 * 1024) break;
+                var sequence = ParseLong(row[0]!);
+                var payloads = _connection.Query("""
+                    SELECT t.payload,CASE WHEN ? THEN p.payload END FROM chat_turns t
+                    LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence WHERE t.sequence=?
+                    """, hasProgress ? 1 : 0, sequence)[0];
+                selected.Add(new ArchiveChatTurn(sequence, row[1]!, payloads[0]!) { ProgressPayload = payloads[1] });
+                pageBytes += totalBytes;
             }
             selected.Reverse();
             return new(selected.ToArray(), rows.Count > selected.Count ? selected[0].Sequence : null);
@@ -116,5 +159,11 @@ public sealed partial class EncryptedMessageArchive
     private static void ValidateChatId(string id)
     {
         if (!Guid.TryParseExact(id, "N", out _)) throw new ArgumentException("Invalid chat history identity.");
+    }
+
+    private static void EnsureChatHistoryObject(string payload)
+    {
+        using var json = JsonDocument.Parse(payload, new JsonDocumentOptions { MaxDepth = 32 });
+        if (json.RootElement.ValueKind != JsonValueKind.Object) throw new InvalidDataException("Invalid chat history payload.");
     }
 }

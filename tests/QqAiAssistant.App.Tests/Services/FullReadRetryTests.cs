@@ -27,14 +27,19 @@ public sealed class FullReadRetryTests
         Assert.True(retry.TryBeginRetry(generation));
         var service = new FullReadAiService(client, planner, _ =>
             throw new InvalidOperationException("Model access is disabled for this retry regression."));
-        var dispatches = new List<int>();
+        var updates = new List<FullReadProgress>();
         var result = await service.AnswerStreamingAsync(generation, TestModel, TestQuestion,
-            new InlineProgress(update =>
-            {
-                if (update.DispatchedBatchIndex > 0) dispatches.Add(update.DispatchedBatchIndex);
-            }), CancellationToken.None, budgetSettings: TestBudget, reasoningEffort: "medium", retry: retry);
+            new InlineProgress(updates.Add), CancellationToken.None, budgetSettings: TestBudget, reasoningEffort: "medium", retry: retry);
 
-        Assert.Empty(dispatches);
+        Assert.DoesNotContain(updates, update => update.Kind == FullReadProgressKind.BatchSent);
+        var completed = updates.Where(update => update.Kind == FullReadProgressKind.BatchCompleted).ToArray();
+        Assert.Equal(new[] { 1, 2 }, completed.Select(update => update.BatchIndex));
+        Assert.All(completed, update =>
+        {
+            Assert.True(update.Reused);
+            Assert.Equal(0, update.SentOriginalMessageCount);
+            Assert.Null(update.ReportedInputTokens);
+        });
         Assert.Equal(2, result.ReusedReadParts);
         Assert.Equal(2, result.ProcessedMessages);
         Assert.Equal(2, result.TotalMessages);

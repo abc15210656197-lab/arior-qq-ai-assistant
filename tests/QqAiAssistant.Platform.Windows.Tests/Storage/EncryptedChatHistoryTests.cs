@@ -32,6 +32,67 @@ public sealed class EncryptedChatHistoryTests
     }
 
     [Fact]
+    public void SeparateProgressSurvivesReopenAndAnOldWriterInvalidatesIt()
+    {
+        using var fixture = new Fixture();
+        var session = Guid.NewGuid().ToString("N");
+        var turn = Guid.NewGuid().ToString("N");
+        const string oldShape = "{\"answer\":\"SYNTHETIC_FIRST_ANSWER\"}";
+        const string progress = "{\"syntheticProgress\":\"SYNTHETIC_PROGRESS_41AA\"}";
+        using (var archive = fixture.Open())
+        {
+            archive.BindAccount(Account);
+            archive.SaveChatHistoryTurn(Account, session, "合成进度", Start, Start, turn, oldShape, progress);
+        }
+
+        Assert.DoesNotContain("SYNTHETIC_PROGRESS_41AA", Encoding.UTF8.GetString(File.ReadAllBytes(fixture.PathName)), StringComparison.Ordinal);
+        using var reopened = fixture.Open();
+        var restored = Assert.Single(reopened.ReadChatHistoryTurns(Account, session).Turns);
+        Assert.Equal(oldShape, restored.Payload);
+        Assert.Equal(progress, restored.ProgressPayload);
+        using (var oldWriter = fixture.Connection())
+        {
+            Assert.Equal(oldShape, Assert.Single(oldWriter.Query("SELECT payload FROM chat_turns"))[0]);
+            // This is the old binary's write against the same existing table.
+            const string edited = "{\"answer\":\"SYNTHETIC_EDITED_ANSWER\"}";
+            oldWriter.Execute("""
+                INSERT INTO chat_turns(session_id,turn_id,payload,payload_bytes) VALUES(?,?,?,?)
+                ON CONFLICT(session_id,turn_id) DO UPDATE SET payload=excluded.payload,payload_bytes=excluded.payload_bytes
+                """, session, turn, edited, Encoding.UTF8.GetByteCount(edited));
+            Assert.Empty(oldWriter.Query("SELECT payload FROM chat_turn_progress"));
+            var editedTurn = Assert.Single(reopened.ReadChatHistoryTurns(Account, session).Turns);
+            Assert.Equal(restored.Sequence, editedTurn.Sequence);
+            Assert.Equal(edited, editedTurn.Payload);
+            Assert.Null(editedTurn.ProgressPayload);
+
+            reopened.SaveChatHistoryTurn(Account, session, "合成进度", Start, Start, turn, edited, progress);
+            Assert.Single(oldWriter.Query("SELECT payload FROM chat_turn_progress"));
+            oldWriter.Execute("DELETE FROM chat_turns WHERE sequence=?", restored.Sequence);
+            Assert.Empty(oldWriter.Query("SELECT payload FROM chat_turn_progress"));
+        }
+    }
+
+    [Fact]
+    public void ProgressCountsAgainstTheExistingQuotaAndLimitViolationLeavesTheSavedTurnIntact()
+    {
+        using var fixture = new Fixture(); using var archive = fixture.Open(); archive.BindAccount(Account);
+        var session = Guid.NewGuid().ToString("N");
+        var turn = Guid.NewGuid().ToString("N");
+        const string answer = "{\"ok\":true}";
+        const string progress = "{\"batch\":2}";
+        archive.SaveChatHistoryTurn(Account, session, "合成额度", Start, Start, turn, answer, progress);
+        using var connection = fixture.Connection();
+        var bytes = Encoding.UTF8.GetByteCount(answer);
+        connection.Execute("UPDATE chat_turns SET payload_bytes=?", EncryptedMessageArchive.MaximumChatHistoryBytes - bytes);
+        Assert.Throws<ChatHistoryLimitException>(() =>
+            archive.SaveChatHistoryTurn(Account, session, "合成额度", Start, Start, Guid.NewGuid().ToString("N"), answer));
+        connection.Execute("UPDATE chat_turns SET payload_bytes=?", bytes);
+        var intact = Assert.Single(archive.ReadChatHistoryTurns(Account, session).Turns);
+        Assert.Equal(progress, intact.ProgressPayload);
+        Assert.Equal(bytes + Encoding.UTF8.GetByteCount(progress), archive.ReadStorageMetadata(Account).ChatBytes);
+    }
+
+    [Fact]
     public void UpdatingPendingTurnDoesNotDuplicateOrChangeItsPagingSequence()
     {
         using var fixture = new Fixture(); using var archive = fixture.Open(); archive.BindAccount(Account);

@@ -9,8 +9,7 @@ public sealed partial class MainWindowViewModel
 {
     private static readonly TimeSpan FullReadProgressRefreshInterval = TimeSpan.FromMilliseconds(250);
     private bool _showFullReadProgress;
-    private int _fullReadDispatchedBatch;
-    private int _fullReadParsedAttachmentCount;
+    private FullReadProgressTimeline _fullReadTimeline = new();
 
     public bool ShowFullReadProgress
     {
@@ -18,31 +17,45 @@ public sealed partial class MainWindowViewModel
         private set => SetProperty(ref _showFullReadProgress, value);
     }
 
-    public string FullReadDispatchedBatchText => _fullReadDispatchedBatch == 0
-        ? "已发送 0 批"
-        : $"已发送至第 {_fullReadDispatchedBatch:N0} 批";
-
-    public string FullReadParsedAttachmentText => $"已解析附件 {FullReadParsedAttachmentCount:N0} 个";
-
-    private int FullReadParsedAttachmentCount
+    public FullReadProgressTimeline FullReadTimeline
     {
-        get => _fullReadParsedAttachmentCount;
-        set => SetProperty(ref _fullReadParsedAttachmentCount, value, nameof(FullReadParsedAttachmentText));
+        get => _fullReadTimeline;
+        private set => SetProperty(ref _fullReadTimeline, value);
     }
+
+    public string FullReadDispatchedBatchText => FullReadTimeline.FullReadSentBatchesText;
+    public string FullReadParsedAttachmentText => FullReadTimeline.FullReadParsedAttachmentText;
 
     private void BeginFullReadProgress()
     {
-        _fullReadDispatchedBatch = 0;
+        FullReadTimeline = new();
+        FullReadTimeline.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(FullReadProgressTimeline.FullReadSentBatchesText))
+                OnPropertyChanged(nameof(FullReadDispatchedBatchText));
+            if (args.PropertyName == nameof(FullReadProgressTimeline.FullReadParsedAttachmentText))
+                OnPropertyChanged(nameof(FullReadParsedAttachmentText));
+        };
         OnPropertyChanged(nameof(FullReadDispatchedBatchText));
-        FullReadParsedAttachmentCount = 0;
+        OnPropertyChanged(nameof(FullReadParsedAttachmentText));
         ShowFullReadProgress = true;
     }
 
-    private void ReportFullReadBatchDispatch(int batchIndex)
+    private void SetFullReadLocalStage(string stage, AiLoadingStepKind kind)
     {
-        if (batchIndex <= _fullReadDispatchedBatch) return;
-        _fullReadDispatchedBatch = batchIndex;
-        OnPropertyChanged(nameof(FullReadDispatchedBatchText));
+        if (ShowFullReadProgress) FullReadTimeline.SetLocalStage(stage, kind);
+    }
+
+    private ChatHistoryFullReadProgress? CaptureFullReadTimeline(ChatHistoryFullReadEnd end)
+    {
+        if (!ShowFullReadProgress) return null;
+        FullReadTimeline.End(end);
+        return FullReadTimeline.Capture();
+    }
+
+    private sealed class FullReadProgressRelay(Action<FullReadProgress> report) : IProgress<FullReadProgress>
+    {
+        public void Report(FullReadProgress value) => report(value);
     }
 
     private async Task<FullReadAiResult> AwaitFullReadProgressAsync(Task<FullReadAiResult> answer, CodexCliScopedMedia? attached,
@@ -61,7 +74,7 @@ public sealed partial class MainWindowViewModel
                 harness?.FileReadStatus.PreparedAttachmentItems ?? codexMaterials?.FileStatus.PreparedAttachmentItems ?? []);
             var parsed = preparedLocally + independentOnDemand +
                 (attached?.StreamProgress.CountParsedWith(scopedOnDemand) ?? scopedOnDemand.Count);
-            FullReadParsedAttachmentCount = Math.Max(FullReadParsedAttachmentCount, parsed);
+            FullReadTimeline.ReportParsedAttachments(parsed);
             if (answer.IsCompleted) break;
             await Task.WhenAny(answer, Task.Delay(FullReadProgressRefreshInterval, token));
         }

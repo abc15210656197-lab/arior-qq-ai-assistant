@@ -142,7 +142,8 @@ public sealed partial class MainWindowViewModel
             ModelRequests = _aiBusy ? _answerModelRequests : pending.ModelRequests,
             UsageReportedRequests = _aiBusy ? _answerUsageRequests : pending.UsageReportedRequests,
             ElapsedTicks = _aiBusy ? _aiStopwatch?.Elapsed.Ticks ?? pending.ElapsedTicks : pending.ElapsedTicks,
-            EvidenceNotice = _aiBusy ? AiEvidenceNotice : pending.EvidenceNotice
+            EvidenceNotice = _aiBusy ? AiEvidenceNotice : pending.EvidenceNotice,
+            FullReadProgress = _aiBusy ? CaptureFullReadTimeline(ChatHistoryFullReadEnd.Cancelled) : pending.FullReadProgress
         };
         if (_chatHistoryStore is not null)
         {
@@ -326,6 +327,7 @@ public sealed partial class MainWindowViewModel
             IsAcademicChatContext = turn.IsAcademicChatContext,
             ContextScope = turn.ContextScope,
             ProcessingSteps = turn.ProcessingSteps is { Count: > 0 } steps ? steps.ToArray() : null,
+            FullReadProgress = turn.FullReadProgress,
             AnswerDraft = turn.AnswerDraft,
             ReviewFeedback = turn.IsReviewed ? turn.ReviewFeedback : null
         };
@@ -483,6 +485,7 @@ public sealed partial class MainWindowViewModel
         Elapsed = TimeSpan.FromTicks(turn.ElapsedTicks), TokenUsage = turn.TokenUsage,
         ModelRequests = turn.ModelRequests, UsageReportedRequests = turn.UsageReportedRequests,
         ProcessingSteps = turn.ProcessingSteps,
+        FullReadProgress = turn.FullReadProgress,
         AnswerDraft = turn.AnswerDraft,
         ReviewFeedback = turn.ReviewFeedback,
         IsReviewed = turn.ReviewFeedback is not null

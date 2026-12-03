@@ -9,6 +9,18 @@ using QqAiAssistant.Search.Authorization;
 
 namespace QqAiAssistant.App.Services;
 
+internal enum FullReadProgressKind
+{
+    Unspecified,
+    ScopeKnown,
+    BatchPrepared,
+    BatchSent,
+    BatchCompleted,
+    BatchFailed,
+    ProducerCompleted,
+    ArrangementStarted
+}
+
 public sealed record FullReadProgress(int ProcessedMessages, int TotalMessages, int BatchIndex,
     int BatchCount, string Stage)
 {
@@ -17,6 +29,13 @@ public sealed record FullReadProgress(int ProcessedMessages, int TotalMessages, 
     internal int SealedBatchCount { get; init; }
     internal int DispatchedBatchIndex { get; init; }
     internal FullReadPreparationPreview? Preparation { get; init; }
+    internal FullReadProgressKind Kind { get; init; }
+    internal int? OriginalMessageTotal { get; init; }
+    internal int SentOriginalMessageCount { get; init; }
+    internal long? EstimatedInputTokens { get; init; }
+    internal long? ReportedInputTokens { get; init; }
+    internal bool Reused { get; init; }
+    internal bool SkippedLocally { get; init; }
 }
 
 public sealed record FullReadStageTimings
@@ -204,7 +223,12 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 prepareForMessage ?? ((_, _) => AsyncEnumerable.Empty<AiEvidence>()), emit, token, capturedConversation,
                 capturedAttachments, workspaceMemory, dynamicContextMemory, questionAfterMaterial, prepareIndependentAttachments,
                 beginMediaPrefetch, retry?.QuestionTime,
-                onPreparingBatches: () => progress?.Report(new(0, 0, 0, 0, "preparing_batches"))),
+                onPreparingBatches: () => progress?.Report(new(0, 0, 0, 0, "preparing_batches")),
+                onScopeKnown: progress is null ? null : count => progress.Report(new(0, 0, 0, 0, "scope_known")
+                {
+                    Kind = FullReadProgressKind.ScopeKnown,
+                    OriginalMessageTotal = count
+                })),
             PrepareScopeAppendSession: prepareScopeAppendSession, Retry: retry), progress, cancellationToken);
     }
 
@@ -319,6 +343,10 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         var planningElapsed = TimeSpan.Zero;
         FullReadPreparationPreview? streamingPreparation = null;
         var stateGate = new Lock();
+        var batchProgress = new Dictionary<int, ReadBatchProgress>();
+        var sentOriginalMessages = new HashSet<string>(StringComparer.Ordinal);
+        var highestDispatchedBatch = 0;
+        var arrangementDispatched = 0;
         var requestCount = 0;
         var processedMessages = 0;
         var findingNumber = 0;
@@ -360,12 +388,19 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         else
         {
             EnsureCurrent(plan, cancellationToken);
-            if (FinishIfNoMaterial() is { } local) return local;
+            ReportReadProgress(0, "scope_known", FullReadProgressKind.ScopeKnown);
+            if (FinishIfNoMaterial(reportProducerCompleted: true) is { } local) return local;
             if (plannedCount == 0 || plannedCount > MaximumModelRequests)
                 throw Error("resource_limit");
             foreach (var batch in plan.Batches)
+            {
+                EnsureCurrent(plan, cancellationToken);
                 foreach (var evidence in batch.Evidence.Where(item => !item.IsReadOnlyOverlapContext))
                     remainingFragments[evidence.MessageId] = remainingFragments.GetValueOrDefault(evidence.MessageId) + 1;
+                sealedCount = batch.Index;
+                ReportPrepared(plan, batch, plannedCount, cancellationToken);
+            }
+            ReportReadProgress(0, "planned", FullReadProgressKind.ProducerCompleted);
 
             usedParallelBatches = maxConcurrency > 1 && plannedCount > 1;
             var batchResults = new BatchReadResult[plannedCount];
@@ -390,18 +425,21 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             {
                 EnsureCurrent(plan, token);
                 var batch = plan.Batches[index];
-                int currentProcessed;
-                lock (stateGate) currentProcessed = processedMessages;
-                progress?.Report(new(currentProcessed, totalUnits, index + 1, plannedCount, "reading"));
-                var read = await ReadOriginalAsync(index, batch.Evidence, 0, plannedCount,
-                    wholeRange: plannedCount == 1, token).ConfigureAwait(false);
-                lock (stateGate)
+                ReportReadProgress(batch.Index, "reading");
+                BatchReadResult read;
+                try
                 {
-                    MarkProcessed(batch);
-                    currentProcessed = processedMessages;
+                    read = await ReadOriginalAsync(index, batch.Evidence, 0, plannedCount,
+                        wholeRange: plannedCount == 1, token).ConfigureAwait(false);
                 }
+                catch (Exception exception) when (exception is not OperationCanceledException && !token.IsCancellationRequested)
+                {
+                    ReportReadProgress(batch.Index, "batch_failed", FullReadProgressKind.BatchFailed);
+                    throw;
+                }
+                lock (stateGate) MarkProcessed(batch);
                 EnsureCurrent(plan, token);
-                progress?.Report(new(currentProcessed, totalUnits, index + 1, plannedCount, "reading"));
+                ReportReadProgress(batch.Index, "reading", FullReadProgressKind.BatchCompleted, reused: read.ReusedOnly);
                 EnsureCurrent(plan, token);
                 batchResults[index] = read;
             }
@@ -458,16 +496,28 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             StreamingPlanningDuration = planningElapsed
         };
 
-        FullReadAiResult? FinishIfNoMaterial()
+        FullReadAiResult? FinishIfNoMaterial(bool reportProducerCompleted = false)
         {
             if (totalUnits == 0)
+            {
+                ReportLocalProduction();
                 return FinishLocal("当前所选会话和时间内没有已归档消息；不是模型故障。请改变参考时间，或先同步该区段。不会自动扩大范围。",
                     "local_empty_scope");
+            }
             if (plan.TextMessageCount == 0 && plan.AttachmentUnitCount == 0 && !Media.Any)
+            {
+                ReportLocalProduction();
                 return FinishLocal($"所选范围已归档 {plan.MessageCount} 条消息，但只有图片、附件或其他非文字占位，没有可供总结的文字正文。" +
                     "本题没有可读取的QQ图片或文件（可能是提问时未勾选关联、范围内没有，或当前模型不支持看图），不能据此推测其内容。",
                     "local_no_text");
+            }
             return null;
+
+            void ReportLocalProduction()
+            {
+                if (reportProducerCompleted)
+                    ReportReadProgress(0, "planned", FullReadProgressKind.ProducerCompleted);
+            }
         }
 
         async Task<(FullReadPlan Plan, SortedDictionary<int, BatchReadResult> Results)> ReadAsProducedAsync(
@@ -489,6 +539,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 var finalPlan = await Task.Run(() => produce(EmitAsync, stop.Token), stop.Token).ConfigureAwait(false);
                 EnsureCurrent(finalPlan, stop.Token);
                 if (finalPlan.Batches.Count != sealedCount) throw Error("invalid_plan");
+                plan ??= finalPlan;
                 planningElapsed = planningSw.Elapsed;
                 Volatile.Write(ref plannedCount, sealedCount);
                 lock (stateGate)
@@ -502,7 +553,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 {
                     MayComposeNoFindingsAnswer = plannedRequests != 0 && !isStandaloneSummary
                 };
-                ReportStreamProgress(0, "planned", streamingPreparation);
+                ReportReadProgress(0, "planned", FullReadProgressKind.ProducerCompleted, streamingPreparation);
                 while (active.Count > 0)
                     await CollectOneAsync().ConfigureAwait(false);
                 EnsureCurrent(finalPlan, stop.Token);
@@ -542,8 +593,9 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                         remainingFragments[evidence.MessageId] = remainingFragments.GetValueOrDefault(evidence.MessageId) + 1;
                     }
                 }
-                ReportStreamProgress(batch.Index, "prepared_segment");
                 var wholeRange = final && batch.Index == 1;
+                var countForPrompt = wholeRange ? 1 : Volatile.Read(ref plannedCount);
+                ReportPrepared(stagePlan, batch, countForPrompt, token);
                 if (batch.Index == 1)
                     scopeAppendSession = execution.PrepareScopeAppendSession?.Invoke(stagePlan, wholeRange, token);
                 if (stagePlan.TextMessageCount == 0 && !batch.HasAttachedMaterial && !Media.Any)
@@ -551,10 +603,10 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                     locallyCheckedBatches++;
                     lock (stateGate) MarkProcessed(batch);
                     ordered.Add(batch.Index, new([], 0, default));
+                    ReportReadProgress(batch.Index, "reading", FullReadProgressKind.BatchCompleted, skippedLocally: true);
                     return;
                 }
 
-                var countForPrompt = wholeRange ? 1 : Volatile.Read(ref plannedCount);
                 var request = OriginalRequest(stagePlan, model, batch.Index - 1, batch.Evidence,
                     countForPrompt, execution.ReasoningEffort);
                 var identity = execution.Retry is null ? null :
@@ -564,6 +616,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 {
                     lock (stateGate) MarkProcessed(batch);
                     ordered.Add(batch.Index, saved);
+                    ReportReadProgress(batch.Index, "reading", FullReadProgressKind.BatchCompleted, reused: true);
                     return;
                 }
 
@@ -587,17 +640,17 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             {
                 try
                 {
-                    ReportStreamProgress(batch.Index, "reading");
+                    ReportReadProgress(batch.Index, "reading");
                     var result = await ReadOriginalAsync(batch.Index - 1, batch.Evidence, 0,
                         countForPrompt, wholeRange, token, request, identity).ConfigureAwait(false);
                     lock (stateGate) MarkProcessed(batch);
                     EnsureCurrent(plan, token);
-                    ReportStreamProgress(batch.Index, "reading");
+                    ReportReadProgress(batch.Index, "reading", FullReadProgressKind.BatchCompleted, reused: result.ReusedOnly);
                     return (batch.Index, result);
                 }
                 catch (Exception exception)
                 {
-                    RecordFailure(exception);
+                    RecordFailure(exception, batch.Index);
                     throw;
                 }
             }
@@ -610,10 +663,16 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 ordered.Add(result.Index, result.Read);
             }
 
-            void RecordFailure(Exception exception)
+            void RecordFailure(Exception exception, int batchIndex = 0)
             {
-                if (Interlocked.CompareExchange(ref firstFailure, ExceptionDispatchInfo.Capture(exception), null) is null)
-                    stop.Cancel();
+                if (Interlocked.CompareExchange(ref firstFailure, ExceptionDispatchInfo.Capture(exception), null) is not null)
+                    return;
+                try
+                {
+                    if (batchIndex > 0 && exception is not OperationCanceledException && !cancellationToken.IsCancellationRequested)
+                        ReportReadProgress(batchIndex, "batch_failed", FullReadProgressKind.BatchFailed);
+                }
+                finally { stop.Cancel(); }
             }
 
             void CloseOpenSource()
@@ -624,16 +683,48 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             }
         }
 
-        void ReportStreamProgress(int index, string stage, FullReadPreparationPreview? preview = null)
+        void ReportPrepared(FullReadPlan stagePlan, FullReadBatch batch, int count, CancellationToken token)
         {
+            if (progress is null) return;
+            var estimate = batch.EstimatedInputTokens;
+            if (!estimate.HasValue)
+            {
+                var request = OriginalRequest(stagePlan, model, batch.Index - 1, batch.Evidence, count, execution.ReasoningEffort);
+                estimate = LocalAiRequestSizer.BuildMessages(request)
+                    .Sum(message => RequestTokenEstimator.EstimateUpperTokens(message.content, token));
+            }
+            lock (stateGate) batchProgress.Add(batch.Index, new(estimate.Value));
+            ReportReadProgress(batch.Index, "prepared_segment", FullReadProgressKind.BatchPrepared);
+        }
+
+        void ReportReadProgress(int index, string stage, FullReadProgressKind kind = FullReadProgressKind.Unspecified,
+            FullReadPreparationPreview? preview = null, bool reused = false, bool skippedLocally = false)
+        {
+            if (progress is null) return;
             FullReadProgress update;
             lock (stateGate)
-                update = new(processedMessages, totalUnits, index, Volatile.Read(ref plannedCount), stage)
-                {
-                    SealedBatchCount = sealedCount,
-                    Preparation = preview
-                };
-            progress?.Report(update);
+                update = CaptureReadProgress(index, stage, kind, preview, reused, skippedLocally);
+            progress.Report(update);
+        }
+
+        FullReadProgress CaptureReadProgress(int index, string stage, FullReadProgressKind kind,
+            FullReadPreparationPreview? preview = null, bool reused = false, bool skippedLocally = false)
+        {
+            batchProgress.TryGetValue(index, out var batch);
+            return new(processedMessages, totalUnits, index, Volatile.Read(ref plannedCount), stage)
+            {
+                Kind = kind,
+                SealedBatchCount = sealedCount,
+                Preparation = preview,
+                OriginalMessageTotal = plan?.MessageCount,
+                SentOriginalMessageCount = sentOriginalMessages.Count,
+                DispatchedBatchIndex = kind == FullReadProgressKind.BatchSent ? highestDispatchedBatch : 0,
+                EstimatedInputTokens = batch?.EstimatedInputTokens,
+                ReportedInputTokens = kind == FullReadProgressKind.BatchCompleted && batch is { SentAttempts: > 0 } &&
+                    batch.ReportedAttempts == batch.SentAttempts ? batch.ReportedInputTokens : null,
+                Reused = reused && batch is { SentAttempts: 0 },
+                SkippedLocally = skippedLocally
+            };
         }
 
         void MarkProcessed(FullReadBatch batch)
@@ -777,7 +868,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 reusedVisualSourceIds.UnionWith(saved.DeliveredVisualSources);
             }
             return new([new(request with { AppendSession = null }, saved.Draft, wholeRange,
-                !IsPureVisualEvidence(request.Evidence), false)], saved.CorrectedQuotes, default);
+                !IsPureVisualEvidence(request.Evidence), false)], saved.CorrectedQuotes, default, ReusedOnly: true);
         }
 
         async Task<BatchReadResult> ReadOriginalAsync(int index, IReadOnlyList<AiEvidence> evidence,
@@ -842,7 +933,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                     }
                     return new([.. left.Batches, .. right.Batches], left.CorrectedQuotes + right.CorrectedQuotes,
                         splitInParallel ? BatchTiming.CombineParallel(left.Timing, right.Timing)
-                            : BatchTiming.CombineSequential(left.Timing, right.Timing));
+                            : BatchTiming.CombineSequential(left.Timing, right.Timing), left.ReusedOnly && right.ReusedOnly);
                 }
 
                 var extractionTokens = response.Usage?.TotalTokens ?? 0;
@@ -1022,22 +1113,26 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             }
             AiCompletion completion;
             var dispatched = false;
+            ReadBatchProgress? dispatchedRead = null;
             try
             {
                 EnsureCurrent(plan, localToken);
                 dispatched = true;
-                if (progress is not null && batchIndex > 0 &&
-                    request.FullReadResponse == FullReadResponseKind.Findings && !request.IsQuoteRepair)
+                if (progress is not null)
                 {
-                    void ReportDispatch() => progress.Report(new(currentProcessed, totalUnits, batchIndex, batchCount, "dispatched")
+                    Action? reportDispatch = request.FullReadResponse switch
                     {
-                        DispatchedBatchIndex = batchIndex,
-                        SealedBatchCount = Volatile.Read(ref sealedCount)
-                    });
-                    if (_client is IReportsFullReadBatchDispatch)
-                        request = request with { OnFullReadBatchDispatched = ReportDispatch };
-                    else
-                        ReportDispatch();
+                        FullReadResponseKind.Findings when batchIndex > 0 && !request.IsQuoteRepair => ReportExtractionDispatch,
+                        FullReadResponseKind.Arrangement or FullReadResponseKind.NoFindingsAnswer => ReportArrangementDispatch,
+                        _ => null
+                    };
+                    if (reportDispatch is not null)
+                    {
+                        if (_client is IReportsFullReadBatchDispatch)
+                            request = request with { OnFullReadBatchDispatched = reportDispatch };
+                        else
+                            reportDispatch();
+                    }
                 }
                 if (_client is IStreamingLocalAiClient streaming)
                 {
@@ -1095,9 +1190,41 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             }
             // Some providers/fixtures ignore cancellation. Never accept a late response.
             EnsureCurrent(plan, localToken);
-            lock (stateGate) usage.Add(completion?.Usage);
+            lock (stateGate)
+            {
+                usage.Add(completion?.Usage);
+                if (dispatchedRead is { } read && completion?.Usage?.InputTokens is >= 0 and var inputTokens)
+                {
+                    read.ReportedAttempts++;
+                    read.ReportedInputTokens += inputTokens;
+                }
+            }
             if (budgetHandle is { } completedHandle) budget?.Complete(completedHandle, completion?.Usage);
             return EnsureCompleted(completion);
+
+            void ReportExtractionDispatch()
+            {
+                FullReadProgress update;
+                lock (stateGate)
+                {
+                    // A provider may retry its own transport before returning one receipt to the service.
+                    if (dispatchedRead is not null || localToken.IsCancellationRequested) return;
+                    dispatchedRead = batchProgress[batchIndex];
+                    dispatchedRead.SentAttempts++;
+                    foreach (var evidence in request.Evidence)
+                        if (!evidence.IsReadOnlyOverlapContext && plan.OriginalMessageIds.Contains(evidence.MessageId))
+                            sentOriginalMessages.Add(evidence.MessageId);
+                    highestDispatchedBatch = Math.Max(highestDispatchedBatch, batchIndex);
+                    update = CaptureReadProgress(batchIndex, "dispatched", FullReadProgressKind.BatchSent);
+                }
+                progress!.Report(update);
+            }
+
+            void ReportArrangementDispatch()
+            {
+                if (!localToken.IsCancellationRequested && Interlocked.Exchange(ref arrangementDispatched, 1) == 0)
+                    ReportReadProgress(0, "arranging", FullReadProgressKind.ArrangementStarted);
+            }
 
             void ReleaseUndispatched()
             {
@@ -1138,7 +1265,16 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             first.QuoteRepairTokens + second.QuoteRepairTokens);
     }
 
-    private sealed record BatchReadResult(IReadOnlyList<ReviewBatch> Batches, int CorrectedQuotes, BatchTiming Timing);
+    private sealed record BatchReadResult(IReadOnlyList<ReviewBatch> Batches, int CorrectedQuotes, BatchTiming Timing,
+        bool ReusedOnly = false);
+
+    private sealed class ReadBatchProgress(long estimatedInputTokens)
+    {
+        internal long EstimatedInputTokens { get; } = estimatedInputTokens;
+        internal int SentAttempts { get; set; }
+        internal int ReportedAttempts { get; set; }
+        internal long ReportedInputTokens { get; set; }
+    }
 
     private static (IReadOnlyList<FullReadFinding> Findings, IReadOnlyList<FullReadFindingSection> Sections)
         RenumberFindings(IReadOnlyList<FullReadFinding> findings, IReadOnlyList<FullReadFindingSection> sections, ref int nextId)

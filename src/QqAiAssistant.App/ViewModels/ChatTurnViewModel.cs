@@ -57,8 +57,12 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     public int ModelRequests { get; init; }
     public int UsageReportedRequests { get; init; }
     public IReadOnlyList<ChatHistoryProcessingStep>? ProcessingSteps { get; init; }
-    public bool HasProcessingSteps => ProcessingSteps is { Count: > 0 };
-    public string ProcessingStepsHeaderText => ProcessingSteps is { Count: > 0 } steps
+    internal ChatHistoryFullReadProgress? FullReadProgress { get; init; }
+    public bool HasFullReadProgress => FullReadProgress is not null;
+    public FullReadProgressTimeline? FullReadTimeline => FullReadProgress is null ? null :
+        FullReadTimelineCache.GetValue(this, static turn => FullReadProgressTimeline.Restore(turn.FullReadProgress!));
+    public bool HasProcessingSteps => HasFullReadProgress || ProcessingSteps is { Count: > 0 };
+    public string ProcessingStepsHeaderText => HasFullReadProgress ? "全量总结进度" : ProcessingSteps is { Count: > 0 } steps
         ? $"处理步骤（{steps.Count} 步）"
         : string.Empty;
     public string ProcessingStepsElapsedText => Elapsed >= TimeSpan.FromMilliseconds(100)
@@ -96,6 +100,7 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     // Keep the presentation out of value equality, and avoid carrying a stale cache through `with` clones.
     private static readonly ConditionalWeakTable<ChatTurnViewModel, PresentationDocument> PresentationCache = new();
     private static readonly ConditionalWeakTable<ChatTurnViewModel, IReadOnlyList<ChatTurnProcessingStepItem>> ProcessingStepItemsCache = new();
+    private static readonly ConditionalWeakTable<ChatTurnViewModel, FullReadProgressTimeline> FullReadTimelineCache = new();
 
     // Only newly completed turns opt in. This transient marker is not persisted, compared,
     // or copied by record clones, and a remounted view cannot consume it a second time.

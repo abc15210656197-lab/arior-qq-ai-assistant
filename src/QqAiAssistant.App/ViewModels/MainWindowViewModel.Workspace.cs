@@ -421,6 +421,10 @@ public sealed partial class MainWindowViewModel
     {
         AiStageLabel = label;
         AiLocalPreparation = preparation;
+        if (preparation is ChatLocalPreparation.CheckingArchive or ChatLocalPreparation.WaitingForArchive)
+            SetFullReadLocalStage(label, AiLoadingStepKind.Sync);
+        else if (preparation == ChatLocalPreparation.PreparingAttachments)
+            SetFullReadLocalStage(label, AiLoadingStepKind.Media);
         RefreshWorkspaceStatus();
     }
 

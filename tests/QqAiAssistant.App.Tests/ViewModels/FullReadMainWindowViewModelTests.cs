@@ -100,6 +100,11 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Contains("消耗未确定", saved.EvidenceNotice);
         Assert.DoesNotContain("synthetic private failure", saved.EvidenceNotice);
         Assert.Equal(saved.TokenUsage, ChatHistoryCodec.Decode(ChatHistoryCodec.Encode(saved, "10001"), "10001").TokenUsage);
+        var progress = Assert.IsType<ChatHistoryFullReadProgress>(saved.FullReadProgress);
+        Assert.Equal(ChatHistoryFullReadEnd.Failed, progress.End);
+        Assert.False(progress.ArrangementStarted);
+        Assert.Contains(progress.Batches, batch => batch.Index == 1 && batch.State == ChatHistoryFullReadBatchState.Completed);
+        Assert.Contains(progress.Batches, batch => batch.Index == 2 && batch.State == ChatHistoryFullReadBatchState.Failed);
     }
 
     private sealed class BudgetHistoryStore : IChatHistoryStore
@@ -116,7 +121,8 @@ public sealed partial class FullReadMainWindowViewModelTests
         {
             if (FailReviewWrite && turn.ReviewFeedback is not null) throw new InvalidOperationException("Synthetic write failure.");
             LastSession = session;
-            LastTurn = ChatHistoryCodec.Decode(ChatHistoryCodec.Encode(turn, AccountId), AccountId);
+            var (payload, progress) = ChatHistoryCodec.EncodeWithProgress(turn, AccountId);
+            LastTurn = ChatHistoryCodec.Decode(payload, AccountId, progress);
         }
     }
 
@@ -706,6 +712,9 @@ public sealed partial class FullReadMainWindowViewModelTests
             new string((char)('a' + index), 2_000), Start.AddMinutes(index))).ToArray();
         using var test = new Fixture([.. messages, messages[3]], inputByteBudget: 32_000);
         await PrepareAsync(test);
+        var history = new BudgetHistoryStore();
+        test.ViewModel.ConfigureChatHistory(history);
+        await test.ViewModel.HistoryRefreshTask;
         var dispatchedBatches = new List<string>();
         test.ViewModel.PropertyChanged += (_, change) =>
         {
@@ -714,7 +723,9 @@ public sealed partial class FullReadMainWindowViewModelTests
         };
         var requested = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondResponse = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
-        test.Client.CompletionHandler = (request, _) =>
+        var arrangementStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var allowArrangement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        test.Client.CompletionHandler = async (request, token) =>
         {
             Assert.Empty(test.ViewModel.AiAnswer);
             Assert.Empty(test.ViewModel.ChatTurns);
@@ -722,9 +733,14 @@ public sealed partial class FullReadMainWindowViewModelTests
                 test.Client.Requests.Count(FullReadReviewTestReply.IsExtraction) == 2)
             {
                 requested.TrySetResult(request);
-                return secondResponse.Task;
+                return await secondResponse.Task.WaitAsync(token);
             }
-            return Task.FromResult(CompletionFor(request));
+            if (request.EvidenceKind == AiEvidenceKind.DerivedSummary)
+            {
+                arrangementStarted.TrySetResult();
+                await allowArrangement.Task.WaitAsync(token);
+            }
+            return CompletionFor(request);
         };
         var operation = RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
         var secondRequest = await requested.Task.WaitAsync(TimeSpan.FromSeconds(10));
@@ -738,10 +754,19 @@ public sealed partial class FullReadMainWindowViewModelTests
             Assert.Empty(test.ViewModel.AiLoadingDetail);
             Assert.DoesNotContain(test.ViewModel.AiLoadingSteps, step => step.Key is "plan" or "read_parallel" or "media");
             Assert.Empty(test.ViewModel.ChatTurns);
+            Assert.False(test.ViewModel.FullReadTimeline.ShowFullReadArrangement);
+            Assert.Equal("阅读中", Assert.Single(test.ViewModel.FullReadTimeline.FullReadBatchRows, row => row.BatchIndex == 2).StatusText);
+            secondResponse.SetResult(CompletionFor(secondRequest));
+            await arrangementStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.False(test.ViewModel.FullReadTimeline.IsFullReadLocalActive);
+            Assert.True(test.ViewModel.FullReadTimeline.IsFullReadArrangementActive);
+            Assert.Equal("已发送消息 8 / 8 条", test.ViewModel.FullReadTimeline.FullReadOriginalMessagesText);
+            Assert.All(test.ViewModel.FullReadTimeline.FullReadBatchRows, row => Assert.True(row.IsComplete));
         }
         finally
         {
-            secondResponse.SetResult(CompletionFor(secondRequest));
+            secondResponse.TrySetResult(CompletionFor(secondRequest));
+            allowArrangement.TrySetResult();
             await operation;
         }
 
@@ -759,7 +784,20 @@ public sealed partial class FullReadMainWindowViewModelTests
             .Select(index => $"已发送至第 {index} 批")), dispatchedBatches);
         Assert.False(test.ViewModel.ShowFullReadProgress);
         Assert.DoesNotContain("文字复核", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
-        Assert.Single(test.ViewModel.ChatTurns);
+        var completed = Assert.Single(test.ViewModel.ChatTurns);
+        Assert.Equal("已完成", completed.FullReadTimeline?.FullReadArrangementStatusText);
+        Assert.Equal(actualBatchCount, completed.FullReadTimeline?.FullReadBatchRows.Count);
+        Assert.Equal(actualBatchCount, history.LastTurn?.FullReadProgress?.Batches.Length);
+        using var reopened = new Fixture();
+        reopened.ViewModel.ConfigureChatHistory(history);
+        await reopened.ViewModel.HistoryRefreshTask;
+        reopened.ViewModel.SelectedHistorySession = Assert.Single(reopened.ViewModel.HistorySessions);
+        reopened.ViewModel.OpenSelectedHistoryCommand.Execute(null);
+        await reopened.ViewModel.HistoryRefreshTask;
+        var restored = Assert.IsType<FullReadProgressTimeline>(Assert.Single(reopened.ViewModel.ChatTurns).FullReadTimeline);
+        Assert.Equal("已发送消息 8 / 8 条", restored.FullReadOriginalMessagesText);
+        Assert.Equal("已完成", restored.FullReadArrangementStatusText);
+        Assert.Equal(Enumerable.Range(1, actualBatchCount), restored.FullReadBatchRows.Select(row => row.BatchIndex));
         Assert.False(test.ViewModel.IsAiBusy);
         AssertNoQqOperations(test);
     }

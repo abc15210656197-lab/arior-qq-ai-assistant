@@ -59,6 +59,7 @@ public sealed class FullReadPlan
     /// <summary>Locally generated question time, reading range, selection counts and calendar; empty in old plans.</summary>
     public string Background { get; }
     public int MessageCount { get; }
+    internal IReadOnlySet<string> OriginalMessageIds { get; init; } = System.Collections.Frozen.FrozenSet<string>.Empty;
     public int TextMessageCount { get; }
     public int AttachmentUnitCount { get; }
     public int EvidenceUnitCount => MessageCount + AttachmentUnitCount;
@@ -174,13 +175,13 @@ public sealed class FullReadPlanner
         IReadOnlyList<AiEvidence>? attachmentEvidence = null, string? workspaceMemory = null, string? dynamicContextMemory = null,
         bool questionAfterMaterial = false, Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null,
         Func<IReadOnlyList<AiEvidence>, CancellationToken, IAsyncDisposable>? beginMediaPrefetch = null,
-        DateTimeOffset? questionTime = null, Action? onPreparingBatches = null)
+        DateTimeOffset? questionTime = null, Action? onPreparingBatches = null, Action<int>? onScopeKnown = null)
     {
         ArgumentNullException.ThrowIfNull(prepareForMessage);
         ArgumentNullException.ThrowIfNull(emitBatch);
         return BuildCoreAsync(generation, question, token, conversationTurns,
             attachmentEvidence, workspaceMemory, dynamicContextMemory, questionAfterMaterial,
-            prepareForMessage, emitBatch, prepareIndependentAttachments, beginMediaPrefetch, questionTime, onPreparingBatches);
+            prepareForMessage, emitBatch, prepareIndependentAttachments, beginMediaPrefetch, questionTime, onPreparingBatches, onScopeKnown);
     }
 
     private async Task<FullReadPlan> BuildCoreAsync(Guid generation, string question, CancellationToken token,
@@ -190,7 +191,7 @@ public sealed class FullReadPlanner
         Func<FullReadPlan, FullReadBatch, CancellationToken, ValueTask>? emitBatch = null,
         Func<CancellationToken, IAsyncEnumerable<AiEvidence>>? prepareIndependentAttachments = null,
         Func<IReadOnlyList<AiEvidence>, CancellationToken, IAsyncDisposable>? beginMediaPrefetch = null,
-        DateTimeOffset? questionTime = null, Action? onPreparingBatches = null)
+        DateTimeOffset? questionTime = null, Action? onPreparingBatches = null, Action<int>? onScopeKnown = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(question);
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
@@ -235,6 +236,8 @@ public sealed class FullReadPlanner
         }
 
         Check(generation, token);
+        var originalMessageIds = unique.Keys.ToHashSet(StringComparer.Ordinal);
+        onScopeKnown?.Invoke(unique.Count);
         // Filter dynamic context memory to only groups actually selected/present in this scope while preserving
         // global personal context (global knowledge cards, timetable, manual items, mentions).
         var activeGroupIds = unique.Count > 0
@@ -410,6 +413,7 @@ public sealed class FullReadPlanner
                 planNotice, retainedContext, attachmentUnitCount, background, workspaceMemory, dynamicContextMemory)
         {
             QuestionAfterMaterial = questionAfterMaterial,
+            OriginalMessageIds = originalMessageIds,
             GroupBackgroundScope = backgroundScope
         };
 

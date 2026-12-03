@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
 using System.Globalization;
 using System.IO;
@@ -130,7 +131,11 @@ public sealed partial class MainWindowViewModel
             _aiOperation?.Cancel();
             if (cancellingReview) return;
             AiStreamingText = string.Empty;
-            ShowFullReadProgress = false;
+            if (ShowFullReadProgress)
+            {
+                FullReadTimeline.End(ChatHistoryFullReadEnd.Cancelled);
+                AiLoadingHeadline = "已取消，正在收尾";
+            }
             SetAiStage("已取消，正在收尾");
             EnterAiLoadingStep("cancel", AiLoadingStepKind.General, "已取消，正在收尾…", "已取消本次提问");
         }, () => _aiBusy);
@@ -737,6 +742,7 @@ public sealed partial class MainWindowViewModel
             _chatScopeManager!.GetActive(generation);
             var materialStage = QuestionUsedArchivedOnly ? "使用已有归档 · 准备回答" : "准备材料";
             SetAiStage(materialStage);
+            SetFullReadLocalStage("准备阅读材料", AiLoadingStepKind.Plan);
             if (attachedImageIds.Count > 0)
             {
                 var attachImageSw = System.Diagnostics.Stopwatch.StartNew();
@@ -750,20 +756,24 @@ public sealed partial class MainWindowViewModel
                     throw new LocalAiException("image_reader_unavailable", "附加图片未能全部读取，本次问题未发送。");
                 attachImageSw.Stop();
                 mediaPrepMs += attachImageSw.ElapsedMilliseconds;
-                if (ShowFullReadProgress) FullReadParsedAttachmentCount = imageAssets.Count;
+                if (ShowFullReadProgress) FullReadTimeline.ReportParsedAttachments(imageAssets.Count);
                 CompleteAiLoadingStep("attach_images", $"已读取 {imageAssets.Count} 张附加图片",
                     elapsedOverride: attachImageSw.Elapsed);
                 SetAiStage(materialStage);
+                SetFullReadLocalStage("准备阅读材料", AiLoadingStepKind.Plan);
             }
             IReadOnlyList<AiEvidence> attachedEvidence = [];
             var preparedAttachmentCount = imageAssets.Count;
             if (fullReadService is not null)
             {
                 // Check explicitly selected local files before any archive extracts are sent.
+                if (capturedAttachments.Any(item => !AttachmentWorkspace.IsImageFormat(item.Format)))
+                    SetFullReadLocalStage("读取所选附件", AiLoadingStepKind.Media);
                 attachedEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedAttachmentWorkspace, token);
                 preparedAttachmentCount += capturedAttachments.Count(item =>
                     !AttachmentWorkspace.IsImageFormat(item.Format) && !item.IsStatusOnly && item.UnitCount > 0);
-                FullReadParsedAttachmentCount = preparedAttachmentCount;
+                FullReadTimeline.ReportParsedAttachments(preparedAttachmentCount);
+                SetFullReadLocalStage("准备阅读材料", AiLoadingStepKind.Plan);
                 var streamedFiles = client is CodexCliAiClient
                     ? streamingTextFiles.Concat(selectedPdfs.Where(pdf => pdf.IsStatusOnly && !pdf.IsStreamingText)).ToArray()
                     : streamingTextFiles;
@@ -784,6 +794,7 @@ public sealed partial class MainWindowViewModel
                         cachedAttachmentIds: cachedAttachmentIds);
                     mediaPrepMs += mediaCatalogSw.ElapsedMilliseconds;
                     SetAiStage(materialStage);
+                    SetFullReadLocalStage("准备阅读材料", AiLoadingStepKind.Plan);
                 }
             }
             if (client is IHarnessQuestionLifecycle lifecycle)
@@ -806,7 +817,10 @@ public sealed partial class MainWindowViewModel
                 var scopedImages = readImages is not null ? await readImages(generation, toolGroupIds, token) : null;
                 var fileMaterials = readFiles is not null ? await readFiles(generation, toolGroupIds, selectedPdfs, token) : null;
                 if (AiLocalPreparation == ChatLocalPreparation.PreparingAttachments)
+                {
                     SetAiStage(materialStage);
+                    SetFullReadLocalStage("准备阅读材料", AiLoadingStepKind.Plan);
+                }
                 harnessQuestion = await lifecycle.BeginQuestionAsync(new(generation, model, reasoningEffort,
                     routingBudget?.NextHarnessLimit() ?? AiQuestionBudgetSettings.DefaultTokenLimit, CurrentChatSessionId, imageAssets,
                     questionBudgetSettings?.MaximumOutputTokens ?? AiQuestionBudgetSettings.DefaultMaximumOutputTokens)
@@ -886,6 +900,7 @@ public sealed partial class MainWindowViewModel
                             CompleteAiLoadingStep("media_tools", "已检查按需媒体目录（范围内暂无图片或文件）");
                         }
                         SetAiStage(materialStage);
+                        SetFullReadLocalStage("准备阅读材料", AiLoadingStepKind.Plan);
                     }
                 }
                 mediaPrepSw.Stop();
@@ -894,11 +909,13 @@ public sealed partial class MainWindowViewModel
                 var hasAdditionalMaterials = attachedEvidence.Count > 0 || scopedMedia is not null;
                 var unitLabel = hasAdditionalMaterials ? "个材料单元" : "条归档消息";
                 var progressGate = new Lock();
+                var pendingProgress = new ConcurrentQueue<FullReadProgress>();
                 var acceptingProgress = true;
                 AiLoadingDetail = string.Empty;
                 AiRuntimeStatus = "正在全量阅读所选范围。";
                 SetAiStage("准备阅读材料");
-                var progress = new Progress<FullReadProgress>(update =>
+                SetFullReadLocalStage("准备阅读材料", AiLoadingStepKind.Plan);
+                void DrainProgress()
                 {
                     lock (progressGate)
                     {
@@ -906,37 +923,48 @@ public sealed partial class MainWindowViewModel
                         if (_disposed || !_aiBusy || operationVersion != _aiOperationVersion || token.IsCancellationRequested) return;
                         try { _chatScopeManager!.GetActive(generation); }
                         catch (Exception exception) when (exception is NoActiveScopeException or StaleScopeException) { return; }
-                        CaptureHarnessContextUsage(harnessQuestion);
-                        fullReadBatchCount = Math.Max(fullReadBatchCount, update.SealedBatchCount);
-                        fullReadMessageCount = Math.Max(fullReadMessageCount, update.TotalMessages);
-                        var firstDispatch = _fullReadDispatchedBatch == 0 && update.DispatchedBatchIndex > 0;
-                        ReportFullReadBatchDispatch(update.DispatchedBatchIndex);
-                        if (update.Preparation is { } preview && IsAiBudgetConfigured)
-                            ReportAiBudgetPreview(preview);
-                        // The model monitor also observes this phase when no provider call is active.
-                        var stage = update.Stage switch
+                        while (pendingProgress.TryDequeue(out var update))
                         {
-                            "loading" => "读取所选归档",
-                            "preparing_batches" => "整理阅读材料",
-                            "connecting" => "连接模型",
-                            "waiting_model" when _fullReadDispatchedBatch == 0 => "准备发送首批",
-                            "waiting_model" => "等待模型响应",
-                            "dispatched" when firstDispatch => "等待模型响应",
-                            "streaming" => "正在生成",
-                            "repairing_quote" => "核对逐字引文",
-                            "retrying_citation" => "重试引用校验",
-                            "retrying_empty_summary" => "追问空结果",
-                            "reducing" => "整理主题",
-                            "no_findings_answer" => "根据本题组织答复",
-                            "complete" => "整理最终回答",
-                            _ => null
-                        };
-                        if (stage is not null && stage != AiStageLabel) SetAiStage(stage);
-                        if (update.Stage is "waiting_model" or "repairing_quote" or "reducing" or "no_findings_answer")
-                            AiStreamingText = string.Empty;
-                        else if (update.Stage == "streaming")
-                            AiStreamingText = Presentation.StreamingPreviewText.Format(update.PreviewText);
+                            CaptureHarnessContextUsage(harnessQuestion);
+                            fullReadBatchCount = Math.Max(fullReadBatchCount, update.SealedBatchCount);
+                            fullReadMessageCount = Math.Max(fullReadMessageCount, update.TotalMessages);
+                            var firstDispatch = FullReadTimeline.LastDispatchedBatch == 0 && update.Kind == FullReadProgressKind.BatchSent;
+                            FullReadTimeline.Apply(update);
+                            if (update.Preparation is { } preview && IsAiBudgetConfigured)
+                                ReportAiBudgetPreview(preview);
+                            // The model monitor also observes this phase when no provider call is active.
+                            var stage = update.Stage switch
+                            {
+                                "loading" => "读取所选归档",
+                                "preparing_batches" => "整理阅读材料",
+                                "connecting" => "连接模型",
+                                "waiting_model" when FullReadTimeline.LastDispatchedBatch == 0 => "准备发送首批",
+                                "waiting_model" => "等待模型响应",
+                                "dispatched" when firstDispatch => "等待模型响应",
+                                "streaming" => "正在生成",
+                                "repairing_quote" => "核对逐字引文",
+                                "retrying_citation" => "重试引用校验",
+                                "retrying_empty_summary" => "追问空结果",
+                                "reducing" => "整理主题",
+                                "no_findings_answer" => "根据本题组织答复",
+                                "complete" => "整理最终回答",
+                                _ => null
+                            };
+                            if (stage is not null && stage != AiStageLabel) SetAiStage(stage);
+                            if (update.Stage == "loading") SetFullReadLocalStage("读取所选归档", AiLoadingStepKind.Read);
+                            if (update.Stage == "preparing_batches") SetFullReadLocalStage("整理阅读材料", AiLoadingStepKind.Plan);
+                            if (update.Stage is "waiting_model" or "repairing_quote" or "reducing" or "no_findings_answer")
+                                AiStreamingText = string.Empty;
+                            else if (update.Stage == "streaming")
+                                AiStreamingText = Presentation.StreamingPreviewText.Format(update.PreviewText);
+                        }
                     }
+                }
+                IProgress<FullReadProgress> notifyProgress = new Progress<FullReadProgress>(_ => DrainProgress());
+                var progress = new FullReadProgressRelay(update =>
+                {
+                    pendingProgress.Enqueue(update);
+                    notifyProgress.Report(update);
                 });
                 var conversation = harnessConversation ?? GetConversationContext(_chatScopeManager!.GetActive(generation).Scope,
                     selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles);
@@ -975,7 +1003,11 @@ public sealed partial class MainWindowViewModel
                 finally
                 {
                     // Queued progress must finish before final notices are captured or saved.
-                    lock (progressGate) acceptingProgress = false;
+                    lock (progressGate)
+                    {
+                        DrainProgress();
+                        acceptingProgress = false;
+                    }
                 }
                 token.ThrowIfCancellationRequested();
                 _chatScopeManager!.GetActive(generation);

@@ -10,6 +10,11 @@
     <SolidColorBrush x:Key="WorkspaceShellTintBrush" Color="#6A005E"/>
     <SolidColorBrush x:Key="SidebarDividerBrush" Color="#44FFFFFF"/>
     <GridLength x:Key="WorkspaceRailWidth">280</GridLength>
+    <DataTemplate x:Key="FullReadHistoryTimeline">
+      <p:FullReadProgressTimeline MaxWidth="678"
+                                  Width="{Binding ActualWidth, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                  AutomationProperties.Name="已完成的全量总结进度"/>
+    </DataTemplate>
     <DataTemplate x:Key="ChatQuestionImages">
       <ItemsControl ItemsSource="{Binding}">
         <ItemsControl.Style>
@@ -1018,7 +1023,7 @@
       <Grid x:Name="ConversationStage" ClipToBounds="True" Visibility="{Binding IsAiMode, Converter={StaticResource BooleanVisibility}}">
         <Grid x:Name="ConversationContent" Background="White">
         <ScrollViewer x:Name="ConversationScroll" FocusVisualStyle="{x:Null}" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Padding="30,24,30,18">
-          <StackPanel MaxWidth="1000">
+          <StackPanel x:Name="ConversationMessageColumn" MaxWidth="1000">
             <Button Content="载入更早的对话" Command="{Binding LoadOlderChatTurnsCommand}" Visibility="{Binding HasOlderChatTurns, Converter={StaticResource BooleanVisibility}}" Style="{StaticResource QuietButton}" HorizontalAlignment="Center" Margin="0,0,0,18"/>
             <ItemsControl ItemsSource="{Binding ChatTurns}">
               <ItemsControl.ItemTemplate>
@@ -1066,10 +1071,38 @@
                           </ControlTemplate>
                         </ToggleButton.Template>
                       </ToggleButton>
+                      <ContentControl Margin="2,6,0,2" Focusable="False" HorizontalContentAlignment="Stretch"
+                                      p:MotionReveal.RevealOnVisible="True">
+                        <ContentControl.Style>
+                          <Style TargetType="ContentControl">
+                            <Setter Property="Visibility" Value="Collapsed"/>
+                            <Style.Triggers>
+                              <MultiDataTrigger>
+                                <MultiDataTrigger.Conditions>
+                                  <Condition Binding="{Binding HasFullReadProgress}" Value="True"/>
+                                  <Condition Binding="{Binding IsChecked, ElementName=TurnStepsToggle}" Value="True"/>
+                                </MultiDataTrigger.Conditions>
+                                <Setter Property="Content" Value="{Binding FullReadTimeline}"/>
+                                <Setter Property="ContentTemplate" Value="{StaticResource FullReadHistoryTimeline}"/>
+                                <Setter Property="Visibility" Value="Visible"/>
+                              </MultiDataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </ContentControl.Style>
+                      </ContentControl>
                       <ItemsControl ItemsSource="{Binding ProcessingStepItems}" Margin="2,6,0,2" Focusable="False"
-                                    Visibility="{Binding IsChecked, ElementName=TurnStepsToggle, Converter={StaticResource BooleanVisibility}}"
                                     p:MotionReveal.RevealOnVisible="True"
                                     AutomationProperties.Name="已完成的处理步骤">
+                        <ItemsControl.Style>
+                          <Style TargetType="ItemsControl">
+                            <Setter Property="Visibility" Value="{Binding IsChecked, ElementName=TurnStepsToggle, Converter={StaticResource BooleanVisibility}}"/>
+                            <Style.Triggers>
+                              <DataTrigger Binding="{Binding HasFullReadProgress}" Value="True">
+                                <Setter Property="Visibility" Value="Collapsed"/>
+                              </DataTrigger>
+                            </Style.Triggers>
+                          </Style>
+                        </ItemsControl.Style>
                         <ItemsControl.ItemTemplate>
                           <DataTemplate>
                             <Grid>
@@ -1236,29 +1269,7 @@
                   <TextBox Text="{Binding AiPendingQuestion, Mode=OneWay}" Style="{StaticResource ReadOnlyMessage}" FontSize="14"/>
                 </StackPanel>
               </Border>
-              <StackPanel Margin="2,0,0,0" MaxWidth="680" HorizontalAlignment="Left"
-                          Visibility="{Binding ShowFullReadProgress, Converter={StaticResource BooleanVisibility}}"
-                          AutomationProperties.Name="全量总结进度">
-                <StackPanel Orientation="Horizontal" Margin="2,3,0,3">
-                  <p:BrandLoadingView Width="22" Height="22" VerticalAlignment="Center" Margin="0,0,9,0"/>
-                  <TextBlock Text="{Binding AiStageLabel}" FontSize="13.5" FontWeight="SemiBold"
-                             Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
-                </StackPanel>
-                <TextBlock Text="{Binding FullReadDispatchedBatchText}" FontSize="12"
-                           Foreground="{StaticResource MutedInkBrush}" Margin="33,2,0,0" AutomationProperties.LiveSetting="Polite"/>
-                <TextBlock Text="{Binding FullReadParsedAttachmentText}" FontSize="12"
-                           Foreground="{StaticResource MutedInkBrush}" Margin="33,5,0,0"/>
-              </StackPanel>
               <StackPanel Margin="2,0,0,0" MaxWidth="680" HorizontalAlignment="Left">
-                <StackPanel.Style>
-                  <Style TargetType="StackPanel">
-                    <Style.Triggers>
-                      <DataTrigger Binding="{Binding ShowFullReadProgress}" Value="True">
-                        <Setter Property="Visibility" Value="Collapsed"/>
-                      </DataTrigger>
-                    </Style.Triggers>
-                  </Style>
-                </StackPanel.Style>
                 <ToggleButton IsChecked="{Binding IsAiLoadingStepsExpanded, Mode=TwoWay}"
                               Cursor="Hand" HorizontalAlignment="Left" Background="Transparent" BorderThickness="0" Padding="0,2"
                               FocusVisualStyle="{StaticResource DisclosureKeyboardFocus}"
@@ -1286,6 +1297,45 @@
                     </ControlTemplate>
                   </ToggleButton.Template>
                 </ToggleButton>
+                <p:FullReadProgressTimeline x:Name="FullReadLiveTimeline" DataContext="{Binding FullReadTimeline}" Margin="2,8,0,0" MaxWidth="678"
+                                            Width="{Binding ActualWidth, ElementName=ConversationMessageColumn}"
+                                            FollowLatestBatch="True" p:MotionReveal.RevealOnVisible="True"
+                                            AutomationProperties.Name="全量总结进度">
+                  <p:FullReadProgressTimeline.Style>
+                    <Style TargetType="p:FullReadProgressTimeline">
+                      <Setter Property="Visibility" Value="Collapsed"/>
+                      <Style.Triggers>
+                        <MultiDataTrigger>
+                          <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding DataContext.ShowFullReadProgress, RelativeSource={RelativeSource AncestorType=Window}}" Value="True"/>
+                            <Condition Binding="{Binding DataContext.IsAiLoadingStepsExpanded, RelativeSource={RelativeSource AncestorType=Window}}" Value="True"/>
+                          </MultiDataTrigger.Conditions>
+                          <Setter Property="Visibility" Value="Visible"/>
+                        </MultiDataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </p:FullReadProgressTimeline.Style>
+                </p:FullReadProgressTimeline>
+                <WrapPanel Margin="33,2,0,0" AutomationProperties.Name="全量总结进度摘要">
+                  <WrapPanel.Style>
+                    <Style TargetType="WrapPanel">
+                      <Setter Property="Visibility" Value="Collapsed"/>
+                      <Style.Triggers>
+                        <MultiDataTrigger>
+                          <MultiDataTrigger.Conditions>
+                            <Condition Binding="{Binding ShowFullReadProgress}" Value="True"/>
+                            <Condition Binding="{Binding IsAiLoadingStepsExpanded}" Value="False"/>
+                          </MultiDataTrigger.Conditions>
+                          <Setter Property="Visibility" Value="Visible"/>
+                        </MultiDataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </WrapPanel.Style>
+                  <TextBlock Text="{Binding FullReadTimeline.FullReadParsedAttachmentText}" FontSize="12"
+                             Foreground="{StaticResource MutedInkBrush}" Margin="0,0,12,0"/>
+                  <TextBlock Text="{Binding FullReadTimeline.FullReadSentBatchesText}" FontSize="12"
+                             Foreground="{StaticResource MutedInkBrush}" AutomationProperties.LiveSetting="Polite"/>
+                </WrapPanel>
                 <TextBlock Text="{Binding AiStageLabel}" FontSize="12" Foreground="{StaticResource MutedInkBrush}"
                            Margin="33,2,0,0" TextWrapping="Wrap">
                   <TextBlock.Style>
@@ -1298,14 +1348,26 @@
                         <DataTrigger Binding="{Binding HasAiLoadingSteps}" Value="False">
                           <Setter Property="Visibility" Value="Visible"/>
                         </DataTrigger>
+                        <DataTrigger Binding="{Binding ShowFullReadProgress}" Value="True">
+                          <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
                       </Style.Triggers>
                     </Style>
                   </TextBlock.Style>
                 </TextBlock>
                 <ItemsControl ItemsSource="{Binding AiLoadingSteps}" Margin="2,10,0,0" Focusable="False"
-                              Visibility="{Binding IsAiLoadingStepsExpanded, Converter={StaticResource BooleanVisibility}}"
                               p:MotionReveal.RevealOnVisible="True"
                               AutomationProperties.Name="提问处理足迹">
+                  <ItemsControl.Style>
+                    <Style TargetType="ItemsControl">
+                      <Setter Property="Visibility" Value="{Binding IsAiLoadingStepsExpanded, Converter={StaticResource BooleanVisibility}}"/>
+                      <Style.Triggers>
+                        <DataTrigger Binding="{Binding ShowFullReadProgress}" Value="True">
+                          <Setter Property="Visibility" Value="Collapsed"/>
+                        </DataTrigger>
+                      </Style.Triggers>
+                    </Style>
+                  </ItemsControl.Style>
                   <ItemsControl.ItemTemplate>
                     <DataTemplate>
                       <Grid>

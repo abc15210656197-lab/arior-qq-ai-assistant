@@ -24,7 +24,8 @@ public sealed class FullReadStreamingTests
         var secondStarted = Gate();
         var thirdStarted = Gate();
         var thirdSealed = Gate();
-        var dispatched = new ConcurrentQueue<int>();
+        var endOfMaterials = Gate();
+        var updates = new ConcurrentQueue<FullReadProgress>();
         var preparingFourth = Gate();
         var releaseFirst = Gate();
         var releaseSecond = Gate();
@@ -54,9 +55,11 @@ public sealed class FullReadStreamingTests
         });
         var progress = new InlineProgress(update =>
         {
-            if (update.DispatchedBatchIndex > 0) dispatched.Enqueue(update.DispatchedBatchIndex);
-            if (update.Stage == "prepared_segment" && update.BatchIndex == 3)
+            updates.Enqueue(update);
+            if (update.Kind == FullReadProgressKind.BatchPrepared && update.BatchIndex == 3)
                 thirdSealed.TrySetResult();
+            if (update.Kind == FullReadProgressKind.ProducerCompleted)
+                endOfMaterials.TrySetResult();
         });
         var reading = new FullReadAiService(client, planner).AnswerStreamingAsync(active.Generation, "test", "总结", progress,
             cancel.Token, prepareForMessage: PrepareAsync);
@@ -64,16 +67,22 @@ public sealed class FullReadStreamingTests
         await preparingSecond.Task.WaitAsync(Deadline);
         await firstStarted.Task.WaitAsync(Deadline);
         Assert.False(secondStarted.Task.IsCompleted);
+        Assert.Equal(4, Assert.Single(updates, update => update.Kind == FullReadProgressKind.ScopeKnown).OriginalMessageTotal);
         allowSecondMaterial.SetResult();
         await secondStarted.Task.WaitAsync(Deadline);
         await thirdSealed.Task.WaitAsync(Deadline);
-        Assert.Equal(new[] { 1, 2 }, dispatched.ToArray());
+        Assert.Equal(new[] { 1, 2 }, updates.Where(update => update.Kind == FullReadProgressKind.BatchSent)
+            .Select(update => update.DispatchedBatchIndex));
         Assert.False(thirdStarted.Task.IsCompleted);
         await Assert.ThrowsAsync<TimeoutException>(() => preparingFourth.Task.WaitAsync(TimeSpan.FromMilliseconds(100)));
 
         releaseSecond.SetResult();
         await thirdStarted.Task.WaitAsync(Deadline);
         await preparingFourth.Task.WaitAsync(Deadline);
+        await endOfMaterials.Task.WaitAsync(Deadline);
+        Assert.Contains(updates, update => update.Kind == FullReadProgressKind.BatchCompleted && update.BatchIndex == 2);
+        Assert.DoesNotContain(updates, update => update.Kind == FullReadProgressKind.BatchCompleted && update.BatchIndex == 1);
+        Assert.DoesNotContain(updates, update => update.Kind == FullReadProgressKind.ArrangementStarted);
         releaseFirst.SetResult();
         var result = await reading.WaitAsync(Deadline);
 
@@ -82,7 +91,16 @@ public sealed class FullReadStreamingTests
         Assert.Equal(4, result.PlannedBatchCount);
         Assert.Equal(5, result.RequestCount);
         Assert.Equal(2, client.PeakActive);
-        Assert.Equal(new[] { 1, 2, 3, 4 }, dispatched.ToArray());
+        var dispatched = updates.Where(update => update.Kind == FullReadProgressKind.BatchSent).ToArray();
+        Assert.Equal(new[] { 1, 2, 3, 4 }, dispatched.Select(update => update.DispatchedBatchIndex));
+        Assert.Equal(new[] { 1, 2, 3, 4 }, dispatched.Select(update => update.SentOriginalMessageCount));
+        Assert.All(dispatched, update => Assert.True(update.EstimatedInputTokens > 0));
+        var typed = updates.Where(update => update.Kind != FullReadProgressKind.Unspecified).ToArray();
+        Assert.Equal(FullReadProgressKind.ScopeKnown, typed[0].Kind);
+        Assert.Equal(FullReadProgressKind.ArrangementStarted, typed[^1].Kind);
+        var completions = typed.Where(update => update.Kind == FullReadProgressKind.BatchCompleted).ToArray();
+        Assert.Equal(new[] { 1, 2, 3, 4 }, completions.Select(update => update.BatchIndex).Order());
+        Assert.All(completions, update => Assert.Equal(100, update.ReportedInputTokens));
 
         async IAsyncEnumerable<AiEvidence> PrepareAsync(AiEvidence message,
             [EnumeratorCancellation] CancellationToken token)
@@ -141,34 +159,49 @@ public sealed class FullReadStreamingTests
         }
     }
 
-    [Fact]
-    public async Task UndispatchedOversizeReleasesBudgetBeforeChildReads()
+    [Theory]
+    [InlineData(true, 200L)]
+    [InlineData(false, null)]
+    public async Task UndispatchedOversizeReleasesBudgetBeforeChildReads(bool allUsageReported, long? expectedUsage)
     {
         var (active, planner) = Scope(1, messagesPerGroup: 3);
         var original = 0;
-        var dispatched = new List<int>();
+        var updates = new List<FullReadProgress>();
         var client = new ConcurrentClient(2, (request, token) =>
         {
             if (request.FullReadResponse == FullReadResponseKind.Arrangement)
+            {
+                request.OnFullReadBatchDispatched?.Invoke();
                 return Task.FromResult(Arrange(request, out _));
-            if (Interlocked.Increment(ref original) == 1)
+            }
+            var attempt = Interlocked.Increment(ref original);
+            if (attempt == 1)
                 throw new LocalAiException("input_too_large", "test request size rejection")
                     { RejectedBeforeDispatch = true };
             request.OnFullReadBatchDispatched?.Invoke();
-            return Task.FromResult(Finding(request));
+            request.OnFullReadBatchDispatched?.Invoke(); // One service request may try two transport paths.
+            var finding = Finding(request);
+            return Task.FromResult(allUsageReported || attempt == 2 ? finding : finding with { Usage = null });
         }, automaticDispatch: false);
-        var progress = new InlineProgress(update =>
-        {
-            if (update.DispatchedBatchIndex > 0) dispatched.Add(update.DispatchedBatchIndex);
-        });
+        var progress = new InlineProgress(updates.Add);
         var result = await new FullReadAiService(client, planner).AnswerStreamingAsync(active.Generation, "test", "总结",
-            progress, CancellationToken.None, budgetSettings: new(maximumOutputTokens: 128)).WaitAsync(Deadline);
+            progress, CancellationToken.None,
+            budgetSettings: allUsageReported ? new(maximumOutputTokens: 128) : null).WaitAsync(Deadline);
         Assert.Equal(3, original);
-        Assert.Equal(new[] { 1, 1 }, dispatched);
+        var dispatched = updates.Where(update => update.Kind == FullReadProgressKind.BatchSent).ToArray();
+        Assert.Equal(new[] { 1, 1 }, dispatched.Select(update => update.DispatchedBatchIndex));
+        Assert.InRange(dispatched[0].SentOriginalMessageCount, 1, 2);
+        Assert.Equal(3, dispatched[1].SentOriginalMessageCount);
+        var completed = Assert.Single(updates, update => update.Kind == FullReadProgressKind.BatchCompleted);
+        Assert.Equal(expectedUsage, completed.ReportedInputTokens);
+        Assert.Equal(1, completed.BatchIndex);
         Assert.Equal(2, result.OriginalReadParts);
         Assert.Equal(3, result.RequestCount);
-        Assert.Equal(3, result.BudgetStatus?.StartedRequests);
-        Assert.Equal(0, result.BudgetStatus?.UncertainReservedTokens);
+        if (allUsageReported)
+        {
+            Assert.Equal(3, result.BudgetStatus?.StartedRequests);
+            Assert.Equal(0, result.BudgetStatus?.UncertainReservedTokens);
+        }
     }
 
     [Fact]
@@ -178,6 +211,7 @@ public sealed class FullReadStreamingTests
         var firstStarted = Gate();
         var canceled = Gate();
         var never = Gate();
+        var updates = new ConcurrentQueue<FullReadProgress>();
         using var tokenSource = new CancellationTokenSource(Deadline);
         var client = new ConcurrentClient(2, async (request, token) =>
         {
@@ -187,7 +221,7 @@ public sealed class FullReadStreamingTests
             return Finding(request);
         });
         var reading = new FullReadAiService(client, planner).AnswerStreamingAsync(active.Generation, "test", "总结",
-            null, tokenSource.Token, budgetSettings: new(12_000, 128));
+            new InlineProgress(updates.Enqueue), tokenSource.Token, budgetSettings: new(12_000, 128));
         await firstStarted.Task.WaitAsync(Deadline);
         var rejected = await Assert.ThrowsAsync<AiQuestionBudgetException>(() => reading.WaitAsync(Deadline));
         Assert.Equal("full_read_token_budget_exceeded", rejected.Code);
@@ -196,6 +230,59 @@ public sealed class FullReadStreamingTests
         Assert.True(rejected.BudgetStatus.HasUncertainUsage);
         Assert.True(canceled.Task.IsCompleted);
         Assert.Single(client.Requests);
+        Assert.Equal(2, Assert.Single(updates, update => update.Kind == FullReadProgressKind.BatchFailed).BatchIndex);
+        Assert.DoesNotContain(updates, update => update.Kind is FullReadProgressKind.BatchCompleted or FullReadProgressKind.ArrangementStarted);
+    }
+
+    [Fact]
+    public async Task AttachmentUnitsDoNotIncreaseTheOriginalMessageTotalOrSentCount()
+    {
+        var (active, planner) = Scope(1);
+        var attachmentId = "attachment_" + new string('a', 64) + "_1";
+        var updates = new ConcurrentQueue<FullReadProgress>();
+        var client = new ConcurrentClient(1, (_, _) => Task.FromResult(Complete(new { findings = Array.Empty<object>() })));
+        var service = new FullReadAiService(client, planner);
+        var result = await service.AnswerAsync(active.Generation, "test", "总结", new InlineProgress(updates.Enqueue),
+            attachmentEvidence: [new(attachmentId, "合成附件正文", "本机附件")]).WaitAsync(Deadline);
+
+        Assert.Equal(2, result.ProcessedMessages);
+        Assert.Equal(1, Assert.Single(updates, update => update.Kind == FullReadProgressKind.ScopeKnown).OriginalMessageTotal);
+        Assert.Equal(1, updates.Where(update => update.Kind == FullReadProgressKind.BatchSent).Max(update => update.SentOriginalMessageCount));
+        Assert.Contains(client.Requests, request => request.Evidence.Any(item => item.MessageId == attachmentId));
+        Assert.All(updates.Where(update => update.Kind == FullReadProgressKind.BatchSent), update => Assert.Equal(1, update.OriginalMessageTotal));
+        Assert.Single(updates, update => update.Kind == FullReadProgressKind.ProducerCompleted);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task FinalNoFindingsAnswerShowsArrangementOnlyWhenDispatched(bool sendFinalAnswer)
+    {
+        var (active, planner) = Scope(2);
+        var updates = new List<FullReadProgress>();
+        var client = new ConcurrentClient(1, (request, _) =>
+        {
+            if (request.IsNoFindingsAnswer)
+            {
+                Assert.Single(updates, update => update.Kind == FullReadProgressKind.ProducerCompleted);
+                Assert.Equal(2, updates.Count(update => update.Kind == FullReadProgressKind.BatchCompleted));
+                Assert.DoesNotContain(updates, update => update.Kind == FullReadProgressKind.ArrangementStarted);
+                if (!sendFinalAnswer)
+                    throw new LocalAiException("timeout", "Synthetic failure before dispatch.") { RejectedBeforeDispatch = true };
+                request.OnFullReadBatchDispatched?.Invoke();
+                Assert.Single(updates, update => update.Kind == FullReadProgressKind.ArrangementStarted);
+                return Task.FromResult(Complete(new { answer = "所选聊天记录中没有找到日期。" }));
+            }
+            request.OnFullReadBatchDispatched?.Invoke();
+            return Task.FromResult(Complete(new { findings = Array.Empty<object>() }));
+        }, automaticDispatch: false);
+
+        var result = await new FullReadAiService(client, planner).AnswerStreamingAsync(active.Generation, "test",
+            "课程截止日期", new InlineProgress(updates.Add), CancellationToken.None).WaitAsync(Deadline);
+
+        Assert.Equal(sendFinalAnswer ? 1 : 0, updates.Count(update => update.Kind == FullReadProgressKind.ArrangementStarted));
+        Assert.Equal(2, updates.Count(update => update.Kind == FullReadProgressKind.BatchSent));
+        Assert.Equal(sendFinalAnswer ? 1 : 0, result.StageTimings!.NoFindingsAnswerRequests);
     }
 
     private static string Group(AiRequest request) => Assert.Single(request.Evidence
