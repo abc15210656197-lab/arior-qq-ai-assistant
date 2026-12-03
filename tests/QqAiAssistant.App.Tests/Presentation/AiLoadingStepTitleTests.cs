@@ -35,6 +35,14 @@ public sealed class AiLoadingStepTitleTests
         {
             Drain();
             var brush = Assert.IsType<LinearGradientBrush>(title.Foreground);
+            Assert.Collection(brush.GradientStops,
+                start => Assert.Equal(Colors.DarkSlateGray, start.Color),
+                peak =>
+                {
+                    Assert.Equal(0.5, peak.Offset);
+                    Assert.Equal(Color.FromRgb(255, 255, 255), peak.Color);
+                },
+                end => Assert.Equal(Colors.DarkSlateGray, end.Color));
             var sweep = Assert.IsType<TranslateTransform>(brush.RelativeTransform);
             Assert.True(sweep.HasAnimatedProperties);
             Assert.Same(Brushes.SlateGray, count.Foreground);

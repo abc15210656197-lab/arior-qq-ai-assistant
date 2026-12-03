@@ -14,7 +14,6 @@ public sealed class AiLoadingStepTitle : Run
         nameof(IsActive), typeof(bool), typeof(AiLoadingStepTitle),
         new PropertyMetadata(false, (target, _) => ((AiLoadingStepTitle)target).UpdateSubscription()));
 
-    private static readonly Color HighlightColor = Color.FromRgb(0x8E, 0x64, 0x32);
     private readonly Func<bool> _allowMotion;
     private TextBlock? _textBlock;
     private Window? _window;
@@ -110,7 +109,7 @@ public sealed class AiLoadingStepTitle : Run
             GradientStops =
             {
                 new GradientStop(ink.Color, 0.34),
-                new GradientStop(HighlightColor, 0.5),
+                new GradientStop(Colors.White, 0.5),
                 new GradientStop(ink.Color, 0.66)
             }
         };
