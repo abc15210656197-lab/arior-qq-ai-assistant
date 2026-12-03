@@ -1,14 +1,21 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Globalization;
+using System.IO;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading.Channels;
 using System.Windows;
 using QqAiAssistant.App.Models;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Catalog;
 using QqAiAssistant.Search.Query;
@@ -20,6 +27,117 @@ public sealed class IndependentChatWindowTests
 {
     private static readonly DateTimeOffset Start = new(2026, 11, 16, 0, 0, 0, TimeSpan.Zero);
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(5);
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SealedOfficialBatchAndMainChatCompleteIndependentlyInEitherStartOrder(bool chatStartsFirst)
+    {
+        const string account = "10001";
+        const string group = "10002";
+        const string sourceText = "课程资料放在教学平台的资料区。";
+        const string chatAnswer = "这是主对话的合成回答。";
+        var now = DateTimeOffset.UtcNow;
+        var sent = now.AddMinutes(-12);
+        var message = new CanonicalMessage(MessageIdentity.CreateStableNative(group, "official-overlap"),
+            group, "合成课程群", "10008", "合成同学", sent, sent, sent,
+            [new MessageElement(0, MessageElementKind.Text, sourceText)], new(account, ConversationKind.Group, group));
+        await using var fixture = new Fixture(client: new HoldingClient(LocalAiDefaults.PreferredModelId, honorCancellation: true));
+        await fixture.PrepareAsync();
+        var owner = fixture.First;
+        var app = (App)RuntimeHelpers.GetUninitializedObject(typeof(App));
+        const BindingFlags instancePrivate = BindingFlags.Instance | BindingFlags.NonPublic;
+        typeof(App).GetField("_chatQuestionOwners", instancePrivate)!.SetValue(app, new[] { owner });
+        var waitForChat = typeof(App).GetMethod("WaitForAllChatQuestionsAsync", instancePrivate)!
+            .CreateDelegate<Func<CancellationToken, Task>>(app);
+
+        var path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"academic-chat-overlap-{Guid.NewGuid():N}.db");
+        var key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var archive = EncryptedMessageArchive.OpenForTests(path, key);
+            archive.BindAccount(account);
+            var payloadHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(sourceText)));
+            archive.Ingest([new(message, new MessageObservation("overlap-observation", message.MessageId,
+                MessageSourceType.NapCatRealtime, "overlap-test", message.MessageId, payloadHash, "test/v1", "test/1",
+                new(sent.ToString("O", CultureInfo.InvariantCulture), SourceTimestampKind.Iso8601,
+                    SourceTimeZoneStatus.ExplicitOffset, originalUtcOffsetMinutes: 0, fractionalSecondDigits: 7), [], sent))]);
+            var store = new AcademicWorkflowStore(archive, account);
+            store.Enable([group], now.AddHours(-1));
+            store.SeedPreview([], store.Snapshot(includeTimetableItems: false).AuthorizationVersion);
+            store.ConfirmPreview();
+            store.SaveLearningSettings(store.ReadLearningSnapshot().Settings with { Enabled = false });
+            store.EnqueueBatch([new(message.MessageId, group, message.GroupDisplayName, sent)], receivedAtUtc: sent);
+
+            // Use only the archive-facing portion of the QQ session and suppress catalog publication.
+            var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+            typeof(LiveDesktopSession).GetField("_archive", instancePrivate)!.SetValue(session, archive);
+            using var sessionLifetime = new CancellationTokenSource();
+            sessionLifetime.Cancel();
+            typeof(LiveDesktopSession).GetField("_lifetime", instancePrivate)!.SetValue(session, sessionLifetime);
+            var backgroundModel = new BackgroundLocalAiClient(fixture.Client, waitForChat);
+            await using var controller = new AcademicWorkflowController(session, backgroundModel, _ => Task.CompletedTask,
+                deferBackgroundWorkers: true);
+            controller.SetContext(account, [new(group, message.GroupDisplayName)]);
+            Assert.Equal(1, controller.GetScheduleSnapshot().Workflow!.Pending);
+            Assert.Empty(controller.GetScheduleSnapshot().ProcessingLedger);
+
+            var finished = new TaskCompletionSource<AcademicDrawerSnapshot>(TaskCreationOptions.RunContinuationsAsynchronously);
+            controller.Changed += ObserveBatch;
+            using var timeout = new CancellationTokenSource(Timeout);
+            var chat = chatStartsFirst ? await StartChatAsync() : null;
+            controller.StartBackgroundWorkers();
+            var batch = await fixture.Client.NextRequestAsync();
+            Assert.Contains(batch.Request.Evidence, evidence => evidence.Text.Contains(sourceText, StringComparison.Ordinal));
+            Assert.True(controller.GetScheduleSnapshot().ProcessingLiveState!.IsActive);
+            if (chat is null) chat = await StartChatAsync();
+            Assert.True(owner.HasAnyActiveChatQuestion);
+            Assert.False(batch.Token.IsCancellationRequested);
+            Assert.False(chat.Token.IsCancellationRequested);
+            var waitUntilChatFinishes = waitForChat(timeout.Token);
+            Assert.False(waitUntilChatFinishes.IsCompleted);
+
+            batch.Complete("""[{"source":"m1","disposition":"background","decision_reason":"仅说明资料放置位置。","items":[]}]""");
+            var completed = await finished.Task.WaitAsync(timeout.Token);
+            Assert.True(owner.HasAnyActiveChatQuestion);
+            Assert.False(chat.Response.Task.IsCompleted);
+            Assert.Equal(0, completed.Workflow!.Pending);
+            Assert.Equal(0, completed.Workflow.Failed);
+            var run = Assert.Single(completed.ProcessingLedger);
+            Assert.Equal(AcademicProcessingRunStatus.Succeeded, run.Status);
+            Assert.Equal("新消息静默封批", run.TriggerReason);
+            Assert.Equal(message.MessageId, Assert.Single(run.Entries).MessageId);
+            Assert.DoesNotContain(message.MessageId, completed.ProcessingLiveState!.QueuedMessageIds);
+
+            chat.Complete(chatAnswer);
+            await FinishQuestionAsync(owner);
+            await waitUntilChatFinishes;
+            Assert.False(batch.Token.IsCancellationRequested);
+            Assert.Equal(chatAnswer, Assert.Single(owner.ChatTurns).Answer);
+            Assert.Equal(2, fixture.Client.RequestCount);
+            Assert.Single(controller.GetScheduleSnapshot().ProcessingLedger);
+
+            async Task<HeldRequest> StartChatAsync()
+            {
+                StartQuestion(owner, "解释一个公开概念", publicWeb: true);
+                var request = await fixture.Client.NextRequestAsync();
+                Assert.Contains("解释一个公开概念", request.Request.Question, StringComparison.Ordinal);
+                return request;
+            }
+
+            void ObserveBatch()
+            {
+                var snapshot = controller.GetScheduleSnapshot();
+                if (snapshot.ProcessingLedger.Any(run => run.Mode == AcademicProcessingRunMode.Official))
+                    finished.TrySetResult(snapshot);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(path + suffix);
+        }
+    }
 
     [Theory]
     [InlineData("总结内容", true)]
@@ -468,9 +586,10 @@ public sealed class IndependentChatWindowTests
 
     private sealed class Fixture : IAsyncDisposable
     {
-        internal Fixture(IReadOnlyList<CanonicalMessage>? messages = null)
+        internal Fixture(IReadOnlyList<CanonicalMessage>? messages = null, HoldingClient? client = null)
         {
             Archive = new SyntheticArchive(messages ?? []);
+            Client = client ?? new();
             var proposal = Live.ScopeManager.Propose(new(["shared-service-scope"], Start, Start.AddDays(1)));
             Live.ScopeManager.Apply(proposal, Live.ScopeManager.Confirm(proposal));
             First = Create(FirstScope);
@@ -482,7 +601,7 @@ public sealed class IndependentChatWindowTests
         }
 
         internal FakeLiveSession Live { get; } = new();
-        internal HoldingClient Client { get; } = new();
+        internal HoldingClient Client { get; }
         internal SharedHistoryStore History { get; } = new();
         internal ActiveQueryScopeManager FirstScope { get; } = new();
         internal ActiveQueryScopeManager SecondScope { get; } = new();
@@ -534,13 +653,14 @@ public sealed class IndependentChatWindowTests
         { Usage = new(10, 5, 15) });
     }
 
-    private sealed class HoldingClient : IStreamingLocalAiClient
+    private sealed class HoldingClient(string modelId = "synthetic-chat-model", bool honorCancellation = false) : IStreamingLocalAiClient
     {
         private readonly Channel<HeldRequest> _started = Channel.CreateUnbounded<HeldRequest>();
         private readonly ConcurrentQueue<HeldRequest> _requests = new();
         private int _releaseOnArrival;
+        internal int RequestCount => _requests.Count;
         public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<AiModel>>([new("synthetic-chat-model")]);
+            Task.FromResult<IReadOnlyList<AiModel>>([new(modelId)]);
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default) =>
             Hold(request, null, cancellationToken);
         public Task<AiCompletion> CompleteStreamingAsync(AiRequest request, IProgress<AiStreamingProgress>? progress = null,
@@ -551,7 +671,8 @@ public sealed class IndependentChatWindowTests
             _requests.Enqueue(held);
             Assert.True(_started.Writer.TryWrite(held));
             if (Volatile.Read(ref _releaseOnArrival) != 0) held.Complete("合成测试清理");
-            return held.Response.Task; // Intentionally ignores cancellation to exercise the host's late-response guard.
+            // Most tests hold late responses to exercise the host's cancellation guard.
+            return honorCancellation ? held.Response.Task.WaitAsync(token) : held.Response.Task;
         }
         internal Task<HeldRequest> NextRequestAsync() => _started.Reader.ReadAsync().AsTask().WaitAsync(Timeout);
         internal void ReleaseAll()

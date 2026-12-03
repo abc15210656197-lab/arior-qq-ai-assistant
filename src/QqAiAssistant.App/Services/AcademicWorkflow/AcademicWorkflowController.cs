@@ -1037,9 +1037,15 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 var dynamicMemory = BuildNoticeMemory(store, notices);
                 var verification = VerificationOptionsFor(first.Source);
                 using var checks = UseChecksOf(model, first.Source);
-                SetBusy(true, batchGroupName, $"模型正在提炼并核对本批 {notices.Count} 条通知", batchStartedUtc, notices);
                 bool sent = false;
-                extracted = await ExtractWithContextExpansionAsync(account, store, notices, part => BackgroundLocalAiClient.OnDispatchAsync(model.Client, () =>
+                extracted = await ExtractWithContextExpansionAsync(account, store, notices, part =>
+                    BackgroundLocalAiClient.RunAlongsideChatAsync(model.Client,
+                        () => part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
+                            ? ExtractNoticeSegmentsAsync(longNotice, segments => Extract(segments, acceptPartial: false), token)
+                            : Extract(part, acceptPartial: true),
+                        beforeFirstDispatch: BeginAttempt), token);
+
+                void BeginAttempt()
                 {
                     if (!sent)
                     {
@@ -1050,12 +1056,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         selected = attempted.ToList();
                         sent = true;
                         lock (_gate) ScheduleQuietTimer(TimeSpan.Zero);
-                        SetBusy(true, batchGroupName, $"模型正在提炼并核对本批 {notices.Count} 条通知", batchStartedUtc);
+                        SetBusy(true, batchGroupName, $"模型正在提炼并核对本批 {notices.Count} 条通知", batchStartedUtc, notices);
                     }
-                }, () => part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
-                        ? ExtractNoticeSegmentsAsync(longNotice, segments => Extract(segments, acceptPartial: false), token)
-                        : Extract(part, acceptPartial: true),
-                    onWaitingForChat: () => SetBusy(true, batchGroupName, "已封批，等待主对话完成后整理", batchStartedUtc)), token);
+                }
 
                 Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> Extract(
                     IReadOnlyList<AcademicNotice> part, bool acceptPartial) =>

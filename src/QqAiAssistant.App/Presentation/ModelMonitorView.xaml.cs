@@ -1082,9 +1082,7 @@ internal partial class ModelMonitorView : UserControl
         QueueCountText.Text = $"待处理 {pendingCount} 条" + (quietWaitingCount > 0 ? $" · 静默 {quietWaitingCount}" : "");
         var buildingMemory = acad?.IsBuildingGroupBackgrounds == true;
         var live = acad?.ProcessingLiveState;
-        var sealedStatus = workflow?.ServiceRetryAtUtc > now ? "已封批 · 等待限流结束"
-            : _workspaceViewModel?.HasAnyActiveChatQuestion == true ? "已封批 · 等待主对话"
-            : "已封批 · 等待整理";
+        var sealedStatus = workflow?.ServiceRetryAtUtc > now ? "已封批 · 等待限流结束" : "已封批 · 等待整理";
         var waiting = (live?.SealedWaitingGroups ?? []).Select(group => new QuietGroupRow(group.GroupName,
                 $"{group.MessageCount} 条 · {sealedStatus}"))
             .Concat((live?.QuietWaitingGroups ?? []).Select(group => new QuietGroupRow(group.GroupName,

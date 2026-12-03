@@ -117,7 +117,9 @@ internal sealed partial class AcademicWorkflowController
             var verification = VerificationOptionsFor(part[0].Source);
             using var checks = UseChecksOf(model, part[0].Source);
             var result = await ExtractWithContextExpansionAsync(account, store, prepared,
-                sources => ExtractSavedNoticesAsync(sources, token, workspaceMemory, dynamicMemory, model, verification), token).ConfigureAwait(false);
+                sources => BackgroundLocalAiClient.RunAlongsideChatAsync(model.Client,
+                    () => ExtractSavedNoticesAsync(sources, token, workspaceMemory, dynamicMemory, model, verification)),
+                token).ConfigureAwait(false);
             foreach (var expanded in prepared)
             {
                 var index = notices.FindIndex(notice => notice.Source.MessageId == expanded.Source.MessageId);

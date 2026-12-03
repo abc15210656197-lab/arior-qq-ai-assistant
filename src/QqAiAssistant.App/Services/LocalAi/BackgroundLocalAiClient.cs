@@ -1,38 +1,38 @@
 namespace QqAiAssistant.App.Services.LocalAi;
 
-/// <summary>Let an accepted chat turn finish before starting another background model request.</summary>
+/// <summary>Ordinary background requests wait for chat. Queued academic work can explicitly run alongside it.</summary>
 internal sealed class BackgroundLocalAiClient(ILocalAiClient client, Func<CancellationToken, Task> waitForChat)
     : ILocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient
 {
-    private sealed class PendingDispatch(BackgroundLocalAiClient owner, Action claim, Action? onWaitingForChat)
+    private sealed class ChatOverlap(BackgroundLocalAiClient owner, Action? beforeFirstDispatch)
     {
-        private Action? _claim = claim;
-        internal void WaitingForChat(BackgroundLocalAiClient actual)
+        // Parallel calls share the result of the first claim, including a rejection.
+        private readonly Lazy<bool>? _claim = beforeFirstDispatch is { } claim ? new(() =>
         {
-            if (ReferenceEquals(actual, owner) && Volatile.Read(ref _claim) is not null) onWaitingForChat?.Invoke();
-        }
+            claim();
+            return true;
+        }) : null;
 
-        internal void BeforeCall(BackgroundLocalAiClient actual)
-        {
-            if (ReferenceEquals(actual, owner)) Interlocked.Exchange(ref _claim, null)?.Invoke();
-        }
+        internal BackgroundLocalAiClient Owner { get; } = owner;
+
+        internal void BeforeCall() => _ = _claim?.Value;
     }
 
-    private static readonly AsyncLocal<PendingDispatch?> Pending = new();
+    private static readonly AsyncLocal<ChatOverlap?> Overlap = new();
 
-    // A background extraction can wait for foreground chat or finish locally without making a request.
-    internal static async Task<T> OnDispatchAsync<T>(ILocalAiClient client, Action beforeDispatch, Func<Task<T>> operation,
-        Action? onWaitingForChat = null)
+    // Keep the overlap permission for every call in the operation, even after the first dispatch is recorded.
+    internal static async Task<T> RunAlongsideChatAsync<T>(ILocalAiClient client, Func<Task<T>> operation,
+        Action? beforeFirstDispatch = null)
     {
         if (client is not BackgroundLocalAiClient background)
         {
-            beforeDispatch();
+            beforeFirstDispatch?.Invoke();
             return await operation().ConfigureAwait(false);
         }
-        var previous = Pending.Value;
-        Pending.Value = new(background, beforeDispatch, onWaitingForChat);
+        var previous = Overlap.Value;
+        Overlap.Value = new(background, beforeFirstDispatch);
         try { return await operation().ConfigureAwait(false); }
-        finally { Pending.Value = previous; }
+        finally { Overlap.Value = previous; }
     }
 
     public int MaxConcurrentTurns => client is IConcurrentLocalAiClient concurrent ? concurrent.MaxConcurrentTurns : 1;
@@ -42,11 +42,15 @@ internal sealed class BackgroundLocalAiClient(ILocalAiClient client, Func<Cancel
 
     public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
     {
-        var wait = waitForChat(cancellationToken);
-        if (!wait.IsCompleted) Pending.Value?.WaitingForChat(this);
-        await wait.ConfigureAwait(false);
+        var overlap = Overlap.Value;
+        if (!ReferenceEquals(overlap?.Owner, this))
+        {
+            overlap = null;
+            await waitForChat(cancellationToken).ConfigureAwait(false);
+        }
         cancellationToken.ThrowIfCancellationRequested();
-        Pending.Value?.BeforeCall(this);
+        overlap?.BeforeCall();
+        cancellationToken.ThrowIfCancellationRequested();
         return await client.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
     }
 

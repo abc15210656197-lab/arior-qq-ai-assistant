@@ -627,7 +627,7 @@ internal sealed partial class AcademicWorkflowController
         var verification = VerificationOptionsFor(preparedBatch[0].Source);
         using var checks = UseChecksOf(model, preparedBatch[0].Source);
         reportReading();
-        var candidates = await BackgroundLocalAiClient.OnDispatchAsync(model.Client, beginAttempt,
+        var candidates = await BackgroundLocalAiClient.RunAlongsideChatAsync(model.Client,
             () => ExtractInImageBudgetBatchesAsync(preparedBatch, subBatch =>
                 ExtractWithContextExpansionAsync(account, store, subBatch,
                     part => model.Extractor.ExtractCommunityChronologicalAsync(part,
@@ -639,7 +639,7 @@ internal sealed partial class AcademicWorkflowController
                             all.AddRange(sources);
                         },
                         verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi),
-                    token, includeRelatedGroups: false), token)).ConfigureAwait(false);
+                    token, includeRelatedGroups: false), token), beforeFirstDispatch: beginAttempt).ConfigureAwait(false);
         for (var index = 0; index < preparedBatch.Count; index++)
         {
             var notice = preparedBatch[index];
