@@ -1,6 +1,10 @@
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Core.Storage;
+using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
+using System.Security.Cryptography;
+using System.Text.Json;
 using System.Text.Json.Nodes;
 
 namespace QqAiAssistant.App.Tests.Services;
@@ -50,6 +54,69 @@ public sealed class ChatHistoryCodecTests
         var broken = ChatHistoryCodec.Decode(ChatHistoryCodec.Encode(turn with { Sources = [] }, "10001"), "10001");
         Assert.Null(broken.AnswerDraft);
         Assert.Equal(turn.Answer, broken.Answer);
+    }
+
+    [Fact]
+    public void WrongDraftTypePreservesTheCompleteHistoryPageAndOtherSavedState()
+    {
+        const string account = "10001";
+        var root = Path.Combine(@"D:\QQ-AI-Assistant\Temp\chat-history-codec-tests", Guid.NewGuid().ToString("N"));
+        var database = Path.Combine(root, "history.db");
+        ManagedPathGuard.ValidateExistingPathChain(FixedRuntimeLayout.CreateProduction(), root);
+        Directory.CreateDirectory(root);
+        var key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var archive = EncryptedMessageArchive.OpenForTests(database, key);
+            archive.BindAccount(account);
+            var store = new EncryptedArchiveChatHistoryStore(archive);
+            var session = new ChatHistorySession(Guid.NewGuid().ToString("N"), "Synthetic history", Start, Start.AddMinutes(1), 2);
+            var healthy = Turn(account, 1) with
+            {
+                AnswerDraft = new([new("f1", "Finding", [new("original", "Source text")])],
+                    [new("Section", ["f1"])], [new("Overview", ["f1"])], []),
+                Sources = [new("original", "Source text")],
+                ReviewFeedback = "Reviewed"
+            };
+            store.SaveTurn(session, healthy);
+            var saved = healthy with
+            {
+                TurnId = Guid.NewGuid().ToString("N"),
+                Question = "Second question",
+                Answer = "Second answer",
+                FullReadProgress = new(ChatHistoryFullReadEnd.Completed, true, 4, 1, 2, 2, false, 0, [])
+            };
+            var (payload, progress) = ChatHistoryCodec.EncodeWithProgress(saved, account);
+            var corrupted = JsonNode.Parse(payload)!;
+            corrupted["turn"]!["answerDraft"]!["findings"] = new JsonObject();
+            Save(corrupted);
+
+            var page = store.ReadTurns(session.SessionId);
+            Assert.Equal([healthy.TurnId, saved.TurnId], page.Turns.Select(turn => turn.TurnId).ToArray());
+            Assert.NotNull(page.Turns[0].AnswerDraft);
+            var restored = page.Turns[1];
+            Assert.Null(restored.AnswerDraft);
+            Assert.Equal((saved.Question, saved.Answer, saved.Citations, saved.EvidenceNotice, saved.ReviewFeedback),
+                (restored.Question, restored.Answer, restored.Citations, restored.EvidenceNotice, restored.ReviewFeedback));
+            Assert.Equal(saved.TokenUsage, restored.TokenUsage);
+            Assert.Equal(saved.Sources, restored.Sources);
+            Assert.True(saved.Scope!.ToQueryScope().HasSameCoverage(restored.Scope!.ToQueryScope()));
+            Assert.Equal(4, restored.FullReadProgress?.ParsedAttachments);
+
+            corrupted["turn"]!["question"] = new JsonObject();
+            Save(corrupted);
+            Assert.ThrowsAny<JsonException>(() => store.ReadTurns(session.SessionId));
+
+            void Save(JsonNode node) => archive.SaveChatHistoryTurn(account, session.SessionId, session.Title,
+                session.CreatedAtUtc, session.UpdatedAtUtc, saved.TurnId, node.ToJsonString(), progress);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            foreach (var file in new[] { database, database + "-wal", database + "-shm" })
+                File.Delete(file);
+            Directory.Delete(root);
+        }
     }
 
     [Fact]

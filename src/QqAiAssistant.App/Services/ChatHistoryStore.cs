@@ -176,6 +176,24 @@ internal static class ChatHistoryCodec
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
         MaxDepth = 32
     };
+    private static readonly JsonSerializerOptions ReadOptions = new(Options)
+    {
+        Converters = { new OptionalAnswerDraftConverter() }
+    };
+
+    private sealed class OptionalAnswerDraftConverter : JsonConverter<FullReadAnswerDraft>
+    {
+        public override FullReadAnswerDraft? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            // A typed draft error must leave the outer reader positioned after the complete optional value.
+            using var payload = JsonDocument.ParseValue(ref reader);
+            try { return payload.RootElement.Deserialize<FullReadAnswerDraft>(Options); }
+            catch (Exception error) when (error is JsonException or ArgumentException) { return null; }
+        }
+
+        public override void Write(Utf8JsonWriter writer, FullReadAnswerDraft value, JsonSerializerOptions options) =>
+            JsonSerializer.Serialize(writer, value, Options);
+    }
 
     internal static (string Payload, string? ProgressPayload) EncodeWithProgress(ChatHistoryTurn turn, string accountId)
     {
@@ -224,7 +242,7 @@ internal static class ChatHistoryCodec
     {
         if (Encoding.UTF8.GetByteCount(json) > EncryptedMessageArchive.MaximumChatTurnBytes)
             throw new InvalidDataException("Chat history turn exceeds its read budget.");
-        var envelope = JsonSerializer.Deserialize<Envelope>(json, Options) ?? throw new InvalidDataException();
+        var envelope = JsonSerializer.Deserialize<Envelope>(json, ReadOptions) ?? throw new InvalidDataException();
         if (envelope.SchemaVersion != 1 || envelope.Turn is null) throw new InvalidDataException("Unsupported chat history version.");
         var turn = envelope.Turn;
         Validate(turn, accountId);
