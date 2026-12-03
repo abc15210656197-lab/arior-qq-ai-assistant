@@ -12,7 +12,16 @@ namespace QqAiAssistant.App.Services;
 /// <summary>The text and visual assets of one QQ image or file, or a closed status saying why it was not read.</summary>
 internal sealed record AcademicMediaText(string? Text, string? Unread, IReadOnlyList<HarnessImageAsset>? Images = null)
 {
+    internal const string VisualOnlyStatus = "[此群聊原图已完整提交给模型查看。]";
+
     internal static AcademicMediaText Failed(string status) => new(null, status);
+
+    // Older cards can contain the status on its own or alongside recognizable text.
+    internal static string? WithoutVisualOnlyStatus(string? text)
+    {
+        var content = text?.Replace(VisualOnlyStatus, "", StringComparison.Ordinal).Trim();
+        return string.IsNullOrWhiteSpace(content) ? null : content;
+    }
 }
 
 public sealed partial class LiveDesktopSession
@@ -96,8 +105,6 @@ public sealed partial class LiveDesktopSession
                         text = await new WindowsAttachmentOcr().ReadImageTextAsync(new MemoryStream(bytes, writable: false), read, preserveLines: true).ConfigureAwait(false);
                     }
                     catch (Exception error) when (error is not OperationCanceledException) { text = null; }
-                    if (string.IsNullOrWhiteSpace(text) && visualImages.Count > 0)
-                        text = "[此群聊原图已完整提交给模型查看。]";
                 }
                 else
                 {
@@ -131,9 +138,9 @@ public sealed partial class LiveDesktopSession
                     }
                 }
                 _ = CheckedScope();
-                if (string.IsNullOrWhiteSpace(text))
+                if (string.IsNullOrWhiteSpace(text) && visualImages.Count == 0)
                     return AcademicMediaText.Failed(media.Kind == AcademicMediaKind.Image ? "未能从这张图片识别文字。" : "群文件中没有可读的文字。");
-                return new(Bound(text.Trim(), maximumCharacters), null, visualImages);
+                return new(string.IsNullOrWhiteSpace(text) ? null : Bound(text.Trim(), maximumCharacters), null, visualImages);
             }
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && !_lifetime.IsCancellationRequested)

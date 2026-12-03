@@ -1,4 +1,5 @@
 using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 
 namespace QqAiAssistant.App.Tests.Presentation;
@@ -58,6 +59,23 @@ public sealed class AcademicLayeredPresentationTests
         Assert.Equal(value.OriginalDetails, row.CardDetails);
         Assert.Empty(row.LayeredCardKeyPoints);
         Assert.Equal(Later, Assert.Single(row.DetailsEvidenceBadge!.Excerpts).Source);
+    }
+
+    [Theory]
+    [InlineData("完成练习 7(b)、11(a)。")]
+    [InlineData(null)]
+    public void Legacy_image_status_uses_the_saved_assignment_summary_when_available(string? summary)
+    {
+        const string status = AcademicMediaText.VisualOnlyStatus;
+        var value = new AcademicCandidate("练习", AcademicItemKind.Task, status, Details: summary)
+        {
+            OriginalDetails = status,
+            LayeredTextEvidence = new(First, status)
+        };
+        var row = new AcademicDrawer.AcademicDrawerRow(new("item", value, AcademicItemStatus.Active, [First]), null);
+
+        Assert.Equal(summary, row.CardDetails);
+        Assert.Null(row.DetailsEvidenceBadge);
     }
 
     [Fact]

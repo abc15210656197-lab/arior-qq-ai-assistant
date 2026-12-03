@@ -21,6 +21,13 @@ public sealed partial class AcademicNoticeExtractor
     private static readonly Regex ProseNumericSeparator = new(
         @"(?<=\d)\s*([.:/·‐‑‒–—−-])\s*(?=\d)", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
+    private static readonly Regex DottedReferenceLabel = Pattern(
+        @"(?:习题|练习题|例题|章节|小节|单元|题组|题号|定理|公式)\s*[:：]?\s*(?:第\s*)?$");
+    private static readonly Regex DottedReferenceOrdinal = Pattern(@"第\s*$");
+    private static readonly Regex DottedReferenceUnit = Pattern(@"^\s*[章节题课]");
+    private static readonly Regex DottedDateSuffix = Pattern(
+        @"^\s*(?:[(（]\s*)?(?:[日号前后起止]|截止|开始|结束|交|提交|到期|" + DayPeriodPattern + ")");
+
     internal static AcademicCardLayeredText? ValidateLayeredText(AcademicLayeredReply reply,
         IReadOnlyList<AcademicNotice> allowedSources) => ValidateLayeredText(reply, allowedSources,
         id => id is null ? allowedSources : allowedSources.Where(source => source.Source.MessageId == id));
@@ -100,10 +107,11 @@ public sealed partial class AcademicNoticeExtractor
     {
         if (string.IsNullOrWhiteSpace(raw) || raw.Any(ch => char.IsControl(ch) || ch is '\u2028' or '\u2029') || ContainsCitation(raw))
             return null;
-        return raw.Trim();
+        return AcademicMediaText.WithoutVisualOnlyStatus(raw);
     }
 
-    private static bool CanGroundLayeredText(AcademicNotice source) => !source.IsBackgroundOnlyContext && !source.LinkedMaterialUnread;
+    private static bool CanGroundLayeredText(AcademicNotice source) => !source.IsBackgroundOnlyContext &&
+        !source.LinkedMaterialUnread && AcademicMediaText.WithoutVisualOnlyStatus(source.Text) is not null;
 
     /// <summary>Dates and times in the card text with no matching value in the allowed sources.</summary>
     private static IEnumerable<string> UnmatchedProseDates(IEnumerable<string> prose, IReadOnlyList<AcademicNotice> allowedSources)
@@ -126,7 +134,8 @@ public sealed partial class AcademicNoticeExtractor
     {
         text = ProseNumericSeparator.Replace(text.Normalize(NormalizationForm.FormKC), match =>
             match.Groups[1].Value is "." or ":" or "/" ? match.Groups[1].Value : "-");
-        foreach (Match date in DateToken.Matches(text)) yield return date.Value;
+        foreach (Match date in DateToken.Matches(text))
+            if (!IsDottedReference(text, date)) yield return date.Value;
         foreach (Match date in ApproximateCardDate.Matches(text)) yield return date.Value;
         foreach (Match date in BareCardDay.Matches(text)) yield return date.Value;
         foreach (Match period in DayPeriod.Matches(text)) yield return period.Value;
@@ -139,6 +148,16 @@ public sealed partial class AcademicNoticeExtractor
         }
     }
 
+    private static bool IsDottedReference(string text, Match token)
+    {
+        // A label or an ordinal with a chapter/section unit distinguishes a dotted reference from a short date.
+        if (token.Groups["year"].Success || !token.Value.Contains('.') && !token.Value.Contains('．')) return false;
+        var before = text[..token.Index];
+        var after = text[(token.Index + token.Length)..];
+        return !DottedDateSuffix.IsMatch(after) && (DottedReferenceLabel.IsMatch(before) ||
+            DottedReferenceOrdinal.IsMatch(before) && DottedReferenceUnit.IsMatch(after));
+    }
+
     private static bool HasVerbatimCardDate(string quote, DateOnly date, AcademicNotice source)
     {
         var first = source.Text.IndexOf(quote, StringComparison.Ordinal);
@@ -148,7 +167,7 @@ public sealed partial class AcademicNoticeExtractor
         for (var start = first; start >= 0; start = source.Text.IndexOf(quote, start + 1, StringComparison.Ordinal))
         {
             var end = start + quote.Length;
-            var quoted = matches.Where(match => match.Index >= start && match.Index + match.Length <= end)
+            var quoted = matches.Where(match => match.Index >= start && match.Index + match.Length <= end && !IsDottedReference(source.Text, match))
                 .Select(match => ParseDate(match.Value, sentDay)).OfType<DateOnly>().Distinct().Take(2).ToArray();
             if (quoted is [var grounded] && grounded == date) return true;
         }
@@ -171,6 +190,7 @@ public sealed partial class AcademicNoticeExtractor
         // Evidence can be an unverified/model-only transcription on the relaxed route.
         string?[] excerpts = [item.Details, item.Evidence, candidate.Evidence, notice.Text];
         var original = excerpts.FirstOrDefault(excerpt => IsText(excerpt, 2400, multiline: true) &&
+            !excerpt!.Contains(AcademicMediaText.VisualOnlyStatus, StringComparison.Ordinal) &&
             notice.Text.Contains(excerpt, StringComparison.Ordinal));
         return candidate with
         {

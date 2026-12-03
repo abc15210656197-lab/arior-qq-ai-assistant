@@ -70,6 +70,15 @@ public sealed partial class AcademicNoticeExtractor
                     rewritten.Add(candidate);
                     continue;
                 }
+                var fallback = attempt.IsFollowUp ? "卡片保留原来的文字" :
+                    candidate.OriginalDetails is not null ? "卡片显示原文摘录" :
+                    candidate.Details is not null ? "卡片显示已有摘要" : "卡片暂无详情";
+                if (!attempt.Sources.Any(CanGroundLayeredText))
+                {
+                    rewritten.Add(candidate with { PendingLayeredRewrite = null });
+                    notes.Add($"卡片文字未通过核对（{Shorten(attempt.Problems.FirstOrDefault() ?? "格式不符")}），原图暂无可核对文字，{fallback}。");
+                    continue;
+                }
                 var (text, problems) = await RewriteOnceAsync(result, candidate, attempt, modelId, reasoningEffort, cancellationToken)
                     .ConfigureAwait(false);
                 if (text is not null)
@@ -80,7 +89,6 @@ public sealed partial class AcademicNoticeExtractor
                 else
                 {
                     rewritten.Add(candidate with { PendingLayeredRewrite = null });
-                    var fallback = attempt.IsFollowUp ? "卡片保留原来的文字" : "卡片显示原文摘录";
                     notes.Add($"卡片文字重写后仍未通过核对（{Shorten(problems.FirstOrDefault() ?? "重写请求失败")}），{fallback}。");
                 }
             }
@@ -115,7 +123,7 @@ public sealed partial class AcademicNoticeExtractor
                 id = pair.Key,
                 role = pair.Key == "m1" ? "当前通知" : "同群上下文",
                 date = pair.Value.Source.SentAtUtc.ToOffset(BeijingOffset).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                original = pair.Value.Text
+                original = AcademicMediaText.WithoutVisualOnlyStatus(pair.Value.Text)
             }),
             rejected_card_text = attempt.RejectedText,
             problems = attempt.Problems.Take(MaximumRewriteProblems)

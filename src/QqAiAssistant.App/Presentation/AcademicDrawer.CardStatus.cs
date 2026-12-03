@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 
 namespace QqAiAssistant.App.Presentation;
@@ -42,9 +43,10 @@ internal partial class AcademicDrawer
             {
                 if (HistoricalNoticeHeading is { } noticeHeading) return noticeHeading;
                 if (LatestIsGroupedSupplement) return AcademicItemTitle.Display(Item);
-                if (CanUseLayeredCardText && Clean(Item.Value.LayeredText?.Headline) is { } headline) return headline;
+                if (CanUseLayeredCardText && AcademicMediaText.WithoutVisualOnlyStatus(Item.Value.LayeredText?.Headline) is { } headline)
+                    return headline;
                 var title = AcademicItemTitle.Display(Item).Trim();
-                var details = Item.Value.Details?.Trim();
+                var details = ReadCardSummary(Item.Value);
                 if (Item.Timetable is not null || string.IsNullOrEmpty(details)) return title;
                 return title.Length == 0 || !Item.IsManual && AcademicItemTitle.IsLegacyPlaceholder(title) ? details : title;
             }
@@ -55,10 +57,9 @@ internal partial class AcademicDrawer
             get
             {
                 if (Item.Timetable is not null) return null;
-                var details = CanUseLayeredCardText ? Clean(Item.Value.OriginalDetails) : null;
-                details ??= Clean(Item.Value.Details);
+                var details = ReadOriginalCardDetails(Item.Value) ?? ReadCardSummary(Item.Value);
                 if (details is null && HasLayeredCardKeyPoints)
-                    details = string.Join("\n", Item.Value.LayeredText!.KeyPoints);
+                    details = string.Join("\n", LayeredCardKeyPoints.Select(point => point.Text));
                 return string.IsNullOrWhiteSpace(details) || CardTitle.Contains(details, StringComparison.Ordinal)
                     ? null : details;
             }
@@ -68,10 +69,17 @@ internal partial class AcademicDrawer
 
         private bool CanUseLayeredCardText => Item.Timetable is null && !Item.IsManual;
 
-        public bool HasLayeredCardKeyPoints => CanUseLayeredCardText && Item.Value.LayeredText is { KeyPoints.IsDefaultOrEmpty: false };
+        private string? ReadOriginalCardDetails(AcademicCandidate value) => CanUseLayeredCardText
+            ? AcademicMediaText.WithoutVisualOnlyStatus(value.OriginalDetails) : null;
+        private string? ReadCardSummary(AcademicCandidate value) => CanUseLayeredCardText
+            ? AcademicMediaText.WithoutVisualOnlyStatus(value.Details) : Clean(value.Details);
 
-        public IReadOnlyList<AcademicLayeredKeyPoint> LayeredCardKeyPoints => _layeredCardKeyPoints ??= HasLayeredCardKeyPoints
-            ? Item.Value.LayeredText!.KeyPoints.Select(point => new AcademicLayeredKeyPoint(point, KeyPointEvidenceBadge(point))).ToArray() : [];
+        public bool HasLayeredCardKeyPoints => LayeredCardKeyPoints.Count > 0;
+
+        public IReadOnlyList<AcademicLayeredKeyPoint> LayeredCardKeyPoints => _layeredCardKeyPoints ??=
+            CanUseLayeredCardText && Item.Value.LayeredText is { KeyPoints.IsDefaultOrEmpty: false } text
+            ? text.KeyPoints.Select(AcademicMediaText.WithoutVisualOnlyStatus).OfType<string>()
+                .Select(point => new AcademicLayeredKeyPoint(point, KeyPointEvidenceBadge(point))).ToArray() : [];
 
         /// <summary>Set from the laid-out width: whether the details need more than the two folded lines.</summary>
         internal bool CardDetailsOverflows

@@ -736,8 +736,9 @@ public sealed partial class AcademicNoticeExtractor
             return ReadLayeredModel(item, ReadMaterialFollowUp(item, notice), notice, context, sourceAlias);
         if (item is null || !IsText(item.Title, 200) || !IsText(item.Evidence, 2400, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
-        var quote = AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 2400) ?? (notice.IsImageText
-            ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, item.Evidence, 2400) : null);
+        var sourceText = AcademicMediaText.WithoutVisualOnlyStatus(notice.Text);
+        var quote = sourceText is null ? null : AcademicQuoteGrounding.Find(sourceText, item.Evidence, 2400) ?? (notice.IsImageText
+            ? AcademicQuoteGrounding.FindInRecognizedText(sourceText, item.Evidence, 2400) : null);
         if (!IsText(quote, 2400, multiline: true))
         {
             var proposal = ReadProposalForUnmatchedSourceQuote(item, notice);
@@ -1174,16 +1175,20 @@ public sealed partial class AcademicNoticeExtractor
             ? targets?.GetValueOrDefault(targetAlias) : null;
         if (target is not null && target.Item.Value.Kind != kind) target = null;
 
-        var groundedEvidence = IsText(item.Evidence, 2400, multiline: true)
-            ? AcademicQuoteGrounding.Find(notice.Text, item.Evidence, 2400) ??
-                (notice.IsImageText ? AcademicQuoteGrounding.FindInRecognizedText(notice.Text, item.Evidence, 2400) : null)
+        var sourceText = AcademicMediaText.WithoutVisualOnlyStatus(notice.Text);
+        var modelEvidence = CleanMultilineCap(AcademicMediaText.WithoutVisualOnlyStatus(item.Evidence), 2400);
+        var groundedEvidence = sourceText is not null && IsText(item.Evidence, 2400, multiline: true)
+            ? AcademicQuoteGrounding.Find(sourceText, item.Evidence, 2400) ??
+                (notice.IsImageText ? AcademicQuoteGrounding.FindInRecognizedText(sourceText, item.Evidence, 2400) : null)
             : null;
         // Where the model's quote is not in the message, the evidence follows the user's choice: the model's quote as
         // written, the whole message instead, or the model's quote marked as not found in the original.
         var evidence = groundedEvidence ?? (advanced.UnverifiedQuoteDisplay == AcademicUnverifiedQuoteDisplay.WholeMessage
-            ? CleanMultilineCap(notice.Text, 2400) ?? CleanMultilineCap(item.Evidence, 2400)
-            : CleanMultilineCap(item.Evidence, 2400) ?? CleanMultilineCap(notice.Text, 2400)) ?? title;
-        var evidenceUnverified = groundedEvidence is null && advanced.UnverifiedQuoteDisplay == AcademicUnverifiedQuoteDisplay.MarkUnverified &&
+            ? CleanMultilineCap(sourceText, 2400) ?? modelEvidence
+            : modelEvidence ?? CleanMultilineCap(sourceText, 2400)) ?? title;
+        var visualOnly = sourceText is null && notice.IsImageText && notice.VisualImages.Count > 0;
+        var evidenceUnverified = visualOnly || groundedEvidence is null &&
+            advanced.UnverifiedQuoteDisplay == AcademicUnverifiedQuoteDisplay.MarkUnverified &&
             !notice.Text.Contains(evidence, StringComparison.Ordinal);
 
         DateOnly? date = !string.IsNullOrWhiteSpace(item.Date) &&
@@ -1224,7 +1229,9 @@ public sealed partial class AcademicNoticeExtractor
         var course = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Course, 150);
         var location = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Location, 200);
         var audience = AcademicProcessingLedgerBuilder.CleanSingleLine(item.Audience, 300);
-        var details = CleanMultilineCap(item.Summary, 1600) ?? CleanMultilineCap(item.Details, 1600);
+        var details = CleanMultilineCap(AcademicMediaText.WithoutVisualOnlyStatus(item.Summary), 1600) ??
+            CleanMultilineCap(AcademicMediaText.WithoutVisualOnlyStatus(item.Details), 1600) ??
+            (visualOnly ? CleanMultilineCap(modelEvidence, 1600) : null);
 
         AcademicScheduleEvidence? scheduleEvidence = null;
         if (date is not null || dateOptions is not null)
@@ -1236,7 +1243,7 @@ public sealed partial class AcademicNoticeExtractor
             {
                 scheduleEvidence = new AcademicScheduleEvidence(linked.Source, linkedQuote) { LinkedMaterial = linked.LinkedMaterial };
             }
-            else if (notice.Text.Contains(evidence, StringComparison.Ordinal))
+            else if (sourceText?.Contains(evidence, StringComparison.Ordinal) == true)
             {
                 scheduleEvidence = new AcademicScheduleEvidence(notice.Source, evidence);
             }
@@ -1308,14 +1315,15 @@ public sealed partial class AcademicNoticeExtractor
         if (item.Date is not null && date is null || item.Time is not null && time is null || item.EndTime is not null && endTime is null)
             candidate = candidate.RequireReview("提取的时间无法直接写入日程，请结合原文核实。") with { ExtractionClaim = OriginalClaim(item) };
         return candidate;
+    }
 
-        static string? CleanMultilineCap(string? raw, int max)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return null;
-            var cleaned = string.Concat(raw.Trim().Where(ch => ch != '\0' && (!char.IsControl(ch) || ch is '\r' or '\n' or '\t'))).Trim();
-            if (cleaned.Length == 0) return null;
-            return cleaned.Length <= max ? cleaned : cleaned[..max];
-        }
+    private static string? CleanMultilineCap(string? raw, int max)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var cleaned = string.Concat(raw.Trim().Where(ch => ch != '\0' && (!char.IsControl(ch) || ch is '\r' or '\n' or '\t'))).Trim();
+        if (cleaned.Length == 0) return null;
+        var cut = cleaned.Length <= max ? cleaned.Length : char.IsHighSurrogate(cleaned[max - 1]) ? max - 1 : max;
+        return cleaned[..cut];
     }
 
     /// <summary>

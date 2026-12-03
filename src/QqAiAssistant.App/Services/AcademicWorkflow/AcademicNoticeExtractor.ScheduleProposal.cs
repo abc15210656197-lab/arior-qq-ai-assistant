@@ -16,14 +16,24 @@ public sealed partial class AcademicNoticeExtractor
         var endTime = ParseModelTime(item.EndTime, false);
         var location = IsText(item.Location, 200) ? item.Location : null;
 
-        // The model's quote was not in its anchor. Only text from that actual message can be shown as evidence.
-        var quote = notice.Text[..Math.Min(notice.Text.Length, 2400)].Trim();
+        var sourceText = AcademicMediaText.WithoutVisualOnlyStatus(notice.Text);
+        var visualOnly = sourceText is null && notice.IsImageText && notice.VisualImages.Count > 0;
+        var modelQuote = visualOnly ? CleanMultilineCap(AcademicMediaText.WithoutVisualOnlyStatus(item.Evidence), 2400) : null;
+        var summary = AcademicMediaText.WithoutVisualOnlyStatus(item.Summary);
+        var details = IsText(summary, 1600, multiline: true) ? summary : null;
+        if (visualOnly)
+            details ??= CleanMultilineCap(AcademicMediaText.WithoutVisualOnlyStatus(item.Details), 1600) ??
+                CleanMultilineCap(modelQuote, 1600);
+        // The original image can support a proposal even if local OCR missed it. Keep that reading subject to review.
+        var quote = sourceText is null ? modelQuote ?? (visualOnly ? details : null) :
+            sourceText[..Math.Min(sourceText.Length, 2400)].Trim();
         if (!IsText(quote, 2400, multiline: true)) return null;
         var reason = AnchorQuoteReviewReason(notice);
         var title = IsText(item.DisplayTitle, 180) ? item.DisplayTitle.Trim() : item.Title;
         var candidate = new AcademicCandidate(item.Title, item.Kind == "task" ? AcademicItemKind.Task : AcademicItemKind.Event,
-            quote, Details: IsText(item.Summary, 1600, multiline: true) ? item.Summary.Trim() : null,
+            quote, Details: details,
             DisplayTitle: title == item.Title ? null : title).RequireReview(reason);
+        if (visualOnly) candidate = candidate with { EvidenceUnverified = true };
         if (date is null && time is null && endTime is null && location is null)
             return candidate;
 

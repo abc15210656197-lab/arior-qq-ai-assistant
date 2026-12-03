@@ -1,5 +1,7 @@
 using System.Text.Json;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Tests.Services;
@@ -82,6 +84,52 @@ public sealed partial class AcademicSavedSourceIntegrationTests
         Assert.Equal(["最终展示 6–8 分钟", "说明会 19:00 开始"], text.KeyPoints.ToArray());
     }
 
+    [Theory]
+    [InlineData("习题3.4练习")]
+    [InlineData("复习第 4.5 节")]
+    [InlineData("参考章节 8．2")]
+    [InlineData("重做例题第 7.2 题")]
+    public void DottedReferencesInProseDoNotRequireDateEvidence(string headline)
+    {
+        var notice = new AcademicNotice(new("dotted-reference", FirstGroup, "课程", Start), AcademicMediaText.VisualOnlyStatus)
+        {
+            IsImageText = true
+        };
+        var text = AcademicNoticeExtractor.ValidateLayeredText(new(headline, ["做第2题和第6题"], null, null), [notice]);
+
+        Assert.NotNull(text);
+        Assert.Equal(headline, text.Headline);
+        Assert.Equal("做第2题和第6题", Assert.Single(text.KeyPoints));
+    }
+
+    [Theory]
+    [InlineData("练习 3.4 截止")]
+    [InlineData("练习 2026.3.4")]
+    [InlineData("提交在 3.4 之前")]
+    [InlineData("3.4 集合")]
+    public void DottedDatesInProseStillRequireIndependentDateText(string dateClaim)
+    {
+        var source = new AcademicSource("dotted-date", FirstGroup, "课程", Start);
+        var reference = new AcademicNotice(source, "请完成习题3.4的第1题。");
+        var reply = new AcademicLayeredReply(dateClaim, null, null, null);
+
+        Assert.Null(AcademicNoticeExtractor.ValidateLayeredText(reply, [reference]));
+        Assert.NotNull(AcademicNoticeExtractor.ValidateLayeredText(reply, [reference with { Text = dateClaim }]));
+    }
+
+    [Fact]
+    public void AChapterNumberCannotServeAsTheVerbatimQuoteForACalendarDate()
+    {
+        var source = new AcademicSource("date-evidence", FirstGroup, "课程", Start.AddMonths(-9));
+        var notice = new AcademicNotice(source, "请完成章节 3.4 的练习。");
+        var reply = new AcademicLayeredReply("课堂练习", null, [new("练习截止", "2026-03-04", "3.4")], null);
+
+        Assert.Null(AcademicNoticeExtractor.ValidateLayeredText(reply, [notice]));
+        var actualDateNotice = notice with { Text = "请于 3.4 之前完成练习。" };
+        Assert.Equal("3.4", Assert.Single(Assert.IsType<AcademicCardLayeredText>(
+            AcademicNoticeExtractor.ValidateLayeredText(reply, [actualDateNotice])).KeyDates).Evidence.Quote);
+    }
+
     [Fact]
     public async Task RejectedTextIsSentBackOnceWithItsReasonsAndAPassingRewriteIsKept()
     {
@@ -135,6 +183,56 @@ public sealed partial class AcademicSavedSourceIntegrationTests
         Assert.Contains("重写后仍未通过核对", note);
         Assert.Contains("12月1日", note);
         Assert.Contains("卡片显示原文摘录", note);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnImageWithoutOcrUsesItsFirstSummaryWhenCardTextFailsValidation(bool hasSummary)
+    {
+        const string transcription = "完成练习 7(b) 和 11(a)。";
+        const string summary = "练习 7(b)、11(a)。";
+        var id = new string('c', 64);
+        using var attachment = new HarnessImageAsset(id, $"attachment_{id}_1", "image/jpeg", new byte[] { 1, 2, 3 }, 1024);
+        var notice = new AcademicNotice(new("photo-assignment", FirstGroup, "课程", Start), AcademicMediaText.VisualOnlyStatus)
+        {
+            IsImageText = true,
+            VisualImages = [attachment]
+        };
+        var model = new Model(request =>
+        {
+            Assert.False(request.IsKnowledgeReading);
+            return JsonSerializer.Serialize(new[] { new
+            {
+                source = "m1",
+                items = new[] { new
+                {
+                    title = "练习",
+                    kind = "task",
+                    change = "create",
+                    evidence = transcription,
+                    summary = hasSummary ? summary : null,
+                    date = "2026-11-22",
+                    time = "09:30",
+                    card_text = new { key_points = new[] { "9:30交作业" } }
+                } }
+            } });
+        });
+
+        var result = await new AcademicNoticeExtractor(model).ExtractAsync([notice]);
+        var candidate = Assert.Single(result[notice.Source.MessageId]);
+
+        Assert.Equal(hasSummary ? summary : transcription, candidate.Details);
+        Assert.Equal(transcription, candidate.Evidence);
+        Assert.True(candidate.NeedsReview);
+        Assert.True(candidate.EvidenceUnverified);
+        Assert.Null(candidate.OriginalDetails);
+        Assert.Null(candidate.LayeredTextEvidence);
+        Assert.Null(candidate.PendingLayeredRewrite);
+        Assert.Null(candidate.Date);
+        Assert.Null(candidate.Time);
+        Assert.Contains("原图暂无可核对文字", AcademicExtractionResult.CardTextNote(result, notice.Source.MessageId));
+        Assert.Contains("卡片显示已有摘要", AcademicExtractionResult.CardTextNote(result, notice.Source.MessageId));
     }
 
     [Fact]

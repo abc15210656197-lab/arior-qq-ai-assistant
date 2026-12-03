@@ -89,27 +89,28 @@ internal sealed class AcademicNoticeMediaReader(
                 var readText = text.Text is { } value && !string.IsNullOrWhiteSpace(value)
                     ? value.Length <= MaximumFileCharacters ? value : value[..MaximumFileCharacters] : null;
                 IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> attachedImages = [];
-                if (readText is not null)
+                if (text.Images is { Count: > 0 } candidates)
                 {
-                    remainingNoticeCharacters -= readText.Length;
-                    if (text.Images is { Count: > 0 } candidates)
+                    var kept = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>(candidates.Count);
+                    foreach (var image in candidates)
                     {
-                        var kept = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>(candidates.Count);
-                        foreach (var image in candidates)
+                        var size = (long)image.EncodedBytes.Length;
+                        if (size <= noticeRemainingImageBytes)
                         {
-                            var size = (long)image.EncodedBytes.Length;
-                            if (size <= noticeRemainingImageBytes)
-                            {
-                                noticeRemainingImageBytes -= size;
-                                kept.Add(image);
-                            }
-                            else
-                            {
-                                image.Dispose();
-                            }
+                            noticeRemainingImageBytes -= size;
+                            kept.Add(image);
                         }
-                        attachedImages = kept;
+                        else
+                        {
+                            image.Dispose();
+                        }
                     }
+                    attachedImages = kept;
+                }
+                var isReadable = readText is not null || attachedImages.Count > 0;
+                if (readText is not null) remainingNoticeCharacters -= readText.Length;
+                if (isReadable)
+                {
                     if (counters is not null)
                     {
                         if (media.Kind == AcademicMediaKind.Image) counters.ImagesRead++;
@@ -117,8 +118,8 @@ internal sealed class AcademicNoticeMediaReader(
                     }
                 }
                 else if (counters is not null) counters.MediaUnread++;
-                materials.Add(Material(media, notice, readText ?? text.Unread ?? "这份资料未能读取。", readText is null, number,
-                    attachedImages));
+                materials.Add(Material(media, notice, readText ?? (isReadable ? AcademicMediaText.VisualOnlyStatus :
+                    text.Unread ?? "这份资料未能读取。"), !isReadable, number, attachedImages));
             }
             // A message with no caption is readable through its own recognized image text or parsed file text.
             if (string.IsNullOrWhiteSpace(notice.Text))
@@ -129,7 +130,9 @@ internal sealed class AcademicNoticeMediaReader(
                 if (own.Length == 0 && promoteFileOnly) own = readable;
                 if (own.Length > 0)
                 {
-                    var text = string.Join('\n', own.Select(item => item.Text));
+                    var recognized = own.Select(item => AcademicMediaText.WithoutVisualOnlyStatus(item.Text)).OfType<string>();
+                    var text = string.Join('\n', recognized);
+                    if (text.Length == 0) text = AcademicMediaText.VisualOnlyStatus;
                     var cut = Math.Min(text.Length, MaximumBatchCharacters);
                     if (cut < text.Length && char.IsHighSurrogate(text[cut - 1])) cut--;
                     var imageText = own[0].LinkedMaterial!.IsImage;

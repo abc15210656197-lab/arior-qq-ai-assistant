@@ -199,8 +199,9 @@ internal partial class AcademicDrawer
                 value => CanUseLayeredCardText && Clean(value.LayeredText?.Headline) is not null
                     ? value.LayeredTextEvidence ?? value.SubjectEvidence : value.SubjectEvidence);
         public AcademicEvidenceBadgeEntry? DetailsEvidenceBadge => FieldBadge("详情",
-            value => (CanUseLayeredCardText ? Clean(value.OriginalDetails) : null) ?? Clean(value.Details),
-            value => CanUseLayeredCardText && Clean(value.OriginalDetails) is not null ? value.LayeredTextEvidence : null);
+            value => ReadOriginalCardDetails(value) ?? ReadCardSummary(value),
+            value => ReadOriginalCardDetails(value) is not null && value.LayeredTextEvidence is { } source &&
+                !source.Quote.Contains(AcademicMediaText.VisualOnlyStatus, StringComparison.Ordinal) ? source : null);
         public AcademicEvidenceBadgeEntry? AudienceEvidenceBadge => FieldBadge("适用对象", value => Clean(value.Audience));
         public AcademicEvidenceBadgeEntry? CourseEvidenceBadge => FieldBadge("课程", value => Clean(value.Course) ?? Clean(value.GroupCourse));
         public AcademicEvidenceBadgeEntry? LocationEvidenceBadge => FieldBadge("地点", value => Clean(value.Location), value => value.LocationEvidence);
@@ -348,14 +349,14 @@ internal partial class AcademicDrawer
 
         private AcademicScheduleEvidence? EvidenceProvenance(AcademicCandidate value, AcademicSource? fallback = null)
         {
-            var raw = value.Evidence;
+            var raw = CanUseLayeredCardText ? AcademicMediaText.WithoutVisualOnlyStatus(value.Evidence) : value.Evidence;
             var owner = EvidenceOwner;
             // A stored field can keep its earlier evidence through later updates. Match the exact saved quote first.
             var matching = string.IsNullOrWhiteSpace(raw) ? null : CardHistoryVersions().Reverse().Where(version => !version.IsExactDuplicate)
                 .Select(version => version.Evidence)
                 .FirstOrDefault(evidence => evidence is not null && string.Equals(evidence.Quote.Trim(), raw.Trim(), StringComparison.Ordinal));
             var source = matching?.Source ?? owner.Sources.FirstOrDefault() ?? fallback;
-            if (source is null) return null;
+            if (source is null || raw is null) return null;
             return new(source, raw) { LinkedMaterial = matching?.LinkedMaterial };
         }
 

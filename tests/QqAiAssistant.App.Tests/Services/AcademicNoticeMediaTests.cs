@@ -1,6 +1,7 @@
 using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Platform.Windows.Storage;
@@ -89,6 +90,31 @@ public sealed class AcademicNoticeMediaTests
         var result = await new AcademicNoticeExtractor(client).ExtractAsync([attached]);
         Assert.Equal("星空观测活动", Assert.Single(result["anchor"]).Title);
         Assert.Contains("这条消息只有图片", client.Request!.Evidence[0].SourceLabel, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnImageWithoutOcrStillReachesTheModelWithoutDisplacingOtherRecognizedText(bool hasAnotherImage)
+    {
+        var id = new string('b', 64);
+        using var image = new HarnessImageAsset(id, $"attachment_{id}_1", "image/jpeg", new byte[] { 1, 2, 3 }, 1024);
+        var source = Source();
+        var notice = Notice("") with { MediaReferences = hasAnotherImage ? [Image(source, 0), Image(source, 1)] : [Image(source, 0)] };
+        var reader = new AcademicNoticeMediaReader((media, _, _) => Task.FromResult(media.Position == 0
+            ? new AcademicMediaText(null, null, [image]) : new AcademicMediaText(Poster, null)));
+        var counters = new AcademicLookupCounters();
+
+        var prepared = Assert.Single(await reader.AttachAsync([notice], _ => AcademicReadingOptions.OfficialDefaults, default, counters));
+        Assert.True(prepared.IsImageText);
+        Assert.Equal(hasAnotherImage ? Poster : AcademicMediaText.VisualOnlyStatus, prepared.Text);
+        Assert.Equal(hasAnotherImage ? 2 : 1, counters.ImagesRead);
+        Assert.Equal(0, counters.MediaUnread);
+        Assert.Empty(prepared.AttachedMaterials);
+
+        var client = new Stub("""[{"source":"m1","items":[]}]""");
+        await new AcademicNoticeExtractor(client).ExtractAsync([prepared]);
+        Assert.Equal("m1", Assert.Single(client.Request!.AcademicImages).AcademicEvidenceAlias);
     }
 
     [Fact]
