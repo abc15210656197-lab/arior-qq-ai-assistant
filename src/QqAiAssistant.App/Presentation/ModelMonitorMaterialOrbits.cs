@@ -11,6 +11,15 @@ internal static partial class ModelMonitorMaterialOrbits
     private const int EntrySteps = 80;
     private const int SampleCount = 2048;
     private const int StartPhaseCount = 64;
+    internal const double CircleClearance = 40;
+
+    internal static Point CircleSlot(Point center, double radius, int slot, int count)
+    {
+        var angle = Math.Tau * (Math.Round(slot * (double)SampleCount / count) / SampleCount - 0.25 - CircleEntryTurns);
+        return center + new Vector(radius * Math.Cos(angle), radius * Math.Sin(angle));
+    }
+
+    private const double CircleEntryTurns = (EntrySeconds - StartSeconds / 2) / TrefoilPeriodSeconds;
 
     internal readonly record struct Body(Point Center, double Radius);
     internal readonly record struct Material(Point Rest, double Radius, IReadOnlyList<Body> Hosts, Rect Bounds);
@@ -68,11 +77,15 @@ internal static partial class ModelMonitorMaterialOrbits
         var sharedGroups = Enumerable.Range(0, materials.Count)
             .Where(index => materials[index].Hosts.Count is 2 or 3)
             .ToLookup(index => HostSet.From(materials[index].Hosts));
+        var hasMixedHostSets = sharedGroups.Count > 1 ||
+            sharedGroups.Count == 1 && materials.Any(material => material.Hosts.Count == 1);
         var hasIntersectingSharedTracks = sharedGroups.Any(group => group.Key.Third.HasValue && group.Count() > 1) &&
             sharedGroups.Any(group => !group.Key.Third.HasValue);
         var exclusiveSatellites = materials.Where(material => material.Hosts.Count == 1)
             .ToLookup(material => material.Hosts[0], material => new Body(material.Rest, material.Radius));
         var sharedPathCache = new Dictionary<HostSet, Path[]>();
+        var singleGroups = Enumerable.Range(0, materials.Count).Where(index => materials[index].Hosts.Count == 1)
+            .ToLookup(index => materials[index].Hosts[0]);
         var singlePathCache = new Dictionary<(Body Host, double Radius), Path[]>();
         var fittingHostPaths = Enumerable.Range(0, materials.Count).Select(GetFittingHostPaths).ToArray();
         var neighborPaths = new Dictionary<int, CachedCandidates<Path>>();
@@ -88,7 +101,7 @@ internal static partial class ModelMonitorMaterialOrbits
         var period = fittingHostPaths.SelectMany(paths => paths).Where(path => !path.IsTrefoil).Select(path => path.Length / OrbitSpeed)
             .DefaultIfEmpty(18).Max();
         period = Math.Max(18, period * 1.04);
-        if (fittingHostPaths.Any(paths => paths.Any(path => path.IsTrefoil)))
+        if (fittingHostPaths.Any(paths => paths.Any(path => !hasMixedHostSets || path.IsTrefoil)))
             period = Math.Ceiling(period / TrefoilPeriodSeconds) * TrefoilPeriodSeconds;
         var pending = Enumerable.Range(0, materials.Count)
             .Where(index => freeToDepart[index])
@@ -124,7 +137,8 @@ internal static partial class ModelMonitorMaterialOrbits
         var allIndices = Enumerable.Range(0, materials.Count).ToArray();
         foreach (var index in allIndices)
         {
-            if (tracks[index].IsMoving || !freeToDepart[index]) continue;
+            if (tracks[index].IsMoving || !freeToDepart[index] ||
+                !hasMixedHostSets && materials[index].Hosts.Count != 0) continue;
             var material = materials[index];
             var outside = allIndices.Where(other => other != index).ToArray();
             foreach (var path in LocalPaths(material))
@@ -143,9 +157,10 @@ internal static partial class ModelMonitorMaterialOrbits
             Path[] paths;
             if (hosts.Count == 1)
             {
-                var key = (hosts[0], material.Radius);
+                var radius = hasMixedHostSets ? material.Radius : singleGroups[hosts[0]].Max(other => materials[other].Radius);
+                var key = (hosts[0], radius);
                 if (!singlePathCache.TryGetValue(key, out paths!))
-                    singlePathCache.Add(key, paths = HostPaths(hosts, material.Radius).ToArray());
+                    singlePathCache.Add(key, paths = HostPaths(hosts, radius, preferCircle: !hasMixedHostSets).ToArray());
             }
             else
             {
@@ -190,12 +205,51 @@ internal static partial class ModelMonitorMaterialOrbits
         {
             var outside = Enumerable.Range(0, materials.Count).Except(group).ToArray();
             var paths = AvailableHostPaths(group[0]).ToArray();
+            if (!hasMixedHostSets && paths.FirstOrDefault() is { HostCount: 1 } circle &&
+                TryStartOnCircle(group, outside, circle))
+                return true;
             if (paths.Any(path => TryPlaceGroup(group, outside, path))) return true;
 
             // A parked material can sit directly on another material's future orbit.
             var remaining = group.Length > 1 ? sharedGroupSearch : recoveringGroup ? sharedGroupRecovery : sharedSingleSearch;
             var phasesPerShape = group.Length > 1 ? (hasIntersectingSharedTracks ? 3000 : 480) : recoveringGroup ? 420 : 3200;
             return paths.Any(path => TryPlaceWithMovingNeighbors(group, outside, path, remaining, phasesPerShape));
+        }
+
+        bool TryStartOnCircle(int[] group, int[] outside, Path path)
+        {
+            var candidates = new Track[group.Length];
+            var revolutions = (int)Math.Round(period / TrefoilPeriodSeconds);
+            for (var position = 0; position < group.Length; position++)
+            {
+                var index = group[position];
+                var material = materials[index];
+                var radial = material.Rest - material.Hosts[0].Center;
+                var phase = Math.Atan2(radial.Y, radial.X) / Math.Tau + CircleEntryTurns;
+                var sample = ((int)Math.Round(phase * SampleCount) + SampleCount) % SampleCount;
+                var offset = material.Rest - path.PositionAtTurn(sample / (double)SampleCount - CircleEntryTurns);
+                if (offset.Length > 0.001 || !FitsMaterial(path, index))
+                    return false;
+
+                var track = new Track(material.Rest, path, sample, period, revolutions, offset);
+                track = track with { Entry = Enumerable.Range(0, EntrySteps + 1)
+                    .Select(step => track.PositionAt(EntrySeconds * step / EntrySteps)).ToArray() };
+                if (!FitsApproach(track, material, obstacles) ||
+                    outside.Any(other => !StayApart(track, tracks[other], material.Radius + materials[other].Radius)) ||
+                    Enumerable.Range(0, position).Any(other => !CompatiblePhase(track, candidates[other],
+                        material.Radius + materials[group[other]].Radius)))
+                    return false;
+                candidates[position] = track;
+            }
+            var samples = candidates.Select(track => track.StartSample).Order().ToArray();
+            var gap = SampleCount / (double)group.Length;
+            for (var position = 0; position < samples.Length; position++)
+            {
+                var next = position + 1 < samples.Length ? samples[position + 1] : samples[0] + SampleCount;
+                if (Math.Abs(next - samples[position] - gap) > 1) return false;
+            }
+            for (var position = 0; position < group.Length; position++) tracks[group[position]] = candidates[position];
+            return true;
         }
 
         IEnumerable<Path> AvailableHostPaths(int index)
@@ -210,7 +264,7 @@ internal static partial class ModelMonitorMaterialOrbits
 
         bool TryPlaceGroup(int[] group, int[] outside, Path path)
         {
-            if (path.HostCount >= 2 && group.Length > 1)
+            if (group.Length > 1 && (path.HostCount >= 2 || path.HostCount == 1 && !hasMixedHostSets))
                 return AssignSharedPhases(group, outside, path);
 
             var previous = group.Select(index => tracks[index]).ToArray();
@@ -245,7 +299,8 @@ internal static partial class ModelMonitorMaterialOrbits
                 if (position == candidates.Length) return true;
                 cancellationToken.ThrowIfCancellationRequested();
                 var (index, phases) = candidates[position];
-                foreach (var phase in phases)
+                var orderedPhases = position == 0 || hasMixedHostSets ? phases : phases.OrderBy(SpacingError).ToArray();
+                foreach (var phase in orderedPhases)
                 {
                     if (!budget.TrySpend()) break;
                     if (candidates.Take(position).Any(item => !CompatiblePhase(phase, tracks[item.Index],
@@ -255,6 +310,13 @@ internal static partial class ModelMonitorMaterialOrbits
                 }
                 tracks[index] = previous[position];
                 return false;
+
+                double SpacingError(Track phase)
+                {
+                    var slotSize = SampleCount / (double)candidates.Length;
+                    var phaseSlots = (phase.StartSample - tracks[candidates[0].Index].StartSample) / slotSize;
+                    return Math.Abs(phaseSlots - Math.Round(phaseSlots));
+                }
             }
         }
 
@@ -291,7 +353,8 @@ internal static partial class ModelMonitorMaterialOrbits
                     if (!neighborPaths.TryGetValue(index, out var paths))
                     {
                         var material = materials[index];
-                        paths = new CachedCandidates<Path>(NeighborPaths(material)
+                        paths = new CachedCandidates<Path>((hasMixedHostSets || material.Hosts.Count == 0
+                                ? NeighborPaths(material) : Enumerable.Empty<Path>())
                             .Where(alternative => FitsMaterial(alternative, index)));
                         neighborPaths.Add(index, paths);
                     }
@@ -416,15 +479,16 @@ internal static partial class ModelMonitorMaterialOrbits
         IEnumerable<Track> GetApproachCandidates(int index, Path path)
         {
             var material = materials[index];
-            var trefoilRevolutions = (int)Math.Round(period / TrefoilPeriodSeconds);
+            var minuteRevolutions = (int)Math.Round(period / TrefoilPeriodSeconds);
             var regularRevolutions = Math.Max(1, (int)(period * OrbitSpeed / path.Length));
             IEnumerable<(int Revolutions, int Direction)> schedules =
-                path.IsTrefoil ? [(trefoilRevolutions, 1)] : [(regularRevolutions, 1)];
-            if (path.HostCount == 2 && hasIntersectingSharedTracks && trefoilRevolutions > 0)
+                path.IsTrefoil || !hasMixedHostSets && path.HostCount > 0
+                    ? [(minuteRevolutions, 1)] : [(regularRevolutions, 1)];
+            if (path.HostCount == 2 && hasIntersectingSharedTracks && minuteRevolutions > 0)
             {
                 // Prefer the regular speed. The intermediate counts and the
                 // trefoil's one-minute lap offer alternative crossing times.
-                var lapCounts = new[] { regularRevolutions, 2, 3, 4, trefoilRevolutions }.Distinct().ToArray();
+                var lapCounts = new[] { regularRevolutions, 2, 3, 4, minuteRevolutions }.Distinct().ToArray();
                 schedules = new[] { 1, -1 }.SelectMany(direction => lapCounts.Select(laps => (laps, direction)));
             }
             foreach (var (revolutions, direction) in schedules)
@@ -515,12 +579,14 @@ internal static partial class ModelMonitorMaterialOrbits
     }
 
     private static IEnumerable<Path> HostPaths(IReadOnlyList<Body> hosts, double radius,
-        IReadOnlyList<Body>[]? satellites = null)
+        IReadOnlyList<Body>[]? satellites = null, bool preferCircle = false)
     {
         if (hosts.Count == 1)
         {
-            foreach (var gap in new[] { 12.0, 7.0, 3.0, 20.0, 30.0 })
-                yield return new Path(hosts[0].Center, hosts[0].Radius + radius + gap, 1, hostCount: 1);
+            var clearances = new[] { radius + 12, radius + 7, radius + 3, radius + 20, radius + 30 }.AsEnumerable();
+            if (preferCircle) clearances = clearances.Prepend(CircleClearance).Distinct();
+            foreach (var clearance in clearances)
+                yield return new Path(hosts[0].Center, hosts[0].Radius + clearance, 1, hostCount: 1);
             yield break;
         }
 

@@ -12,13 +12,14 @@ public sealed partial class ModelMonitorCanvas
     private Window? _renderWindow;
     private bool _orbitCanvasLoaded;
     private ModelMonitorMaterialOrbits.Track[]? _materialTracks;
-    private static readonly Pen SharedOrbitPen = FreezeDashedPen(Color.FromArgb(0xAF, 0xC8, 0xA4, 0x60), 1.0, 3.5, 4.5);
+    private static readonly Pen SharedOrbitPen = FreezeDashedPen(Color.FromArgb(0xD0, 0xE7, 0xCF, 0x8C), 1.0, 3.5, 4.5);
     private StreamGeometry? _readingOrbitGuide;
     private ModelMonitorMaterialOrbits.Path? _readingOrbit;
     private ModelMonitorMaterialOrbits.Body[] _readingGuideHosts = [];
     private PlanetNode[] _trefoilPlanets = [];
     private Rect _readingGuideBounds;
     private StreamGeometry? _sharedOrbitGuide;
+    private Rect[] _singleOrbitGuideBounds = [];
     private readonly HashSet<PlanetNode> _sharedGuideHosts = [];
     private bool _hasMovingMaterialTrack;
     private CancellationTokenSource? _materialPlan;
@@ -111,6 +112,7 @@ public sealed partial class ModelMonitorCanvas
         _materialLayoutRevision++;
         _materialTracks = null;
         _sharedOrbitGuide = null;
+        _singleOrbitGuideBounds = [];
         _sharedGuideHosts.Clear();
         _hasMovingMaterialTrack = false;
         _materialOrbitSeconds = 0;
@@ -162,6 +164,9 @@ public sealed partial class ModelMonitorCanvas
                 .FirstOrDefault().Orbit;
             var guide = tracks is null || plan.IsCancellationRequested ? null : CreateSharedOrbitGuide(
                 tracks.Where(track => !ReferenceEquals(track.Orbit, readingTrack)));
+            var circles = tracks is null || plan.IsCancellationRequested ? [] : tracks
+                .Where(track => track.HostCount == 1).Select(track => track.Orbit!).Distinct()
+                .Select(path => path.Bounds).ToArray();
             if (Dispatcher.HasShutdownStarted) return;
             _ = Dispatcher.InvokeAsync(() =>
             {
@@ -173,9 +178,10 @@ public sealed partial class ModelMonitorCanvas
                     _materialTracks = tracks;
                     _hasMovingMaterialTrack = tracks.Any(track => track.IsMoving);
                     _sharedOrbitGuide = guide;
+                    _singleOrbitGuideBounds = circles;
                     if (readingTrack is not null) SetReadingOrbit(readingTrack);
                     for (var i = 0; i < tracks.Length; i++)
-                        if (tracks[i].HostCount is 2 or 3)
+                        if (tracks[i].HostCount != 0)
                             _sharedGuideHosts.UnionWith(_materials[i].CapturedBy);
                 }
                 if (HasVisibleOrbitCanvas()) DrawOrbitFrame();
@@ -238,9 +244,10 @@ public sealed partial class ModelMonitorCanvas
         // A static or paused canvas still shows the shared route. The geometry is
         // frozen off-thread and reused until the host layout actually changes.
         if (_materialTracks is null && _materialPlan is null && HasVisibleOrbitCanvas() &&
-            _materials.Any(material => material.CapturedBy.Count is 2 or 3))
+            _materials.Any(material => material.CapturedBy.Count > 0))
             PrepareMaterialOrbits(forStaticGuide: true);
 
+        if (_orbitIsSettling || _dragMoved) return;
         if (_readingOrbitGuide is not null) dc.DrawGeometry(null, SharedOrbitPen, _readingOrbitGuide);
         foreach (var planet in activePlanets)
         {
@@ -248,6 +255,9 @@ public sealed partial class ModelMonitorCanvas
             var radius = planet.Radius + NearOrbitOffset;
             dc.DrawEllipse(null, NearOrbitDashedPen, new Point(planet.X, planet.Y), radius, radius);
         }
+        foreach (var bounds in _singleOrbitGuideBounds)
+            dc.DrawEllipse(null, NearOrbitDashedPen, new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2),
+                bounds.Width / 2, bounds.Height / 2);
         if (_sharedOrbitGuide is not null) dc.DrawGeometry(null, SharedOrbitPen, _sharedOrbitGuide);
     }
 

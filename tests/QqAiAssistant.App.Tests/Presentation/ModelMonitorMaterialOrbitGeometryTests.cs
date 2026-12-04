@@ -8,6 +8,36 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
     private static readonly Rect WideBounds = new(40, 100, 920, 510);
 
     [Fact]
+    public void Six_materials_stay_evenly_spaced_on_one_parent_ring_from_start_to_full_lap()
+    {
+        Orbits.Body host = new(new Point(500, 300), 47);
+        var radius = host.Radius + Orbits.CircleClearance;
+        var materials = Enumerable.Range(0, 6).Select(slot =>
+            new Orbits.Material(Orbits.CircleSlot(host.Center, radius, slot, 6),
+                slot == 5 ? 31 : 29, [host], WideBounds)).ToArray();
+
+        var tracks = Orbits.Plan(materials, [host]);
+
+        Assert.All(tracks, track =>
+        {
+            Assert.Equal(1, track.HostCount);
+            Assert.Same(tracks[0].Orbit, track.Orbit);
+            Assert.Equal(60, track.PeriodSeconds / track.Revolutions, 7);
+            Assert.InRange((track.PositionAt(4) - track.PositionAt(64)).Length, 0, 0.00001);
+        });
+        foreach (var second in new[] { 0.0, 0.4, 5, 18, 41, 68 })
+        {
+            var positions = tracks.Select(track => track.PositionAt(second)).ToArray();
+            for (var slot = 0; slot < positions.Length; slot++)
+            {
+                Assert.InRange((positions[slot] - host.Center).Length, radius - 0.001, radius + 0.001);
+                Assert.InRange((positions[slot] - positions[(slot + 1) % positions.Length]).Length,
+                    radius - 0.2, radius + 0.2);
+            }
+        }
+    }
+
+    [Fact]
     public void Materials_with_one_host_orbit_the_host_at_separate_phases()
     {
         Orbits.Body host = new(new Point(500, 300), 47);
@@ -204,7 +234,7 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
         Assert.All(hosts, host => AssertHostInsideLobe(tracks[2], host));
         foreach (var index in new[] { 0, 2, 3, 5 })
             Assert.Equal(60, tracks[index].PeriodSeconds / tracks[index].Revolutions, 7);
-        AssertSafe(materials, hosts, tracks, synchronizedPairs: true);
+        AssertSafe(materials, hosts, tracks);
 
         static Orbits.Material Material(double x, double y, double radius, Orbits.Body[] orbitHosts) =>
             new(new Point(x, y), radius, orbitHosts,
@@ -212,7 +242,7 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
     }
 
     [Fact]
-    public void Limited_space_allows_local_motion_or_a_fixed_position_without_covering_hit_areas()
+    public void Limited_space_parks_a_material_when_no_safe_orbit_wraps_its_host()
     {
         Orbits.Body host = new(new Point(80, 220), 40);
         var fixedAnchor = new Point(150, 310);
@@ -225,7 +255,8 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
 
         var tracks = Orbits.Plan(materials, obstacles);
 
-        Assert.True(tracks[0].IsMoving);
+        Assert.False(tracks[0].IsMoving);
+        Assert.Equal(materials[0].Rest, tracks[0].PositionAt(100));
         Assert.Equal(0, WindingCount(tracks[0], host.Center));
         Assert.False(tracks[1].IsMoving);
         Assert.Equal(fixedAnchor, tracks[1].PositionAt(100));
@@ -353,8 +384,7 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
         return Enumerable.Range(1, points.Length - 1).Count(index => points[index] && !points[index - 1]);
     }
 
-    private static void AssertSafe(Orbits.Material[] materials, Orbits.Body[] obstacles, Orbits.Track[] tracks,
-        bool synchronizedPairs = false)
+    private static void AssertSafe(Orbits.Material[] materials, Orbits.Body[] obstacles, Orbits.Track[] tracks)
     {
         for (var i = 0; i < materials.Length; i++)
         {
@@ -362,8 +392,7 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
             var circling = tracks[i].ApproachSeconds + 3;
             var shift = tracks[i].PositionAt(circling + tracks[i].PeriodSeconds) - tracks[i].PositionAt(circling);
             Assert.InRange(shift.Length, 0, 0.000001);
-            if (tracks[i].IsMoving && tracks[i].Orbit is not { IsTrefoil: true } &&
-                !(synchronizedPairs && tracks[i].HostCount == 2))
+            if (tracks[i].IsMoving && tracks[i].HostCount == 0)
             {
                 const double step = 0.05;
                 var maxSpeed = Enumerable.Range(0, (int)(tracks[i].PeriodSeconds / step))

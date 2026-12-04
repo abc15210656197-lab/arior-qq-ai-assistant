@@ -50,6 +50,7 @@ internal partial class ModelMonitorView : UserControl
     private ModelActivitySnapshot _liveActivitySnapshot = EmptyActivitySnapshot;
     private bool _selectInitialLiveDetail;
     private AcademicDrawerSnapshot? _liveAcademicSnapshot;
+    private readonly AcademicMaterialOrbit _academicMaterialOrbit = new();
 
     // Isolated demo-mode state (never mutates real ModelActivityHub or real stores)
     private volatile string _demoMode = "live"; // "live" | "single" | "dual" | "triple" | "split3" | "ratelimit" | "idle"
@@ -856,10 +857,10 @@ internal partial class ModelMonitorView : UserControl
             : currentChatStage is not null ? currentChatStage
             : totalVisualActive > 0 ? "处理中" : "待机";
 
-        // Active planets and their inspectors already read each call's immutable material list.
-        // Only pre-call activity needs a fallback while its request is being prepared.
-        var academicMaterials = academicActive && activeAcademicCalls.Length == 0
-            ? BuildPrepAcademicMaterials(liveAcad) : [];
+        // Keep the batch's orbit intact across local preparation and requests with different inputs.
+        // Inspectors still use the actual call snapshot whenever the current request includes the material.
+        // Recent calls can reveal a category when a short request finished between renders.
+        var academicMaterials = _academicMaterialOrbit.Update(liveAcad, activeAcademicCalls.Concat(act.RecentCalls));
         var memoryMaterials = memoryActive && activeMemoryCalls.Length == 0 ? BuildPrepMemoryMaterials() : [];
 
         var academicSub = activeAcademicCalls.Length > 0
@@ -900,7 +901,8 @@ internal partial class ModelMonitorView : UserControl
 
         var visualPlanets = new List<MonitorPlanetVisualState>(6);
         AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Academic, "学业整理", activeAcademicCalls,
-            academicActive, !paused, isRateLimited && !academicActive && pendingCount > 0, academicSub, academicMaterials);
+            academicActive, !paused, isRateLimited && !academicActive && pendingCount > 0, academicSub, academicMaterials,
+            workflowMaterials: _academicMaterialOrbit);
         AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Memory, "群聊记忆", activeMemoryCalls,
             memoryActive, true, false, memorySub, memoryMaterials);
         if (hasReadingLanes)
@@ -994,7 +996,8 @@ internal partial class ModelMonitorView : UserControl
         string fallbackSub,
         IReadOnlyList<ModelActivityMaterial> fallbackMaterials,
         ModelMaterialKind? preparingMaterial = null,
-        int laneNumberOffset = 0)
+        int laneNumberOffset = 0,
+        AcademicMaterialOrbit? workflowMaterials = null)
     {
         if (activeCalls.Length >= 2 || laneNumberOffset > 0)
         {
@@ -1012,7 +1015,7 @@ internal partial class ModelMonitorView : UserControl
                     false,
                     1,
                     Truncate(c.Title, 6),
-                    c.Materials));
+                    workflowMaterials?.ForCall(c) ?? c.Materials));
             }
             return;
         }
@@ -1028,8 +1031,73 @@ internal partial class ModelMonitorView : UserControl
             isAlert,
             activeCalls.Length,
             fallbackSub,
-            single?.Materials ?? fallbackMaterials,
+            single is null ? fallbackMaterials : workflowMaterials?.ForCall(single) ?? single.Materials,
             preparingMaterial));
+    }
+
+    internal sealed class AcademicMaterialOrbit
+    {
+        private DateTimeOffset? _startedAtUtc;
+        private bool _hasDispatched;
+        private readonly Dictionary<ModelMaterialKind, ModelActivityMaterial> _membership = [];
+
+        internal IReadOnlyList<ModelActivityMaterial> Update(
+            AcademicProcessingLiveState? live,
+            IEnumerable<ModelActivityCallSnapshot> calls)
+        {
+            var startedAtUtc = live is { IsActive: true } ? live.ActiveStartedAtUtc : null;
+            if (_startedAtUtc != startedAtUtc)
+            {
+                _membership.Clear();
+                _hasDispatched = false;
+                _startedAtUtc = startedAtUtc;
+            }
+            if (live is not { IsActive: true }) return [];
+
+            foreach (var material in BuildPrepAcademicMaterials(live))
+                _membership[material.Kind] = material;
+
+            foreach (var call in calls.Where(BelongsToCurrentBatch))
+            {
+                _hasDispatched = true;
+                foreach (var material in call.Materials)
+                    if (!_membership.ContainsKey(material.Kind))
+                        _membership.Add(material.Kind, new ModelActivityMaterial(material.Kind, material.ShortName,
+                            material.FullName, 0, 0, 0, "", "本批学业整理使用过这类材料。"));
+            }
+
+            var result = _membership.Values
+                .Select(material => _hasDispatched ? AsOrbitMembership(material) : material)
+                .ToArray();
+            // An active status without a batch timestamp can be a queue between batches.
+            if (startedAtUtc is null) _membership.Clear();
+            return result;
+        }
+
+        internal IReadOnlyList<ModelActivityMaterial> ForCall(ModelActivityCallSnapshot call)
+        {
+            if (!BelongsToCurrentBatch(call)) return call.Materials;
+            var actualKinds = call.Materials.Select(material => material.Kind).ToHashSet();
+            return call.Materials.Concat(_membership.Values
+                .Where(material => !actualKinds.Contains(material.Kind))
+                .Select(AsOrbitMembership)).ToArray();
+        }
+
+        private bool BelongsToCurrentBatch(ModelActivityCallSnapshot call) =>
+            _startedAtUtc is { } first && call.StartedAtUtc >= first &&
+            call.CallKind is TokenAuditCallKind.AcademicOfficial or TokenAuditCallKind.AcademicOfficialLookup
+                or TokenAuditCallKind.AcademicOfficialRepair or TokenAuditCallKind.AcademicOfficialRecheck
+                or TokenAuditCallKind.AcademicCommunity or TokenAuditCallKind.AcademicCommunityChronological
+                or TokenAuditCallKind.AcademicCommunityLookup or TokenAuditCallKind.AcademicCommunityRepair
+                or TokenAuditCallKind.AcademicScheduleReview or TokenAuditCallKind.AcademicKnowledgeReview;
+
+        private static ModelActivityMaterial AsOrbitMembership(ModelActivityMaterial material) =>
+            new(material.Kind, material.ShortName, material.FullName, 0, 0, 0, "",
+                "这是本批学业整理的材料。每次调用实际发送的内容可在该次调用的输入明细中查看。")
+            {
+                IsRetainedForWorkflow = true,
+                QqMessageGroups = material.QqMessageGroups
+            };
     }
 
     private static IReadOnlyList<ModelActivityMaterial> BuildPrepAcademicMaterials(AcademicProcessingLiveState? live)

@@ -49,6 +49,7 @@ public sealed record ModelActivityMaterial(
     string PlainSummary = "")
 {
     public ModelMaterialPurpose Purpose { get; init; }
+    public bool IsRetainedForWorkflow { get; init; }
     public IReadOnlyList<ModelActivityQqMessageGroup> QqMessageGroups { get; init; } = [];
     public IReadOnlyList<ModelActivityQqMessageGroup> ImageSourceGroups { get; init; } = [];
     public IReadOnlyList<ModelMonitorGroupBackgroundTarget> GroupBackgroundTargets { get; init; } = [];
@@ -401,21 +402,21 @@ public sealed partial class ModelActivityHub
     {
         var bytes = Math.Max(0L, actualPromptBytes);
         var images = entry.FullInputMaterials.FirstOrDefault(material => material.Kind == ModelMaterialKind.Images);
-        var share = images is { Bytes: > 0 } ? (int)Math.Round(bytes * 100.0 / (bytes + images.Bytes)) : 100;
+        var shares = ModelMaterialShares.FromBytes(images is null ? [bytes] : [bytes, images.Bytes]);
         var prompt = new ModelActivityMaterial(
             ModelMaterialKind.ChatHistory,
             "续接增量",
             "复用会话上下文时提交的增量提示",
             bytes,
             1,
-            share,
+            shares[0],
             $"复用同一 Codex 线程，本轮发送的增量提示为 {FormatBytes(bytes)}。",
             $"本轮复用了同一会话线程，发送了 {FormatBytes(bytes)} 的增量提示。");
         lock (_gate)
         {
             if (!_active.Contains(entry)) return;
             entry.TotalInputBytes = bytes;
-            entry.Materials = images is null ? [prompt] : [prompt, images with { SharePercent = 100 - share }];
+            entry.Materials = images is null ? [prompt] : [prompt, images with { SharePercent = shares[1] }];
             _version++;
         }
         RaiseChanged();
@@ -862,18 +863,18 @@ public sealed partial class ModelActivityHub
                 TruncateBlock(rawSb.ToString(), MaximumMaterialPreviewChars), plain));
         }
 
-        var sumBytes = m.WireInputBytes > 0 ? m.WireInputBytes : raw.Sum(x => x.Bytes);
         if (raw.Count == 0) return [];
 
-        return raw
-            .OrderByDescending(x => x.Bytes)
-            .Select(x => new ModelActivityMaterial(
+        var ordered = raw.OrderByDescending(x => x.Bytes).ToArray();
+        var shares = ModelMaterialShares.FromBytes(ordered.Select(x => x.Bytes).ToArray());
+        return ordered
+            .Select((x, index) => new ModelActivityMaterial(
                 x.Kind,
                 x.Short,
                 x.Full,
                 x.Bytes,
                 x.Count,
-                sumBytes > 0 ? (int)Math.Clamp(Math.Round(x.Bytes * 100.0 / sumBytes), 0, 100) : 0,
+                shares[index],
                 string.IsNullOrWhiteSpace(x.RawPreview) ? "（无额外原始内容）" : x.RawPreview,
                 string.IsNullOrWhiteSpace(x.PlainSummary) ? x.RawPreview : x.PlainSummary)
             {

@@ -554,19 +554,23 @@ internal partial class ModelMonitorDetails : UserControl
         if (selectedCall is { IsActive: true } && selectedMat is not null)
         {
             FocusSubtitleText.Text = $"{PlanetDisplayName(selectedCall.Planet)} · {selectedCall.Title}";
-            FocusMetaText.Text = $"占本轮输入 {FormatShareText(selectedMat)} · {ModelActivityHub.FormatBytes(selectedMat.Bytes)}";
+            FocusMetaText.Text = $"占本轮输入材料 {FormatShareText(selectedMat)} · {ModelActivityHub.FormatBytes(selectedMat.Bytes)}";
             FocusMetaText.Foreground = RailGoldBrush;
         }
         else if (selectedMat is not null && selectedCall is null)
         {
-            FocusSubtitleText.Text = $"正随「{PlanetDisplayName(backPlanet)}」准备发往模型";
+            FocusSubtitleText.Text = selectedMat.IsRetainedForWorkflow
+                ? act.ActiveCalls.Any(call => call.Planet == backPlanet)
+                    ? $"本批{PlanetDisplayName(backPlanet)}材料 · 当前调用未直接发送"
+                    : $"本批{PlanetDisplayName(backPlanet)}材料"
+                : $"正随「{PlanetDisplayName(backPlanet)}」准备发往模型";
             FocusMetaText.Text = "";
             FocusMetaText.Foreground = RailGoldBrush;
         }
         else if (selectedCall is not null && selectedMat is not null)
         {
             FocusSubtitleText.Text = $"已结束 · {PlanetDisplayName(selectedCall.Planet)} · {selectedCall.Title}";
-            FocusMetaText.Text = $"{FormatBeijingStamp(selectedCall.StartedAtUtc, now, includeSeconds: true)} · 占该轮输入 {FormatShareText(selectedMat)}（{ModelActivityHub.FormatBytes(selectedMat.Bytes)}）";
+            FocusMetaText.Text = $"{FormatBeijingStamp(selectedCall.StartedAtUtc, now, includeSeconds: true)} · 占该轮输入材料 {FormatShareText(selectedMat)}（{ModelActivityHub.FormatBytes(selectedMat.Bytes)}）";
             FocusMetaText.Foreground = RailMutedBrush;
         }
         else

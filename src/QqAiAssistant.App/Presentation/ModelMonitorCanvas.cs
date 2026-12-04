@@ -97,12 +97,13 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         public double Vy { get; set; }
         public int SharePercent { get; set; }
         public bool HasBytes { get; set; }
+        public bool IsRetainedForWorkflow { get; set; }
         public int ExpandedDedupCount { get; set; }
         public List<PlanetNode> CapturedBy { get; } = [];
     }
 
     private const double EscapeDragRadius = 74.0;
-    private const double NearOrbitOffset = 44.0;
+    private const double NearOrbitOffset = ModelMonitorMaterialOrbits.CircleClearance + PlanetHitPadding;
     private const double PlanetHitPadding = 4.0;
     private const double MaterialHitPadding = 5.0;
     private const double MaterialGap = 6.0;
@@ -288,7 +289,6 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             var incoming = planets[i];
             if (current.NodeKey != incoming.NodeKey || current.Kind != incoming.Kind ||
                 current.IsReadingLane != incoming.IsReadingLane ||
-                (!incoming.IsReadingLane && current.CallId != incoming.CallId) ||
                 current.IsActive != incoming.IsActive ||
                 (incoming.IsActive && CapturedMaterialKinds(current.Materials, current.PreparingMaterial) !=
                     CapturedMaterialKinds(incoming.Materials, incoming.PreparingMaterial)))
@@ -374,11 +374,12 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
 
     private void UpdateMaterialShares()
     {
-        foreach (var material in _materials)
+        var bytes = new long[_materials.Length];
+        for (var index = 0; index < _materials.Length; index++)
         {
-            material.SharePercent = 0;
+            var material = _materials[index];
             var actualNames = new HashSet<string>(StringComparer.Ordinal);
-            material.HasBytes = false;
+            material.IsRetainedForWorkflow = false;
             material.ExpandedDedupCount = 0;
             HashSet<string>? expandedIds = material.Kind == ModelMaterialKind.Dedup ? new(StringComparer.Ordinal) : null;
             foreach (var planet in material.CapturedBy)
@@ -386,8 +387,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 var match = planet.Materials.FirstOrDefault(item => item.Kind == material.Kind);
                 if (match is null) continue;
                 actualNames.Add(match.ShortName);
-                material.SharePercent = Math.Max(material.SharePercent, match.SharePercent);
-                if (match.Bytes > 0) material.HasBytes = true;
+                bytes[index] += Math.Max(0L, match.Bytes);
+                material.IsRetainedForWorkflow |= match.IsRetainedForWorkflow;
                 if (expandedIds is not null)
                 {
                     foreach (var d in match.DedupItems)
@@ -399,6 +400,12 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             }
             if (expandedIds is not null) material.ExpandedDedupCount = expandedIds.Count;
             material.ShortName = actualNames.Count == 1 ? actualNames.Single() : material.DefaultShortName;
+        }
+        var shares = ModelMaterialShares.FromBytes(bytes);
+        for (var index = 0; index < _materials.Length; index++)
+        {
+            _materials[index].SharePercent = shares[index];
+            _materials[index].HasBytes = bytes[index] > 0;
         }
     }
 
@@ -820,11 +827,15 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 idle.Add(m);
         }
 
-        // Version 2: dock onto the dashed near-orbit ring (r + 44 -> gap ≈ 18, zero connecting lines)
+        // A clear single-host ring can start with all its materials already spaced around it.
+        var planetDisks = _planets.Select(p =>
+            (Center: new Point(p.TargetX, p.TargetY), Radius: p.Radius + PlanetHitPadding)).ToList();
         foreach (var (nodeKey, list) in soloBuckets)
         {
             if (list.Count == 0) continue;
             var p = activePlanets.First(x => string.Equals(x.NodeKey, nodeKey, StringComparison.Ordinal));
+            if (activePlanets.Length == 1 && TryPlaceEvenRing(p, list)) continue;
+
             double startDeg, endDeg;
             if (shared.Count > 0 && p.TargetX < w * 0.45)
             {
@@ -860,7 +871,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         }
 
         // Keep the original orbit anchors and idle homes that do not cover another ball's hit area.
-        var occupied = _planets.Select(p => (Center: new Point(p.TargetX, p.TargetY), Radius: p.Radius + PlanetHitPadding))
+        var occupied = planetDisks
             .Concat(_materials.Where(m => m.CapturedBy.Count == 1)
                 .Select(m => (Center: new Point(m.TargetX, m.TargetY), Radius: m.Radius + MaterialHitPadding)))
             .ToList();
@@ -906,6 +917,27 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 material.Vx = 0;
                 material.Vy = 0;
             }
+        }
+
+        bool TryPlaceEvenRing(PlanetNode host, List<MaterialNode> materials)
+        {
+            var center = new Point(host.TargetX, host.TargetY);
+            var orbitRadius = host.Radius + NearOrbitOffset;
+            var materialRadius = materials.Max(material => material.Radius) + MaterialHitPadding;
+            var extent = orbitRadius + materialRadius + 1;
+            if (center.X - extent < 0 || center.X + extent > w ||
+                center.Y - extent < _starDepth + 8 || center.Y + extent > h)
+                return false;
+            if (planetDisks.Any(disk => Math.Abs((disk.Center - center).Length - orbitRadius) <
+                disk.Radius + materialRadius + 1))
+                return false;
+
+            for (var slot = 0; slot < materials.Count; slot++)
+            {
+                var position = ModelMonitorMaterialOrbits.CircleSlot(center, orbitRadius, slot, materials.Count);
+                (materials[slot].TargetX, materials[slot].TargetY) = (position.X, position.Y);
+            }
+            return true;
         }
 
         double PlaceRemainingMaterials(bool compact)
@@ -1077,8 +1109,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 x = Math.Clamp(x, Math.Min(minX, m.TargetX), Math.Max(m.TargetX, ActualWidth - minX));
                 y = Math.Clamp(y, Math.Min(minY, m.TargetY), Math.Max(m.TargetY, ActualHeight - m.Radius - bottomPadding));
             }
-            (m.X, m.Vx) = AdvanceSpring(m.X, m.Vx, x, 19.0, seconds);
-            (m.Y, m.Vy) = AdvanceSpring(m.Y, m.Vy, y, 19.0, seconds);
+            (m.X, m.Vx) = AdvanceSpring(m.X, m.Vx, x, 17.0, seconds);
+            (m.Y, m.Vy) = AdvanceSpring(m.Y, m.Vy, y, 17.0, seconds);
         }
     }
 
@@ -1548,7 +1580,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             }
             else
             {
-                detail = "准备中";
+                detail = m.IsRetainedForWorkflow ? "本批材料" : "准备中";
             }
             DrawCenteredText(dc, detail, isMono ? MonoRegular : SerifRegular, isMono ? 9.5 : 9.8,
                 InkGold, m.X, m.Y + 8.5, dpi);
