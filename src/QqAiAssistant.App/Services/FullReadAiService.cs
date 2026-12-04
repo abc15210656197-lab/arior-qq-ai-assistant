@@ -292,6 +292,11 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             ? (int)Math.Min(int.MaxValue, tokenBudget.GetMaxWireUtf8Bytes(model))
             : _planner.InputByteBudget;
 
+    private string? AuxiliaryEffort(string model, string? requestedEffort, bool preferNone) =>
+        ReasoningEffortPolicy.FullReadAuxiliaryEffort(
+            _client is QwenAiClient or IHarnessQuestionSession { UsesQwenReasoningPolicy: true },
+            model, requestedEffort, preferNone);
+
     private AiRequest OriginalRequest(FullReadPlan plan, string model, int index, string? reasoningEffort,
         AiAppendSession? appendSession = null) =>
         OriginalRequest(plan, model, index, plan.Batches[index].Evidence, plan.Batches.Count, reasoningEffort, appendSession);
@@ -805,6 +810,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 originalReadParts, reviewRequests: 0), [])
             {
                 FullReadResponse = FullReadResponseKind.NoFindingsAnswer,
+                ReasoningEffort = AuxiliaryEffort(model, execution.ReasoningEffort, preferNone: true),
                 // The proxy and signed CLI do not send an output limit. Keep their usual reservation.
                 MaximumOutputTokens = _client is CodexCliAiClient or LocalAiClient
                     ? null : FullReadPrompt.NoFindingsAnswerMaximumOutputTokens
@@ -984,7 +990,10 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                         execution.RejectDuplicateCitations);
                     if (repair is null) throw;
                     EnsureCurrent(plan, localToken);
-                    var repairRequest = repair.CreateRequest(request);
+                    var repairRequest = repair.CreateRequest(request) with
+                    {
+                        ReasoningEffort = AuxiliaryEffort(model, request.ReasoningEffort, preferNone: true)
+                    };
                     var (correction, repairElapsedMs) = await CompleteTimedAsync(repairRequest, index + 1, Volatile.Read(ref plannedCount), localToken).ConfigureAwait(false);
                     quoteRepairMs += repairElapsedMs;
                     quoteRepairRequests++;
@@ -1109,7 +1118,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         async Task<AiCompletion> CompleteCheckedAsync(AiRequest request, int batchIndex, int batchCount, CancellationToken localToken)
         {
             EnsureCurrent(plan, localToken);
-            request = ApplyBudget(request with { ReasoningEffort = execution.ReasoningEffort }, budget);
+            request = ApplyBudget(request, budget);
             if (!Fits(request)) throw Error("input_too_large");
             int currentProcessed;
             lock (stateGate)

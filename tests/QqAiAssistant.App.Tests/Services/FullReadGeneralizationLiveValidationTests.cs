@@ -393,7 +393,7 @@ public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper 
             _reviewed |= request.IsEvidenceReview;
             _noFindingsAnswer |= request.IsNoFindingsAnswer;
             Assert.Equal(Model, request.ModelId);
-            Assert.Equal(Effort, request.ReasoningEffort);
+            Assert.Equal(request.IsQuoteRepair || request.IsNoFindingsAnswer ? "none" : Effort, request.ReasoningEffort);
             Assert.Empty(request.ConversationTurns);
             Assert.Null(request.DynamicContextMemory);
             var requestNumber = Calls + 1;

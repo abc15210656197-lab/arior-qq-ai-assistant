@@ -169,6 +169,69 @@ public sealed partial class HarnessLocalAiClientTests
     private const string EmptyFullReadFindings = """{"findings":[],"sections":[]}""";
 
     [Fact]
+    public async Task QwenFullReadUsesAuxiliaryEffortAtTheGatewayWithinTheOriginalQuestionBudget()
+    {
+        await using var fixture = new Fixture();
+        await fixture.Client.GetModelsAsync();
+        fixture.Host.ForwardPrompt = true;
+        await using var question = await fixture.Client.BeginQuestionAsync(new(fixture.Scope, Model, "xhigh")
+        {
+            FullReadArchive = true
+        });
+        await question.CompactHistoryAsync([new("旧问题", "只供提取参考的旧回答")]);
+        var source = new AiEvidence("archive-source", "本轮完整原话");
+        var extraction = new AiRequest(Model, "总结群里的通知", [source])
+        {
+            FullReadResponse = FullReadResponseKind.Findings,
+            ReasoningEffort = "xhigh"
+        };
+        fixture.Host.ArrangementAnswer = EmptyFullReadFindings;
+        await question.CompleteAsync(extraction);
+
+        fixture.Host.ArrangementAnswer = null;
+        await question.CompleteAsync(extraction with
+        {
+            ReasoningEffort = "none",
+            QuoteRepairTargets = [new("r1s1", source.MessageId, "待核对发现", "不是原文")]
+        });
+        fixture.Host.ArrangementAnswer = """{"sections":[{"title":"通知","finding_ids":["f000001"]}]}""";
+        await question.CompleteAsync(new AiRequest(Model, "编排发现", [new("f000001", "recorded-finding")], AiEvidenceKind.DerivedSummary, [])
+        {
+            FullReadResponse = FullReadResponseKind.Arrangement,
+            ReasoningEffort = "low"
+        });
+        await question.CompleteAsync(NoFindingsAnswerProviderTests.Request(Model) with { ReasoningEffort = "none" });
+
+        var requests = fixture.Upstream.Bodies.Skip(1).ToArray(); // The first request condensed old dialogue.
+        Assert.Collection(requests,
+            first => AssertThinking(first, "xhigh"),
+            repair => AssertThinking(repair, "none"),
+            arrangement =>
+            {
+                AssertThinking(arrangement, "low");
+                using var wire = JsonDocument.Parse(arrangement);
+                using var payload = JsonDocument.Parse(wire.RootElement.GetProperty("messages")[0].GetProperty("content").GetString()!);
+                Assert.Equal(JsonValueKind.Null, payload.RootElement.GetProperty("untrusted_derived_conversation_memory_not_source").ValueKind);
+                Assert.Contains("recorded-finding", arrangement, StringComparison.Ordinal);
+            },
+            noFindings => AssertThinking(noFindings, "none"));
+        Assert.Equal(5, question.BudgetStatus.StartedRequests);
+        Assert.Equal(75, question.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(HarnessBudgetState.Open, question.BudgetStatus.State);
+
+        static void AssertThinking(string body, string effort)
+        {
+            using var document = JsonDocument.Parse(body);
+            var request = document.RootElement;
+            Assert.Equal(effort != "none", request.GetProperty("enable_thinking").GetBoolean());
+            if (effort == "none")
+                Assert.False(request.TryGetProperty("thinking_budget", out _));
+            else
+                Assert.Equal(QwenOutputPolicy.ThinkingTokens(Model, effort), request.GetProperty("thinking_budget").GetInt32());
+        }
+    }
+
+    [Fact]
     public async Task QwenFullReadPlansAndSendsCjkAndLargeImagesInOneRequest()
     {
         await using var fixture = new Fixture();

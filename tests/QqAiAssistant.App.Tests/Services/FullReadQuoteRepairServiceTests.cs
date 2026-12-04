@@ -58,8 +58,10 @@ public sealed class FullReadQuoteRepairServiceTests
         Assert.True(client.Requests[1].IsQuoteRepair);
     }
 
-    [Fact]
-    public async Task OneCorrectionPreservesFindingsAndSuppliesTheRepairedDraftToManualReview()
+    [Theory]
+    [InlineData(Model, "low")]
+    [InlineData("gpt-6.1-terra", "none")]
+    public async Task OneCorrectionPreservesFindingsAndSuppliesTheRepairedDraftToManualReview(string model, string repairEffort)
     {
         var one = Message("one", "第一条原话。第一条补充条件。");
         var two = Message("two", "第二条原话。第二条补充条件。", 2);
@@ -83,11 +85,13 @@ public sealed class FullReadQuoteRepairServiceTests
         const string learned = "OLD_DYNAMIC_MEMORY";
 
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
-            fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add),
+            fixture.Active.Generation, model, "总结", new InlineProgress(progress.Add), reasoningEffort: "high",
             conversationTurns: [previous], budgetSettings: new AiQuestionBudgetSettings(),
             workspaceMemory: memory, dynamicContextMemory: learned);
 
         Assert.Equal(2, client.Requests.Count);
+        Assert.Equal("high", client.Requests[0].ReasoningEffort);
+        Assert.Equal(repairEffort, client.Requests[1].ReasoningEffort);
         Assert.Equal(2, result.RequestCount);
         Assert.Equal(2, result.UsageReportedRequests);
         Assert.Equal(new AiTokenUsage(170, 50, 220), result.TokenUsage);

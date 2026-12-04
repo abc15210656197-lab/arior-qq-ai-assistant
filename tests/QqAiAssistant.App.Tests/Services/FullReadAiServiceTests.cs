@@ -211,7 +211,8 @@ public sealed class FullReadAiServiceTests
             LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request), 1, budget));
         Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
         Assert.All(client.Requests, request => Assert.Equal(workspaceMemory, request.WorkspaceMemory));
-        Assert.All(client.Requests, request => Assert.Equal(dynamicMemory, request.DynamicContextMemory));
+        Assert.All(originals, request => Assert.Equal(dynamicMemory, request.DynamicContextMemory));
+        Assert.All(arrangements, request => Assert.Null(request.DynamicContextMemory));
         Assert.All(client.Requests, request => Assert.DoesNotContain(request.Evidence,
             evidence => evidence.Text.Contains(dynamicMemory, StringComparison.Ordinal)));
         Assert.All(arrangements, request =>
@@ -319,13 +320,16 @@ public sealed class FullReadAiServiceTests
         });
 
         var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
-            fixture.Active.Generation, Model, "课程截止日期");
+            fixture.Active.Generation, Model, "课程截止日期", reasoningEffort: "high");
 
         var extractionCount = client.Requests.Count(FullReadReviewTestReply.IsExtraction);
         Assert.True(extractionCount > 1);
         Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
         var finalRequest = Assert.Single(client.Requests, request => request.FullReadResponse == FullReadResponseKind.NoFindingsAnswer);
         Assert.Same(finalRequest, client.Requests[^1]);
+        Assert.Equal("low", finalRequest.ReasoningEffort);
+        Assert.All(client.Requests.Where(FullReadReviewTestReply.IsExtraction),
+            request => Assert.Equal("high", request.ReasoningEffort));
         using var context = JsonDocument.Parse(finalRequest.Question);
         var coverage = context.RootElement.GetProperty("coverage");
         Assert.Equal(extractionCount, coverage.GetProperty("completed_read_parts").GetInt32());
@@ -1285,25 +1289,26 @@ public sealed class FullReadAiServiceTests
         Assert.Contains("输出正文不讨论分段、批次", question, StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task PreparedReasoningIsCapturedForEveryBatchArrangementAndManualReview()
+    [Theory]
+    [InlineData(Model, "high", "low")]
+    [InlineData("gpt-6.1-terra", "none", "none")]
+    public async Task PreparedReasoningStaysWithExtractionAndReviewAndCapsArrangement(
+        string model, string effort, string arrangementEffort)
     {
         var fixture = Create(Enumerable.Range(0, 30).Select(i => Message(i.ToString(), new string('x', 2000), i)).ToArray(), 26000);
         var client = new RecordingClient(request => ForRequest(request));
         var service = new FullReadAiService(client, fixture.Planner);
-        var effort = "high";
-        var prepared = await service.PrepareAsync(fixture.Active.Generation, Model, "总结", reasoningEffort: effort);
-        effort = "low";
+        var prepared = await service.PrepareAsync(fixture.Active.Generation, model, "总结", reasoningEffort: effort);
         var result = await service.ExecutePreparedAsync(prepared);
-        Assert.Equal("high", prepared.ReasoningEffort);
+        Assert.Equal(effort, prepared.ReasoningEffort);
         Assert.True(result.RequestCount > 1);
         Assert.Contains(client.Requests, item => item.EvidenceKind == AiEvidenceKind.DerivedSummary);
         Assert.DoesNotContain(client.Requests, request => request.IsEvidenceReview);
         Assert.NotNull(result.ReviewSnapshot);
         await result.ReviewSnapshot.ReviewAsync();
         Assert.Contains(client.Requests, request => request.IsEvidenceReview);
-        Assert.All(client.Requests, item => Assert.Equal("high", item.ReasoningEffort));
-        Assert.Equal("low", effort);
+        Assert.All(client.Requests, request => Assert.Equal(
+            request.FullReadResponse == FullReadResponseKind.Arrangement ? arrangementEffort : effort, request.ReasoningEffort));
     }
 
     private sealed record FindingSpec(string Text, IReadOnlyList<(string MessageId, string Quote)> Sources);

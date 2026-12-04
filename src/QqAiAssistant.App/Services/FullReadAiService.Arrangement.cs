@@ -26,8 +26,9 @@ public sealed partial class FullReadAiService
         if (shouldUseLocalArrangement?.Invoke() == true) return new(localSections, [], []);
 
         var stopwatch = Stopwatch.StartNew();
+        var arrangementEffort = AuxiliaryEffort(model, reasoningEffort, preferNone: false);
         var includeOverview = FullReadFindings.ShouldBuildOverview(originalReadParts, findings.Count);
-        var groups = PackArrangement(model, plan, findings, localSections, reasoningEffort, cancellationToken);
+        var groups = PackArrangement(model, plan, findings, localSections, arrangementEffort, cancellationToken);
         var arranged = new FullReadArrangement[groups.Count];
         var requests = 0;
         long tokens = 0;
@@ -63,12 +64,12 @@ public sealed partial class FullReadAiService
                 return;
             }
             progress?.Invoke(groupIndex + 1, groups.Count);
-            var request = ArrangementRequest(model, plan, group, reasoningEffort, includeOverview);
+            var request = ArrangementRequest(model, plan, group, arrangementEffort, includeOverview);
             // Packing uses the section-only request. The optional overview never adds more turns.
             var fits = Fits(request);
             if (!fits && includeOverview)
             {
-                request = ArrangementRequest(model, plan, group, reasoningEffort, includeOverview: false);
+                request = ArrangementRequest(model, plan, group, arrangementEffort, includeOverview: false);
                 fits = Fits(request);
             }
             if (!fits)
@@ -140,7 +141,6 @@ public sealed partial class FullReadAiService
             ConversationTurns = plan.ConversationTurns,
             ReasoningEffort = reasoningEffort,
             WorkspaceMemory = plan.WorkspaceMemory,
-            DynamicContextMemory = plan.DynamicContextMemory,
             GroupBackgroundScope = plan.GroupBackgroundScope,
             QuestionAfterMaterial = plan.QuestionAfterMaterial,
             FullReadResponse = FullReadResponseKind.Arrangement,

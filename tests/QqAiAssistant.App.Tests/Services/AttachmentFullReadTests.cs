@@ -128,7 +128,7 @@ public sealed class AttachmentFullReadTests
             Assert.False(char.IsLowSurrogate(fragment.Text[0]));
             Assert.False(char.IsHighSurrogate(fragment.Text[^1]));
         });
-        Assert.All(client.Requests, item => Assert.Equal("high", item.ReasoningEffort));
+        Assert.All(originals, item => Assert.Equal("high", item.ReasoningEffort));
         Assert.Equal(0, result.ReviewRequestCount);
         Assert.NotNull(result.ReviewSnapshot);
         Assert.All(updates.Where(item => item.Stage == "reading" && item.BatchIndex < originals.Length),

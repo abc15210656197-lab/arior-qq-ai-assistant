@@ -34,7 +34,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
         internal bool Canceled;
     }
     private readonly record struct Origin(string SessionId, string UserMessageId);
-    private sealed record RegisteredOrigin(RootQuestion Root, bool TextOnly, int? SingleCallOutputTokens)
+    private sealed record RegisteredOrigin(RootQuestion Root, bool TextOnly, int? SingleCallOutputTokens, string? ReasoningEffort)
     {
         internal IReadOnlyList<HarnessFullReadImagePart>? FullReadImages;
         internal bool AllowProviderSizeRecovery;
@@ -118,19 +118,21 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
     public void RegisterAlias(HarnessQuestionLease lease, string sessionId, string userMessageId) => Register(sessionId, userMessageId, lease);
     internal void RegisterAlias(HarnessQuestionLease lease, string sessionId, string userMessageId, bool textOnly,
         int? singleCallOutputTokens = null, bool allowProviderSizeRecovery = false,
-        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null) =>
-        Register(sessionId, userMessageId, lease, textOnly, singleCallOutputTokens, allowProviderSizeRecovery, fullReadImages);
+        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, string? reasoningEffort = null) =>
+        Register(sessionId, userMessageId, lease, textOnly, singleCallOutputTokens, allowProviderSizeRecovery, fullReadImages, reasoningEffort);
     public void Register(string sessionId, string userMessageId, HarnessQuestionLease lease) =>
         Register(sessionId, userMessageId, lease, textOnly: false);
     private void Register(string sessionId, string userMessageId, HarnessQuestionLease lease, bool textOnly,
         int? singleCallOutputTokens = null, bool allowProviderSizeRecovery = false,
-        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null)
+        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, string? reasoningEffort = null)
     {
         if (!HarnessQuestionBinding.Identifier(sessionId) || !HarnessQuestionBinding.Identifier(userMessageId))
             throw new ArgumentException("Invalid sidecar origin.");
         if (singleCallOutputTokens is { } cap && (!textOnly || cap < 1 || cap > lease.Binding.MaximumOutputTokens))
             throw new ArgumentOutOfRangeException(nameof(singleCallOutputTokens));
         if (textOnly && fullReadImages is { Count: > 0 }) throw new ArgumentException("Text-only origin cannot carry images.", nameof(fullReadImages));
+        if (reasoningEffort is not null && (!textOnly || reasoningEffort is not ("none" or "low")))
+            throw new ArgumentOutOfRangeException(nameof(reasoningEffort));
         lock (_lifecycle)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -140,7 +142,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
             if (_origins.TryGetValue(origin, out var previous))
             {
                 if (!ReferenceEquals(previous.Root.Lease, lease) || previous.TextOnly != textOnly ||
-                    previous.SingleCallOutputTokens != singleCallOutputTokens ||
+                    previous.SingleCallOutputTokens != singleCallOutputTokens || previous.ReasoningEffort != reasoningEffort ||
                     previous.AllowProviderSizeRecovery != allowProviderSizeRecovery ||
                     !ReferenceEquals(previous.FullReadImages, fullReadImages))
                     throw new InvalidOperationException("Sidecar origin is already registered.");
@@ -150,7 +152,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                 throw new InvalidOperationException("Provider gateway registration limit reached.");
             var root = _roots.GetOrAdd(lease.Id, _ => new RootQuestion(lease));
             root.Origins.Add(origin);
-            _origins[origin] = new(root, textOnly, singleCallOutputTokens)
+            _origins[origin] = new(root, textOnly, singleCallOutputTokens, reasoningEffort)
             {
                 AllowProviderSizeRecovery = allowProviderSizeRecovery,
                 FullReadImages = fullReadImages
@@ -317,7 +319,7 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                     var visual = origin.TextOnly ? null : root.Images;
                     await using var call = await Budget.BeginCallWithImagesAsync(root.Lease, callId, kind, request.Body,
                         visual?.Capture() ?? [], token, origin.TextOnly, origin.SingleCallOutputTokens, origin.FullReadImages,
-                        estimateTextTokens: origin.AllowProviderSizeRecovery).ConfigureAwait(false);
+                        estimateTextTokens: origin.AllowProviderSizeRecovery, reasoningEffort: origin.ReasoningEffort).ConfigureAwait(false);
                     var upstream = Resolve(root.Lease.Binding, kind);
                     using var forward = new HttpRequestMessage(HttpMethod.Post, upstream.Endpoint)
                     {

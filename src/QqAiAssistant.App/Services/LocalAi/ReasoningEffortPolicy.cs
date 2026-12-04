@@ -86,6 +86,15 @@ public static class ReasoningEffortPolicy
         return GetOptions(isQwen, model).Any(option => option.Value == "low") ? "low" : resolved;
     }
 
+    internal static string? FullReadAuxiliaryEffort(bool isQwen, string model, string? requestedEffort, bool preferNone)
+    {
+        var options = GetOptions(isQwen, model);
+        var supportsNone = options.Any(option => option.Value == "none");
+        if (supportsNone && (preferNone || requestedEffort == "none")) return "none";
+        if (options.Any(option => option.Value == "low")) return "low";
+        return supportsNone ? "none" : requestedEffort;
+    }
+
     internal static bool IsCapturedValue(string? value) => value is null or "none" or "low" or "medium" or "high" or "xhigh" or "max";
 
     private static bool IsVerifiedCodexModel(string model, string family)

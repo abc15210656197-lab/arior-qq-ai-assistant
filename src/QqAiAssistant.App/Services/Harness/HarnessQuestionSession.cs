@@ -34,6 +34,7 @@ public interface IHarnessQuestionLifecycle
 public interface IHarnessQuestionSession : IStreamingLocalAiClient, ILocalAiRequestInputSizer, IAsyncDisposable
 {
     HarnessQuestionBudgetStatus BudgetStatus { get; }
+    internal bool UsesQwenReasoningPolicy => false;
     string? DerivedConversationMemory { get; }
     string? PersistenceNotice => null;
     HarnessImageReadStatus ImageReadStatus => HarnessImageReadStatus.Empty;

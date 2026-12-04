@@ -52,7 +52,7 @@ public sealed class FullReadQuestionOrderTests
             Assert.Equal(first.FullReadResponse, last.FullReadResponse);
             Assert.Equal(Model, first.ModelId);
             Assert.Equal(first.ModelId, last.ModelId);
-            Assert.Equal("high", first.ReasoningEffort);
+            Assert.Equal(first.FullReadResponse == FullReadResponseKind.Arrangement ? "low" : "high", first.ReasoningEffort);
             Assert.Equal(first.ReasoningEffort, last.ReasoningEffort);
             Assert.False(first.QuestionAfterMaterial);
             Assert.True(last.QuestionAfterMaterial);

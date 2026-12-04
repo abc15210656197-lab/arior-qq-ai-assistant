@@ -144,14 +144,14 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
     internal Task<HarnessBudgetCall> BeginCallWithImagesAsync(HarnessQuestionLease lease, string callId,
         HarnessProviderRequestKind kind, ReadOnlyMemory<byte> utf8Json, IReadOnlyList<HarnessScopedImageInjection> images,
         CancellationToken cancellationToken, bool textOnly = false, int? maximumOutputTokens = null,
-        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, bool estimateTextTokens = false) =>
+        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, bool estimateTextTokens = false, string? reasoningEffort = null) =>
         BeginCallCoreAsync(lease, callId, kind, utf8Json, images, cancellationToken, textOnly, maximumOutputTokens,
-            fullReadImages, estimateTextTokens);
+            fullReadImages, estimateTextTokens, reasoningEffort);
 
     private async Task<HarnessBudgetCall> BeginCallCoreAsync(HarnessQuestionLease lease, string callId,
         HarnessProviderRequestKind kind, ReadOnlyMemory<byte> utf8Json, IReadOnlyList<HarnessScopedImageInjection> images,
         CancellationToken cancellationToken, bool textOnly, int? maximumOutputTokens = null,
-        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, bool estimateTextTokens = false)
+        IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, bool estimateTextTokens = false, string? reasoningEffort = null)
     {
         Own(lease);
         if (!HarnessQuestionBinding.Identifier(callId)) throw new ArgumentException("Invalid model call identifier.", nameof(callId));
@@ -169,7 +169,7 @@ public sealed class HarnessQuestionBudget(Func<Guid, bool> scopeIsActive)
             var binding = lease.Binding;
             if (textOnly)
                 binding = new(binding.SessionId, binding.UserMessageId, binding.ScopeGeneration, binding.Provider,
-                    binding.Model, binding.ReasoningEffort, [], binding.TokenLimit, maximumOutputTokens ?? binding.MaximumOutputTokens);
+                    binding.Model, reasoningEffort ?? binding.ReasoningEffort, [], binding.TokenLimit, maximumOutputTokens ?? binding.MaximumOutputTokens);
             var request = HarnessScopedImageRequest.Capture(binding, kind, captured, textOnly ? [] : images, estimateTextTokens);
             if (!textOnly && fullReadImages is { Count: > 0 })
                 request = HarnessProviderRequestPolicy.AddFullReadImages(binding, request, fullReadImages);

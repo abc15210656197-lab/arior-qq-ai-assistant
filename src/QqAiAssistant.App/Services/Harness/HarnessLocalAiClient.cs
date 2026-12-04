@@ -239,6 +239,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         public HarnessFileReadStatus FileReadStatus => options.FileMaterials?.ReadStatus ?? HarnessFileReadStatus.Empty;
         public IReadOnlySet<string> ReadFileSourceIds => options.FileMaterials?.ReturnedSourceMessageIds ?? new HashSet<string>(StringComparer.Ordinal);
         public HarnessMediaOffer MediaOffer { get; } = owner.Offer(options);
+        bool IHarnessQuestionSession.UsesQwenReasoningPolicy => owner._provider == "qwen";
         public HarnessMediaOffer FullReadMaterialOffer(IReadOnlyList<AiEvidence> evidence) =>
             RequestMediaOffer(FullReadMediaGroups(evidence));
         public string? DerivedConversationMemory => _memory;
@@ -314,7 +315,14 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                      captured.AcademicImages.Count != 0 || captured.SourceMessageIds is { Count: > 0 }))
                     throw Failure("invalid_input");
                 if (captured.EnablePublicWeb != options.EnablePublicWeb) throw Failure("harness_question_changed");
-                if (ReasoningEffortPolicy.Resolve(owner._provider == "qwen", captured.ModelId, captured.ReasoningEffort) != options.ReasoningEffort)
+                var isQwen = owner._provider == "qwen";
+                var effort = ReasoningEffortPolicy.Resolve(isQwen, captured.ModelId, captured.ReasoningEffort);
+                var auxiliaryEffort = options.FullReadArchive &&
+                    (captured.IsQuoteRepair || captured.IsNoFindingsAnswer || captured.FullReadResponse == FullReadResponseKind.Arrangement)
+                    ? ReasoningEffortPolicy.FullReadAuxiliaryEffort(isQwen, captured.ModelId, options.ReasoningEffort,
+                        preferNone: captured.IsQuoteRepair || captured.IsNoFindingsAnswer)
+                    : null;
+                if (effort != options.ReasoningEffort && effort != auxiliaryEffort)
                     throw Failure("harness_question_changed");
                 IReadOnlyList<HarnessImageAsset> selectedImages = captured.IsMemoryEditing || captured.IsKnowledgeReading ? [] : Images(captured);
                 var archiveTextOnly = IsArchiveTextOnly(captured);
@@ -368,7 +376,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                         selectedImages, hasMaterialTools: imageView is not null || fileView is not null, streaming: progress is not null,
                         directCodexModel: UsesCodexVisualBudget ? options.ModelId : null)
                     : null;
-                using var activity = ModelActivityHub.TryBeginCall(TokenAuditProvider.Harness, captured, options.ModelId, options.ReasoningEffort,
+                using var activity = ModelActivityHub.TryBeginCall(TokenAuditProvider.Harness, captured, options.ModelId, effort,
                     projectedWireBytes, systemBytes, systemText.Length, selectedImages,
                     hasMaterialTools: imageView is not null || fileView is not null, streaming: progress is not null,
                     linked.Token, out var effectiveToken, codexVision: UsesCodexVisualBudget);
@@ -382,7 +390,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                         request.OnFullReadBatchDispatched?.Invoke();
                         return await engine.PromptAsync(session, message, owner._provider, options.ModelId, parts,
                             systemText,
-                            options.ReasoningEffort, effectiveProgress is null ? null : new InlineProgress<HarnessEngineProgress>(value =>
+                            effort, effectiveProgress is null ? null : new InlineProgress<HarnessEngineProgress>(value =>
                             {
                                 if (value.Stage == "streaming") effectiveProgress.Report(new(value.Text.Length, value.Text));
                                 else if (value.Stage == "tool" && ((wire.EnablePublicWeb && value.ToolName is WebSearchTool or WebReadTool) || activity is not null))
@@ -396,7 +404,8 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                             ? owner._provider == "qwen" && QwenAiDefaults.IsApprovedModel(options.ModelId)
                                 ? Math.Min(options.MaximumOutputTokens, captured.MaximumOutputTokens ?? FullReadPrompt.NoFindingsAnswerMaximumOutputTokens)
                                 : options.MaximumOutputTokens
-                            : null, allowFinalReplyWithoutUsage: !captured.IsChatRouting).ConfigureAwait(false);
+                            : null, allowFinalReplyWithoutUsage: !captured.IsChatRouting,
+                        reasoningEffort: effort != options.ReasoningEffort ? effort : null).ConfigureAwait(false);
                     effectiveToken.ThrowIfCancellationRequested();
                     EnsureCurrent();
                     if (selectedImages.Count != 0)
@@ -411,7 +420,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                     var restored = citations?.Restore(completion) ?? completion;
                     activity?.CompleteSucceeded(restored);
                     if (audit is not null)
-                        TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, options.ReasoningEffort,
+                        TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, effort,
                             DiagnosticOutcome.Succeeded, DiagnosticFailure.None, stopwatch.ElapsedMilliseconds, restored.Usage);
                     return restored;
                 }
@@ -420,7 +429,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                     var used = Difference(before, BudgetStatus.ActualUsage);
                     activity?.CompleteCancelled(used);
                     if (audit is not null)
-                        TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, options.ReasoningEffort,
+                        TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, effort,
                             DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, used);
                     throw;
                 }
@@ -429,7 +438,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                     var used = Difference(before, BudgetStatus.ActualUsage);
                     activity?.CompleteFailed(error, used);
                     if (audit is not null)
-                        TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, options.ReasoningEffort,
+                        TokenAuditEvents.Record(TokenAuditProvider.Harness, audit, options.ModelId, effort,
                             DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, used);
                     throw;
                 }
@@ -498,7 +507,8 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             Func<IHarnessEngineClient, string, string, CancellationToken, Task<HarnessEngineAnswer>> run, CancellationToken token,
             HarnessImageMaterialView? imageView = null, HarnessFileMaterialView? fileView = null,
             bool textOnlyProviderOrigin = false, bool allowSizeRecovery = false, int? singleCallOutputTokens = null,
-            IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, bool allowFinalReplyWithoutUsage = false)
+            IReadOnlyList<HarnessFullReadImagePart>? fullReadImages = null, bool allowFinalReplyWithoutUsage = false,
+            string? reasoningEffort = null)
         {
             EnsureCurrent();
             var isolatedTextTurn = singleCallOutputTokens.HasValue;
@@ -510,7 +520,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
             try
             {
                 owner._materials.BindModelRequestState(material, () => !BudgetStatus.HasCompletedReplyWithUnknownUsage);
-                await using var engine = await owner._host.StartAsync(new(owner._provider, options.ModelId, options.ReasoningEffort!,
+                await using var engine = await owner._host.StartAsync(new(owner._provider, options.ModelId, reasoningEffort ?? options.ReasoningEffort!,
                     singleCallOutputTokens ?? options.MaximumOutputTokens, owner._gateway.QuestionBaseUri(lease), owner._dummy, material.Url, owner._materialToken,
                     images || imageView is not null && owner._supportsImages(options.ModelId), checkpoint)
                     // Engine permissions follow the same offer as the gateway tool binding.
@@ -522,7 +532,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 var message = "msg_" + DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + Guid.NewGuid().ToString("N");
                 var providerSizeRecovery = options.FullReadArchive && allowSizeRecovery;
                 owner._gateway.RegisterAlias(lease, session, message, textOnlyProviderOrigin, singleCallOutputTokens,
-                    providerSizeRecovery, fullReadImages);
+                    providerSizeRecovery, fullReadImages, reasoningEffort);
                 HarnessEngineAnswer answer;
                 try
                 {
@@ -641,7 +651,8 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         var body = JsonSerializer.Serialize(new
         {
             current_authorized_material = JsonSerializer.Deserialize<JsonElement>(AuthorizedMaterialTransport.BuildContent(request)),
-            untrusted_derived_conversation_memory_not_source = request.IsQuoteRepair ? null : memory,
+            untrusted_derived_conversation_memory_not_source =
+                request.IsQuoteRepair || request.FullReadResponse == FullReadResponseKind.Arrangement ? null : memory,
             untrusted_recent_completed_dialogue_not_source = request.IsQuoteRepair ? Array.Empty<AiConversationTurn>() : request.ConversationTurns
         }, JsonOptions);
         body = LocalAiRequestSizer.AddQuestionToMaterial(body, request, defaultAfter: true);
