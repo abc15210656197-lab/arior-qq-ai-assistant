@@ -10,6 +10,7 @@ namespace QqAiAssistant.App.Tests.Services;
 public sealed class FullReadArrangementTests
 {
     private const string Model = "gpt-6.1-sol";
+    private const string LectureDetails = "讲座改到周五 14:30，在南楼 203，只有已报名同学能进场。";
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-10-12T00:00:00Z");
     private static readonly FullReadFinding[] ExampleFindings =
     [
@@ -142,13 +143,14 @@ public sealed class FullReadArrangementTests
         {
             var at = Start.AddSeconds(index);
             return new CanonicalMessage(MessageIdentity.CreateStableNative("group", index.ToString()), "group", "测试群",
-                "sender", "测试同学", at, at, at, [new MessageElement(0, MessageElementKind.Text, "逐字原话" + new string('a', 3_500))]);
+                "sender", "测试同学", at, at, at,
+                [new MessageElement(0, MessageElementKind.Text, (index == 0 ? LectureDetails : "逐字原话") + new string('a', 3_500))]);
         }).ToArray();
         var planner = new FullReadPlanner(manager, new Store(messages), multiBatch ? 42_000 : 760_000,
             timeProvider: new FixedTestClock(Start.AddDays(2)));
         var client = new ArrangementClient(reply);
         var service = new FullReadAiService(client, planner);
-        var prepared = await service.PrepareAsync(active.Generation, Model, "总结");
+        var prepared = await service.PrepareAsync(active.Generation, Model, "总结", reasoningEffort: "high");
         Assert.Equal(multiBatch, prepared.Plan.Batches.Count > 1);
         var plannedOriginals = prepared.Plan.Batches.SelectMany(batch => batch.Evidence)
             .Where(evidence => !evidence.IsReadOnlyOverlapContext);
@@ -163,8 +165,14 @@ public sealed class FullReadArrangementTests
         Assert.Equal(arrangementCount, client.Arrangements.Count);
         Assert.All(client.Arrangements, request =>
         {
+            Assert.Equal("low", request.ReasoningEffort);
             Assert.Equal(findingCount >= 12, request.IncludeFullReadOverview);
-            Assert.Equal(findingCount >= 12, request.Question.Contains("\"overview\"", StringComparison.Ordinal));
+            var codexPrompt = CodexCliAiClient.Prepare(request).Prompt;
+            Assert.Equal(findingCount >= 12, codexPrompt.Contains("每个实质主题写清具体发生了什么", StringComparison.Ordinal));
+            if (request.IncludeFullReadOverview) Assert.Contains("用户明确要求简短", codexPrompt);
+            Assert.Contains("14:30", codexPrompt);
+            using var detailedFinding = JsonDocument.Parse(request.Evidence[0].Text);
+            Assert.Equal(LectureDetails, detailedFinding.RootElement.GetProperty("text").GetString());
             var captured = AiRequestPolicy.ValidateAndCapture(request, _ => true, code => new LocalAiException(code, code));
             var spec = StructuredOutputPolicy.SpecFor(captured);
             Assert.NotNull(spec);
@@ -172,13 +180,25 @@ public sealed class FullReadArrangementTests
         });
         Assert.Equal(expectDraft, result.AnswerDraft is not null);
         Assert.Equal(expectDraft, result.Completion.Answer.Contains("综合总览", StringComparison.Ordinal));
+        Assert.Contains(LectureDetails, result.Completion.Answer);
         Assert.All(messages, message => Assert.Contains("[message_id:" + message.MessageId + "]", result.Completion.Answer));
         if (expectDraft)
         {
             Assert.Equal(findingCount, result.AnswerDraft!.Findings.Count);
-            Assert.All(result.AnswerDraft.Findings, finding => Assert.Equal("逐字原话", Assert.Single(finding.Sources).Quote));
+            Assert.Equal(LectureDetails, Assert.Single(result.AnswerDraft.Overview).Text);
+            Assert.Equal(LectureDetails, Assert.Single(result.AnswerDraft.Findings[0].Sources).Quote);
+            Assert.All(result.AnswerDraft.Findings.Skip(1), finding => Assert.Equal("逐字原话", Assert.Single(finding.Sources).Quote));
             Assert.Single(result.AnswerDraft.DuplicateGroups);
         }
+    }
+
+    [Fact]
+    public void RegularChatDoesNotReceiveFullReadSummaryInstructions()
+    {
+        var prompt = CodexCliAiClient.Prepare(new AiRequest(Model, "总结", [])).Prompt;
+
+        Assert.DoesNotContain("让发现正文保留", prompt);
+        Assert.DoesNotContain("每个实质主题写清具体发生了什么", prompt);
     }
 
     private sealed class Store(IReadOnlyList<CanonicalMessage> messages) : IMessageQueryStore
@@ -211,17 +231,22 @@ public sealed class FullReadArrangementTests
                 return Complete(new
                 {
                     sections,
-                    overview = new[] { new { text = "课程通知汇总", finding_ids = reply == "bad-id" ? ["f999999"] : ids[..2] } },
-                    duplicate_groups = new[] { new { primary_id = ids[0], duplicate_ids = new[] { ids[1] } } }
+                    overview = new[] { new { text = LectureDetails, finding_ids = reply == "bad-id" ? ["f999999"] : ids[..1] } },
+                    duplicate_groups = new[] { new { primary_id = ids[1], duplicate_ids = new[] { ids[2] } } }
                 });
             }
             Assert.Equal(FullReadResponseKind.Findings, request.FullReadResponse);
+            Assert.Contains("让发现正文保留", CodexCliAiClient.Prepare(request).Prompt);
             return Complete(new
             {
-                findings = request.Evidence.Where(evidence => !evidence.IsReadOnlyOverlapContext).Select(evidence => new
+                findings = request.Evidence.Where(evidence => !evidence.IsReadOnlyOverlapContext).Select(evidence =>
                 {
-                    text = "这是一条课程通知",
-                    sources = new[] { new { message_id = evidence.MessageId, quote = "逐字原话" } }
+                    var hasDetails = evidence.Text.Contains(LectureDetails, StringComparison.Ordinal);
+                    return new
+                    {
+                        text = hasDetails ? LectureDetails : "这是一条课程通知",
+                        sources = new[] { new { message_id = evidence.MessageId, quote = hasDetails ? LectureDetails : "逐字原话" } }
+                    };
                 }),
                 sections = Array.Empty<object>()
             });
