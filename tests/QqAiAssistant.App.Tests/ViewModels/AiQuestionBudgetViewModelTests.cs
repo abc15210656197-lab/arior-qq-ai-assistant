@@ -24,7 +24,7 @@ public sealed class AiQuestionBudgetViewModelTests
         vm.ConfigureAiBudgetPreferences(1_000_000, saves.Add);
         var currentQuestion = vm.CaptureAiBudgetSettings();
         Assert.True(vm.IsAiBudgetConfigured);
-        vm.AiBudgetLimitText = "50000";
+        vm.AiBudgetLimitText = "50,000";
         Assert.Equal(1_000_000, vm.CaptureAiBudgetSettings().TokenLimit);
         await Execute(vm.SaveAiBudgetPreferenceCommand);
         Assert.Equal(new long[] { 50_000 }, saves);
@@ -40,6 +40,7 @@ public sealed class AiQuestionBudgetViewModelTests
     [InlineData("10000001")]
     [InlineData("1e6")]
     [InlineData("100万")]
+    [InlineData("50,00")]
     public async Task InvalidEditsNeverChangeTheEffectiveBudgetOrWritePreferences(string input)
     {
         using var vm = Create();
@@ -66,14 +67,28 @@ public sealed class AiQuestionBudgetViewModelTests
     }
 
     [Fact]
-    public void InvalidLoadedBudgetFallsBackToNoArtificialCumulativeLimit()
+    public void InvalidLoadedBudgetFallsBackToDefaultSafetyLimit()
     {
         using var vm = Create();
         vm.ConfigureAiBudgetPreferences(-1, null);
         Assert.True(vm.IsAiBudgetConfigured);
-        Assert.Equal(0, vm.CaptureAiBudgetSettings().TokenLimit);
+        Assert.Equal(5_000_000, vm.CaptureAiBudgetSettings().TokenLimit);
         Assert.True(vm.HasWorkspaceNotice);
-        Assert.Contains("未启用累计限额", vm.AiBudgetPreferenceStatus);
+        Assert.Contains("已启用默认单题上限", vm.AiBudgetPreferenceStatus);
+    }
+
+    [Fact]
+    public async Task OpenAdditionalChatUsesTheLatestSavedSettingForItsNextQuestion()
+    {
+        using var primary = Create();
+        using var secondary = Create();
+        primary.ConfigureAiBudgetPreferences(5_000_000, _ => { });
+        secondary.ConfigureAiBudgetPreferences(5_000_000, null, readShared: primary.CaptureAiBudgetSettings);
+        var currentQuestion = secondary.CaptureAiBudgetSettings();
+        primary.AiBudgetLimitText = "2000000";
+        await Execute(primary.SaveAiBudgetPreferenceCommand);
+        Assert.Equal(2_000_000, secondary.CaptureAiBudgetSettings().TokenLimit);
+        Assert.Equal(5_000_000, currentQuestion.TokenLimit);
     }
 
     [Fact]

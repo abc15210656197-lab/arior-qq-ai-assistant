@@ -336,7 +336,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         var extraction = Assert.Single(test.Client.Requests);
         Assert.True(FullReadReviewTestReply.IsExtraction(extraction));
         Assert.InRange(extraction.ConversationTurns.Count, 1, 12 - question.Older.Count);
-        Assert.Equal(0, question.Options.TokenLimit);
+        Assert.Equal(5_000_000, question.Options.TokenLimit);
         Assert.True(question.Disposed);
         Assert.Equal(0, facade.LegacyCalls);
         var original = Assert.Single(test.ViewModel.ChatTurns, turn => turn.Question == "课程的具体要求是什么？");

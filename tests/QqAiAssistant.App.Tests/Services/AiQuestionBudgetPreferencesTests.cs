@@ -49,9 +49,10 @@ public sealed class AiQuestionBudgetPreferencesTests
         Assert.Throws<ArgumentOutOfRangeException>(() => AiQuestionBudgetPreferences.EncodeTokenLimit(limit));
 
     [Fact]
-    public void OldMistakenContextPreferenceDoesNotReenableACumulativeLimit()
+    public void OldContextPreferenceUsesDefaultSafetyLimit()
     {
         var legacy = Encoding.UTF8.GetBytes("{\"schema\":\"qq-ai-question-budget/v1\",\"tokenLimit\":1000000}");
-        Assert.Equal(0, AiQuestionBudgetPreferences.ParseTokenLimit(legacy));
+        Assert.Equal(5_000_000, new AiQuestionBudgetPreferences().TokenLimit);
+        Assert.Equal(5_000_000, AiQuestionBudgetPreferences.ParseTokenLimit(legacy));
     }
 }

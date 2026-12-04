@@ -7,11 +7,12 @@ public sealed partial class MainWindowViewModel
 {
     private long _aiBudgetTokenLimit = AiQuestionBudgetSettings.DefaultTokenLimit;
     private string _aiBudgetLimitText = AiQuestionBudgetSettings.DefaultTokenLimit.ToString(CultureInfo.InvariantCulture);
-    private string _aiBudgetPreferenceStatus = "上下文默认 1,000,000 token；未设置累计用量上限";
+    private string _aiBudgetPreferenceStatus = $"每题累计安全上限 {AiQuestionBudgetSettings.DefaultTokenLimit:N0} token";
     private string _aiBudgetPreviewText = string.Empty;
     private string _aiBudgetPreviewDetails = string.Empty;
     private bool _isAiBudgetSaving;
     private Action<long>? _saveAiBudget;
+    private Func<AiQuestionBudgetSettings>? _readSharedAiBudget;
     private AsyncRelayCommand? _saveAiBudgetPreferenceCommand;
 
     public bool IsAiBudgetConfigured { get; private set; }
@@ -22,8 +23,9 @@ public sealed partial class MainWindowViewModel
         set
         {
             if (!SetProperty(ref _aiBudgetLimitText, value ?? string.Empty)) return;
-            AiBudgetPreferenceStatus = TryReadBudgetText(out _) ? CurrentLimitText + "；保存后用于下一题。" :
-                "0 表示不限制累计用量，也可填 5,000–10,000,000；上下文容量不受此设置改变。";
+            AiBudgetPreferenceStatus = TryReadBudgetText(out var pending)
+                ? $"当前{CurrentLimitText}。保存后，下一题{FormatLimit(pending)}。"
+                : "请输入 0（不限）或 5,000–10,000,000。";
         }
     }
     public string AiBudgetPreferenceStatus { get => _aiBudgetPreferenceStatus; private set => SetProperty(ref _aiBudgetPreferenceStatus, value); }
@@ -41,17 +43,19 @@ public sealed partial class MainWindowViewModel
     public AsyncRelayCommand SaveAiBudgetPreferenceCommand => _saveAiBudgetPreferenceCommand ??= new(
         SaveAiBudgetPreferenceAsync, () => IsAiBudgetConfigured && !_disposed && !_aiBusy && !IsAiBudgetSaving);
 
-    public void ConfigureAiBudgetPreferences(long tokenLimit, Action<long>? save, string? loadNotice = null)
+    public void ConfigureAiBudgetPreferences(long tokenLimit, Action<long>? save, string? loadNotice = null,
+        Func<AiQuestionBudgetSettings>? readShared = null)
     {
         if (_disposed) return;
         if (tokenLimit != 0 && tokenLimit is < AiQuestionBudgetSettings.MinimumTokenLimit or > AiQuestionBudgetSettings.MaximumTokenLimit)
         {
             tokenLimit = AiQuestionBudgetSettings.DefaultTokenLimit;
-            loadNotice = "可选用量上限设置无效，未启用累计限额；模型上下文保护仍有效。";
+            loadNotice = $"用量设置无效，已启用默认单题上限 {tokenLimit:N0} token。";
         }
         _aiBudgetTokenLimit = tokenLimit;
         _aiBudgetLimitText = tokenLimit.ToString(CultureInfo.InvariantCulture);
         _saveAiBudget = save;
+        _readSharedAiBudget = readShared;
         IsAiBudgetConfigured = true;
         OnPropertyChanged(nameof(IsAiBudgetConfigured));
         OnPropertyChanged(nameof(AiBudgetLimitText));
@@ -60,7 +64,7 @@ public sealed partial class MainWindowViewModel
         _saveAiBudgetPreferenceCommand?.NotifyCanExecuteChanged();
     }
 
-    public AiQuestionBudgetSettings CaptureAiBudgetSettings() => new(_aiBudgetTokenLimit);
+    public AiQuestionBudgetSettings CaptureAiBudgetSettings() => _readSharedAiBudget?.Invoke() ?? new(_aiBudgetTokenLimit);
 
     public void ReportAiBudgetPreview(FullReadPreparationPreview preview)
     {
@@ -68,7 +72,7 @@ public sealed partial class MainWindowViewModel
         AiBudgetPreviewDetails = preview.Summary;
         AiBudgetPreviewText = preview.KnownOriginalRequests == 0 ? "本次仅本地检查，不消耗模型 token" :
             $"{preview.MessageCount:N0} 条 · {preview.OriginalBatchCount:N0} 段 · 首轮保护量 {preview.KnownReservationTokens:N0}" +
-            (preview.TokenLimit is > 0 and var limit ? $" / 可选累计上限 {limit:N0}" : " · 无累计限额") +
+            (preview.TokenLimit is > 0 and var limit ? $" / 单题安全上限 {limit:N0}" : " · 无累计限额") +
             (preview.RequiresReduction ? " · 汇总用量另计" : "") + " · 非精确账单";
     }
 
@@ -92,9 +96,18 @@ public sealed partial class MainWindowViewModel
         AiBudgetPreviewDetails = string.Empty;
     }
 
-    private string CurrentLimitText => _aiBudgetTokenLimit == 0 ? "未设置累计用量上限" : $"累计用量上限 {_aiBudgetTokenLimit:N0} token";
-    private bool TryReadBudgetText(out long value) => long.TryParse(AiBudgetLimitText.Trim(), NumberStyles.None,
-        CultureInfo.InvariantCulture, out value) && (value == 0 || value is >= AiQuestionBudgetSettings.MinimumTokenLimit and <= AiQuestionBudgetSettings.MaximumTokenLimit);
+    private string CurrentLimitText => FormatLimit(CaptureAiBudgetSettings().TokenLimit);
+    private static string FormatLimit(long value) => value == 0 ? "不限累计用量" : $"累计安全上限 {value:N0} token";
+
+    private bool TryReadBudgetText(out long value)
+    {
+        var text = AiBudgetLimitText.Trim();
+        if (long.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out value) ||
+            (long.TryParse(text, NumberStyles.AllowThousands, CultureInfo.InvariantCulture, out value) &&
+             string.Equals(text, value.ToString("N0", CultureInfo.InvariantCulture), StringComparison.Ordinal)))
+            return value == 0 || value is >= AiQuestionBudgetSettings.MinimumTokenLimit and <= AiQuestionBudgetSettings.MaximumTokenLimit;
+        return false;
+    }
 
     private async Task SaveAiBudgetPreferenceAsync()
     {

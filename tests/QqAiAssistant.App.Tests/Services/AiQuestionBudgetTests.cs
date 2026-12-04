@@ -13,10 +13,11 @@ public sealed class AiQuestionBudgetTests
     private static readonly DateTimeOffset Start = new(2026, 10, 25, 0, 0, 0, TimeSpan.Zero);
 
     [Fact]
-    public void SettingsHaveABoundedDefaultAndNoUnlimitedValue()
+    public void SettingsHaveABoundedDefaultAndAllowExplicitUnlimitedUse()
     {
         var settings = new AiQuestionBudgetSettings();
-        Assert.Equal(0, settings.TokenLimit);
+        Assert.Equal(5_000_000, settings.TokenLimit);
+        Assert.Equal(0, new AiQuestionBudgetSettings(0).TokenLimit);
         Assert.Equal(65_536, settings.MaximumOutputTokens);
         Assert.Throws<ArgumentOutOfRangeException>(() => new AiQuestionBudgetSettings(4999));
         Assert.Throws<ArgumentOutOfRangeException>(() => new AiQuestionBudgetSettings(10_000_001));
@@ -45,6 +46,28 @@ public sealed class AiQuestionBudgetTests
         Assert.Equal(18_320, error.BudgetStatus.LastRequestedReservationTokens);
         Assert.Contains("18,000", error.Message, StringComparison.Ordinal);
         Assert.Contains("7,000", error.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SiblingUsageAboveItsReservationCanBlockARequestWaitingToDispatch()
+    {
+        var ledger = new AiQuestionBudgetLedger(new(40_000, 128), _ => 10_000);
+        var sent = ledger.ReserveHandle(Request());
+        var waiting = ledger.ReserveHandle(Request());
+        ledger.EnsureCanDispatch();
+
+        ledger.CompleteResponse(sent, new AiCompletion("答复", AiCompletionStatus.Completed, "stop")
+        {
+            Usage = new(21_900, 100, 22_000)
+        });
+
+        var failure = Assert.Throws<AiQuestionBudgetException>(ledger.EnsureCanDispatch);
+        Assert.Equal("full_read_token_budget_exceeded", failure.Code);
+        Assert.Equal(22_000, failure.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(18_320, failure.BudgetStatus.PendingReservationTokens);
+        ledger.ReleaseUndispatched(waiting);
+        Assert.False(ledger.Snapshot.HasUncertainUsage);
+        Assert.Equal(18_000, ledger.Snapshot.RemainingTokens);
     }
 
     [Fact]
@@ -233,7 +256,7 @@ public sealed class AiQuestionBudgetTests
         var client = new Client { ReportedUsage = null };
         var service = new FullReadAiService(client, fixture.Planner);
 
-        var result = await service.AnswerAsync(fixture.Active.Generation, Model, "总结", budgetSettings: new());
+        var result = await service.AnswerAsync(fixture.Active.Generation, Model, "总结", budgetSettings: new(0));
 
         Assert.Equal(AiCompletionStatus.Completed, result.Completion.Status);
         Assert.Contains("合成发现", result.Completion.Answer, StringComparison.Ordinal);

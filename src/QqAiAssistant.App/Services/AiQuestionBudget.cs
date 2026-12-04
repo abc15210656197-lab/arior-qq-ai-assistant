@@ -6,8 +6,8 @@ namespace QqAiAssistant.App.Services;
 /// <summary>A per-question protection allowance, not a tokenizer or a billing limit.</summary>
 public sealed record AiQuestionBudgetSettings
 {
-    // Zero disables the optional cumulative allowance. It is not a context-window size.
-    public const long DefaultTokenLimit = 0;
+    // Zero explicitly disables the cumulative allowance.
+    public const long DefaultTokenLimit = 5_000_000;
     public const long MinimumTokenLimit = 5_000;
     public const long MaximumTokenLimit = 10_000_000;
     // Answer allowance of one request (it was 8192). Qwen counts thinking separately up to its 131,072 output ceiling;
@@ -170,11 +170,17 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
     }
 
     // Reservations can wait behind preflight work or a transport write gate. Recheck at dispatch
-    // so a sibling's settled but unknown charge stops requests that have not left the process.
+    // because a sibling can settle without usage or with more usage than it reserved.
     internal void EnsureCanDispatch()
     {
         lock (_sync)
-            if (SnapshotCore().HasUncertainUsage) throw UnknownUsage();
+        {
+            var status = SnapshotCore();
+            if (status.HasUncertainUsage) throw UnknownUsage();
+            if (status.TokenLimit != 0 &&
+                status.PendingReservationTokens > status.TokenLimit - status.ActualTotalTokens)
+                throw Exceeded();
+        }
     }
 
     internal long InputReservation(AiRequest request)
@@ -313,9 +319,9 @@ internal sealed class AiQuestionBudgetLedger(AiQuestionBudgetSettings settings, 
         return new(Settings.TokenLimit, usage, started, reported, uncertain, pending, last);
     }
     private AiQuestionBudgetException Exceeded() => new("full_read_token_budget_exceeded",
-        $"本题 token 预算不足，已停止发送下一次请求；已报告累计 {SnapshotCore().ActualTotalTokens:N0}，" +
+        $"本题 token 预算不足，已停止发送后续请求。已报告累计 {SnapshotCore().ActualTotalTokens:N0}，" +
         $"本次需预留 {_lastRequestedReservation:N0}，剩余额度 {SnapshotCore().RemainingTokens:N0}。" +
-        "已有原文未删减；保护量是保守估算，不是精确分词或账单。", SnapshotCore());
+        "保护量按保守估算。可缩短所选时段，或在「模型与授权」调整单题用量安全上限。", SnapshotCore());
     private AiQuestionBudgetException UnknownUsage() => new("full_read_token_usage_unknown",
         "其中一次请求未返回可核验的 token 用量，已停止后续请求，未释放该次保护量。" + SnapshotCore().Summary, SnapshotCore());
 }

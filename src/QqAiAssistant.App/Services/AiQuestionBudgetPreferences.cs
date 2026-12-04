@@ -26,9 +26,8 @@ public sealed class AiQuestionBudgetPreferences
             !limit.TryGetInt64(out var value) ||
             (value != 0 || schema.GetString() == LegacySchema) && value is < AiQuestionBudgetSettings.MinimumTokenLimit or > AiQuestionBudgetSettings.MaximumTokenLimit)
             throw new InvalidDataException("Invalid AI budget preference.");
-        // Earlier versions incorrectly treated the user's 1M context preference as a
-        // cumulative spending cap. Preserve the old file but do not reactivate that cap.
-        return schema.GetString() == LegacySchema ? 0 : value;
+        // A v1 value represented a context-window preference. Only v2 explicitly sets the spending allowance.
+        return schema.GetString() == LegacySchema ? AiQuestionBudgetSettings.DefaultTokenLimit : value;
     }
 
     internal static byte[] EncodeTokenLimit(long value)
@@ -54,7 +53,7 @@ public sealed class AiQuestionBudgetPreferences
         catch
         {
             preferences.TokenLimit = AiQuestionBudgetSettings.DefaultTokenLimit;
-            preferences.LoadNotice = "可选用量上限设置未能读取；未启用累计限额，模型上下文保护仍有效。可在模型设置重新保存。";
+            preferences.LoadNotice = $"用量设置未能读取，已启用默认单题上限 {preferences.TokenLimit:N0} token。可在「模型与授权」重新保存。";
         }
         return preferences;
     }

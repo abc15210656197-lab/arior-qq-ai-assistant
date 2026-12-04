@@ -3067,11 +3067,12 @@
                 </Style>
               </TextBlock.Style>
             </TextBlock>
-            <Expander Header="用量上限" Margin="0,18,0,0">
+            <Expander Header="单题用量安全上限" Margin="0,18,0,0">
               <StackPanel Margin="0,10,0,0" IsEnabled="{Binding CanChangeAiProvider}">
-                <TextBlock Text="每题累计 token（0 = 不限）" Style="{StaticResource Caption}" Margin="0,0,0,7"/>
-                <WrapPanel><TextBox Text="{Binding AiBudgetLimitText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="150" HorizontalAlignment="Left" AutomationProperties.Name="可选累计用量上限，0表示不限"/><Button Content="保存" Command="{Binding SaveAiBudgetPreferenceCommand}" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" MinHeight="34"/></WrapPanel>
+                <TextBlock Text="每题累计 token（0 表示不限）" Style="{StaticResource Caption}" Margin="0,0,0,7"/>
+                <WrapPanel><TextBox Text="{Binding AiBudgetLimitText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="150" HorizontalAlignment="Left" AutomationProperties.Name="单题累计 token 安全上限，0 表示不限"/><Button Content="保存" Command="{Binding SaveAiBudgetPreferenceCommand}" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" MinHeight="34"/></WrapPanel>
                 <TextBlock Text="{Binding AiBudgetPreferenceStatus}" Style="{StaticResource Caption}" Margin="0,9,0,5"/>
+                <TextBlock Text="主对话的分批阅读、自动核对和汇总共用额度。发送前预留输入和输出用量，额度不足时停止本题的后续请求。" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
               </StackPanel>
             </Expander>
             <TextBlock Text="AI 附件读取" Style="{StaticResource SettingsHeading}" Margin="0,18,0,6"/>
@@ -4496,7 +4497,7 @@
             <TextBlock Text="个人学业工具，非学校官方应用。" Style="{StaticResource Caption}"/>
             <TextBlock Text="Enter 发送，Shift+Enter 换行。勾选会话供 AI 参考，点会话名称看原文。" TextWrapping="Wrap" Margin="0,16,0,0"/>
             <TextBlock Text="模型与用量" Style="{StaticResource SettingsHeading}"/>
-            <TextBlock Text="默认上下文为 100 万 token，实际按模型窗口分段或压缩。可选的每题累计上限在「模型与授权」设置。" Style="{StaticResource Caption}"/>
+            <TextBlock Text="默认上下文为 100 万 token，实际按模型窗口分段或压缩。主对话的单题用量安全上限可在「模型与授权」调整。" Style="{StaticResource Caption}"/>
             <TextBlock Text="{Binding AiDataDisclosure}" Style="{StaticResource Caption}" Margin="0,10,0,0"/>
           </StackPanel></ScrollViewer>
         </TabItem>

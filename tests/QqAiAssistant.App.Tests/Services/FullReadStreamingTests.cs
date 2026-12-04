@@ -351,7 +351,7 @@ public sealed class FullReadStreamingTests
             ? Finding(request) with { Usage = null } : Finding(request)));
 
         var result = await new FullReadAiService(client, planner).AnswerStreamingAsync(active.Generation, "test", "总结",
-            null, CancellationToken.None, budgetSettings: new()).WaitAsync(Deadline);
+            null, CancellationToken.None, budgetSettings: new(0)).WaitAsync(Deadline);
 
         Assert.Equal(AiCompletionStatus.Completed, result.Completion.Status);
         Assert.Equal(2, result.ProcessedMessages);
@@ -405,7 +405,7 @@ public sealed class FullReadStreamingTests
 
         var failure = await Assert.ThrowsAsync<AiQuestionBudgetException>(() =>
             new FullReadAiService(client, planner).AnswerStreamingAsync(active.Generation, "test", "总结",
-                progress, cancellation.Token, budgetSettings: new()).WaitAsync(Deadline));
+                progress, cancellation.Token, budgetSettings: new(0)).WaitAsync(Deadline));
 
         Assert.Equal("full_read_token_usage_unknown", failure.Code);
         Assert.Equal(secondAlreadySent ? ["group-1", "group-2"] : new[] { "group-1" }, wire.ToArray());

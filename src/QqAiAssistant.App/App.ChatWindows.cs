@@ -331,7 +331,8 @@ public partial class App
             viewModel.AttachmentAiReading = primary.AttachmentAiReading;
             viewModel.ConfigureWorkspaceMemory(configuration.MemoryDocument.Read);
             if (_academicWorkflow is { } workflow) viewModel.ConfigureChatAcademicContext(workflow);
-            viewModel.ConfigureAiBudgetPreferences(primary.CaptureAiBudgetSettings().TokenLimit, save: null);
+            viewModel.ConfigureAiBudgetPreferences(primary.CaptureAiBudgetSettings().TokenLimit, save: null,
+                readShared: primary.CaptureAiBudgetSettings);
             viewModel.ConfigureAiReasoningPreferences(configuration.Reasoning.State, configuration.Reasoning.Save, configuration.Reasoning.LoadNotice);
             viewModel.CopyChatGroupingFrom(primary);
             viewModel.ConfigureMediaAssociationOwner(primary);
