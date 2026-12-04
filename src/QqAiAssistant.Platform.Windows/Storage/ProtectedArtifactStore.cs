@@ -18,9 +18,20 @@ public sealed partial class ProtectedArtifactStore
     private readonly VerifiedRuntimeLayout _runtime;
     private readonly string _directory;
     private readonly string _area;
-    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> Gates = new(StringComparer.OrdinalIgnoreCase);
-    private readonly SemaphoreSlim _gate;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, DirectoryState> Directories = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly TimeSpan InventoryLifetime = TimeSpan.FromMinutes(5);
+    private readonly DirectoryState _state;
     private readonly Func<long> _availableBytes;
+
+    private sealed class DirectoryState
+    {
+        public SemaphoreSlim Writes { get; } = new(1, 1);
+        public Lock InventoryLock { get; } = new();
+        public Lock PathLock { get; } = new();
+        public Dictionary<string, long>? FileLengths { get; set; }
+        public long TotalStoredBytes { get; set; }
+        public long InventoryTimestamp { get; set; }
+    }
     public ProtectedArtifactStore(VerifiedRuntimeLayout runtime, ProtectedArtifactArea area)
         : this(runtime, area, () => new DriveInfo(Path.GetPathRoot(runtime.Root)!).AvailableFreeSpace) { }
     internal ProtectedArtifactStore(VerifiedRuntimeLayout runtime, ProtectedArtifactArea area, Func<long> availableBytes)
@@ -28,21 +39,93 @@ public sealed partial class ProtectedArtifactStore
         _runtime = runtime ?? throw new ArgumentNullException(nameof(runtime));
         _area = area switch { ProtectedArtifactArea.OriginalAttachments => "originals", ProtectedArtifactArea.HarnessCheckpoints => "harness", _ => throw new ArgumentOutOfRangeException(nameof(area)) };
         _directory = area == ProtectedArtifactArea.OriginalAttachments ? Path.Combine(runtime.Attachments, "Originals") : Path.Combine(runtime.State, "HarnessCheckpoints");
-        _gate = Gates.GetOrAdd(_directory, _ => new SemaphoreSlim(1, 1));
+        _state = Directories.GetOrAdd(_directory, _ => new DirectoryState());
         _availableBytes = availableBytes ?? throw new ArgumentNullException(nameof(availableBytes));
     }
     public string RuntimeRoot => _runtime.Root;
     public long AvailableBytes => _availableBytes();
-    public bool Contains(string id) { var path = GetPath(id); Check(path); return File.Exists(path); }
-    public long StoredBytes(string id) { var path = GetPath(id); Check(path); return File.Exists(path) ? new FileInfo(path).Length : 0; }
+    public bool Contains(string id) => ReadStoredLength(id) is not null;
+    public long StoredBytes(string id) => ReadStoredLength(id) ?? 0;
+
     public long TotalStoredBytes()
     {
-        Check(_directory);
-        if (!Directory.Exists(_directory)) return 0;
-        long result = 0;
-        foreach (var path in Directory.EnumerateFiles(_directory, "*.qenc", SearchOption.TopDirectoryOnly))
-        { Check(path); result = checked(result + new FileInfo(path).Length); }
-        return result;
+        lock (_state.InventoryLock)
+        {
+            var context = WindowsAcl.CaptureInspectionContext();
+            Check(_directory, context);
+            if (_state.FileLengths is null ||
+                System.Diagnostics.Stopwatch.GetElapsedTime(_state.InventoryTimestamp) >= InventoryLifetime)
+                RefreshInventoryLocked(context, CancellationToken.None);
+            return _state.TotalStoredBytes;
+        }
+    }
+
+    public IReadOnlyDictionary<string, long> ReadStoredFileLengths(CancellationToken token = default)
+    {
+        lock (_state.InventoryLock)
+        {
+            token.ThrowIfCancellationRequested();
+            var context = WindowsAcl.CaptureInspectionContext();
+            Check(_directory, context);
+            RefreshInventoryLocked(context, token);
+            return new Dictionary<string, long>(_state.FileLengths!, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    private void RefreshInventoryLocked(WindowsAclInspectionContext context, CancellationToken token)
+    {
+        _state.FileLengths = null;
+        var lengths = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        long bytes = 0;
+        if (Directory.Exists(_directory))
+        {
+            foreach (var path in Directory.EnumerateFiles(_directory, "*.qenc", SearchOption.TopDirectoryOnly))
+            {
+                token.ThrowIfCancellationRequested();
+                try { CheckChild(path, context); }
+                catch (FileNotFoundException) { continue; }
+                if (TryGetFileLength(path) is not { } length) continue;
+                lengths.Add(Path.GetFileNameWithoutExtension(path), length);
+                bytes = checked(bytes + length);
+            }
+        }
+        _state.FileLengths = lengths;
+        _state.TotalStoredBytes = bytes;
+        _state.InventoryTimestamp = System.Diagnostics.Stopwatch.GetTimestamp();
+    }
+
+    private long? ReadStoredLength(string id)
+    {
+        var path = GetPath(id);
+        lock (_state.InventoryLock)
+        {
+            Check(path);
+            var actual = TryGetFileLength(path);
+            ObserveStoredLengthLocked(id, actual);
+            return actual;
+        }
+    }
+
+    private void ObserveStoredLengthLocked(string id, long? actual)
+    {
+        if (_state.FileLengths is { } known &&
+            (known.TryGetValue(id, out var prior) ? actual != prior : actual is not null))
+            _state.FileLengths = null;
+    }
+
+    private void SetStoredLengthLocked(string id, long? length)
+    {
+        if (_state.FileLengths is not { } known) return;
+        var prior = known.Remove(id, out var previous) ? previous : 0;
+        if (length is { } stored) known.Add(id, stored);
+        _state.TotalStoredBytes = checked(_state.TotalStoredBytes - prior + (length ?? 0));
+    }
+
+    private static long? TryGetFileLength(string path)
+    {
+        try { return new FileInfo(path).Length; }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
     }
 
     public async Task WriteAsync(string id, ReadOnlyMemory<byte> plaintext, bool replace = false,
@@ -56,30 +139,44 @@ public sealed partial class ProtectedArtifactStore
         }, replace, quotaBytes, token).ConfigureAwait(false);
     }
 
-    public Task WriteOriginalAsync(string id, Stream plaintext, long length, long quotaBytes, CancellationToken token = default)
+    public Task WriteOriginalAsync(string id, Stream plaintext, long length, long quotaBytes, CancellationToken token = default) =>
+        WriteOriginalCoreAsync(id, plaintext, length, quotaBytes, replace: false, token);
+
+    public Task ReplaceOriginalAsync(string id, Stream plaintext, long length, long quotaBytes, Action verifySource,
+        CancellationToken token = default)
+    {
+        ArgumentNullException.ThrowIfNull(verifySource);
+        return WriteOriginalCoreAsync(id, plaintext, length, quotaBytes, replace: true, token, verifySource);
+    }
+
+    private Task WriteOriginalCoreAsync(string id, Stream plaintext, long length, long quotaBytes, bool replace,
+        CancellationToken token, Action? verifySource = null)
     {
         ArgumentNullException.ThrowIfNull(plaintext);
         if (_area != "originals" || !plaintext.CanRead || length < 1 || quotaBytes < 0)
             throw new ArgumentException("Invalid attachment original.");
         return WriteChunksAsync(id, length, (_, buffer, cancellation) => plaintext.ReadExactlyAsync(buffer, cancellation),
-            replace: false, quotaBytes, token);
+            replace, quotaBytes, token, verifySource);
     }
 
     private async Task WriteChunksAsync(string id, long length,
-        Func<long, Memory<byte>, CancellationToken, ValueTask> read, bool replace, long quotaBytes, CancellationToken token)
+        Func<long, Memory<byte>, CancellationToken, ValueTask> read, bool replace, long quotaBytes, CancellationToken token,
+        Action? verifySource = null)
     {
         var path = GetPath(id);
-        await _gate.WaitAsync(token).ConfigureAwait(false);
+        await _state.Writes.WaitAsync(token).ConfigureAwait(false);
         byte[]? key = null;
         byte[]? wrapped = null;
         string? pending = null;
         try
         {
-            Check(path);
-            if (File.Exists(path) && !replace) return;
             var planned = checked(length + length / ChunkSize * 64L + 64 * 1024);
-            var existing = StoredBytes(id);
-            if (TotalStoredBytes() - existing + planned > quotaBytes || AvailableBytes - planned < StartupReserveBytes + WorkingReserveBytes)
+            lock (_state.InventoryLock)
+            {
+                if (ReadStoredLength(id) is not null && !replace) return;
+                CheckQuotaLocked(id, planned, quotaBytes, token);
+            }
+            if (AvailableBytes - planned < StartupReserveBytes + WorkingReserveBytes)
                 throw new InvalidOperationException("Artifact quota or reserved startup space would be exceeded.");
             key = RandomNumberGenerator.GetBytes(32);
             wrapped = WindowsProtectedSecret.Protect(key);
@@ -121,32 +218,54 @@ public sealed partial class ProtectedArtifactStore
                     output.Flush(true);
                 }
                 cancellation.ThrowIfCancellationRequested();
-                Check(path); Check(pending);
-                if (File.Exists(path)) File.Replace(pending, path, null); else File.Move(pending, path);
-                pending = null;
-                Check(path);
+                lock (_state.InventoryLock)
+                {
+                    Check(path); Check(pending);
+                    var previousLength = TryGetFileLength(path);
+                    ObserveStoredLengthLocked(id, previousLength);
+                    if (!replace && previousLength is not null) return true;
+                    CheckQuotaLocked(id, planned, quotaBytes, cancellation, reconcileDisk: true);
+                    cancellation.ThrowIfCancellationRequested();
+                    verifySource?.Invoke();
+                    try
+                    {
+                        lock (_state.PathLock)
+                        {
+                            if (File.Exists(path)) File.Replace(pending, path, null); else File.Move(pending, path);
+                            pending = null;
+                            Check(path);
+                        }
+                        SetStoredLengthLocked(id, new FileInfo(path).Length);
+                    }
+                    catch
+                    {
+                        _state.FileLengths = null;
+                        throw;
+                    }
+                }
                 return true;
             }, token).ConfigureAwait(false);
         }
         finally
         {
-            if (key is not null) CryptographicOperations.ZeroMemory(key);
-            if (wrapped is not null) CryptographicOperations.ZeroMemory(wrapped);
-            if (pending is not null && File.Exists(pending)) { Check(pending); File.Delete(pending); }
-            _gate.Release();
+            try
+            {
+                if (key is not null) CryptographicOperations.ZeroMemory(key);
+                if (wrapped is not null) CryptographicOperations.ZeroMemory(wrapped);
+                if (pending is not null && File.Exists(pending)) { Check(pending); File.Delete(pending); }
+            }
+            finally { _state.Writes.Release(); }
         }
     }
 
     public async Task<byte[]> ReadAsync(string id, CancellationToken token = default)
     {
-        var path = GetPath(id); Check(path);
-        await _gate.WaitAsync(token).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
         byte[]? key = null;
         byte[]? plaintext = null;
         try
         {
-            Check(path);
-            using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, ChunkSize, FileOptions.Asynchronous | FileOptions.SequentialScan);
+            using var input = OpenReadFile(id, FileOptions.Asynchronous | FileOptions.SequentialScan);
             if (input.Length > MaximumPlaintextBytes + 1024 * 1024L) throw new InvalidDataException("Invalid artifact length.");
             var magic = new byte[Magic.Length]; await input.ReadExactlyAsync(magic, token).ConfigureAwait(false);
             if (!magic.AsSpan().SequenceEqual(Magic)) throw new InvalidDataException("Invalid artifact header.");
@@ -182,34 +301,111 @@ public sealed partial class ProtectedArtifactStore
         {
             if (plaintext is not null) CryptographicOperations.ZeroMemory(plaintext);
             if (key is not null) CryptographicOperations.ZeroMemory(key);
-            _gate.Release();
         }
     }
 
     public async Task<long> DeleteAsync(string id, CancellationToken token = default)
     {
         var path = GetPath(id);
-        await _gate.WaitAsync(token).ConfigureAwait(false);
+        await _state.Writes.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            Check(path); if (!File.Exists(path)) return 0;
-            var length = new FileInfo(path).Length; File.Delete(path); return length;
+            lock (_state.InventoryLock)
+            {
+                Check(path); token.ThrowIfCancellationRequested();
+                var length = TryGetFileLength(path);
+                ObserveStoredLengthLocked(id, length);
+                if (length is null) return 0;
+                lock (_state.PathLock) File.Delete(path);
+                SetStoredLengthLocked(id, null);
+                return length.Value;
+            }
         }
-        finally { _gate.Release(); }
+        finally { _state.Writes.Release(); }
     }
     private string GetPath(string id)
     {
         if (id is not { Length: 64 } || !id.All(char.IsAsciiHexDigit)) throw new ArgumentException("Invalid protected artifact identity.");
         return Path.Combine(_directory, id.ToUpperInvariant() + ".qenc");
     }
+
+    private void CheckQuotaLocked(string id, long planned, long quotaBytes, CancellationToken token, bool reconcileDisk = false)
+    {
+        var context = WindowsAcl.CaptureInspectionContext();
+        Check(_directory, context);
+        if (_state.FileLengths is null ||
+            System.Diagnostics.Stopwatch.GetElapsedTime(_state.InventoryTimestamp) >= InventoryLifetime)
+            RefreshInventoryLocked(context, token);
+        else if ((reconcileDisk || ExceedsQuota()) && !InventoryMatchesDiskLocked(token))
+            RefreshInventoryLocked(context, token);
+
+        if (ExceedsQuota())
+            throw new InvalidOperationException("Artifact quota or reserved startup space would be exceeded.");
+
+        bool ExceedsQuota() =>
+            checked(_state.TotalStoredBytes - _state.FileLengths!.GetValueOrDefault(id) + planned) > quotaBytes;
+    }
+
+    private bool InventoryMatchesDiskLocked(CancellationToken token)
+    {
+        var known = _state.FileLengths!;
+        if (!Directory.Exists(_directory)) return known.Count == 0;
+        var seen = 0;
+        try
+        {
+            // Directory metadata checks the hard quota at commit, including changes by
+            // other processes. A changed inventory is rebuilt with per-file ACL checks.
+            foreach (var file in new DirectoryInfo(_directory).EnumerateFiles("*.qenc", SearchOption.TopDirectoryOnly))
+            {
+                token.ThrowIfCancellationRequested();
+                if ((file.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                    !known.TryGetValue(Path.GetFileNameWithoutExtension(file.Name), out var length) || length != file.Length)
+                    return false;
+                seen++;
+            }
+        }
+        catch (FileNotFoundException) { return false; }
+        catch (DirectoryNotFoundException) { return false; }
+        return seen == known.Count;
+    }
     private byte[] Associated(string id, long part, long total) =>
         Encoding.ASCII.GetBytes(FormattableString.Invariant($"{_area}:{id.ToUpperInvariant()}:{part}:{total}"));
-    private void Check(string path)
+    private FileStream OpenReadFile(string id, FileOptions options)
+    {
+        var path = GetPath(id);
+        try
+        {
+            // Windows replacement can temporarily prevent a new handle from opening.
+            // Hold this lock only through validation and opening, so existing readers
+            // can keep their file handles and continue during encryption and replacement.
+            lock (_state.PathLock)
+            {
+                Check(path);
+                return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, ChunkSize, options);
+            }
+        }
+        catch (IOException exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+        {
+            lock (_state.InventoryLock) ObserveStoredLengthLocked(id, null);
+            throw;
+        }
+    }
+
+    private void Check(string path) => Check(path, WindowsAcl.CaptureInspectionContext());
+
+    private void Check(string path, WindowsAclInspectionContext context)
     {
         ManagedPathGuard.ValidateExistingPathChain(_runtime.Layout, path);
-        if (!WindowsAcl.Inspect(_runtime.Root).IsAcceptable) throw new UnauthorizedAccessException("Managed artifact root is unavailable.");
+        if (!WindowsAcl.Inspect(_runtime.Root, context).IsAcceptable) throw new UnauthorizedAccessException("Managed artifact root is unavailable.");
         for (var current = path; !current.Equals(_runtime.Root, StringComparison.OrdinalIgnoreCase); current = Path.GetDirectoryName(current)!)
-            if (Path.Exists(current) && !WindowsAcl.InspectManagedChild(current).IsAcceptable)
-                throw new UnauthorizedAccessException("Managed artifact path is unavailable.");
+            if (Path.Exists(current)) CheckChild(current, context);
+    }
+
+    private static void CheckChild(string path, WindowsAclInspectionContext context)
+    {
+        var attributes = File.GetAttributes(path);
+        if ((attributes & FileAttributes.ReparsePoint) != 0 ||
+            !WindowsAcl.InspectManagedChild(path, (attributes & FileAttributes.Directory) != 0, context).IsAcceptable)
+            throw new UnauthorizedAccessException("Managed artifact path is unavailable.");
     }
 }

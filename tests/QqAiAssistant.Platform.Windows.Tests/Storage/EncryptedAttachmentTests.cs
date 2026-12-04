@@ -313,16 +313,32 @@ public sealed class EncryptedAttachmentTests
 
         Assert.Null(archive.ReadRetainedQqAttachment(account, sourceId, 0));
         Assert.Equal(original, archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 0));
+        Assert.Equal((Id, original, 321L), archive.ReadScopedQqLibraryOriginalLocation(account, scope, sourceId, 0));
         Assert.Null(archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 1));
+        Assert.Null(archive.ReadScopedQqLibraryOriginalLocation(account, scope, sourceId, 1));
         Assert.Null(archive.ReadScopedQqLibraryOriginal(account, new QueryScope(["20002"], at, at.AddTicks(1)), sourceId, 0));
         Assert.Null(archive.ReadScopedQqLibraryOriginal(account, new QueryScope([message.Message.GroupId], at.AddTicks(1), at.AddSeconds(1)), sourceId, 0));
         Assert.Throws<InvalidOperationException>(() => archive.ReadScopedQqLibraryOriginal("10002", scope, sourceId, 0));
+        Assert.Throws<InvalidOperationException>(() => archive.ReadScopedQqLibraryOriginalLocation("10002", scope, sourceId, 0));
+
+        using (var connection = new EncryptedSqliteConnection(fixture.PathName, fixture.Key))
+        {
+            var plan = connection.Query("""
+                EXPLAIN QUERY PLAN SELECT id,blob_id,original_bytes FROM attachment_library
+                WHERE account_id=? AND source_position=? AND
+                CASE WHEN json_valid(manifest) THEN json_extract(manifest,'$.SourceMessageId') END = ?
+                AND blob_id IS NOT NULL AND original_bytes>0 LIMIT 2
+                """, account, 0, sourceId);
+            Assert.Contains(plan, row => row[3]!.Contains("attachment_library_qq_source", StringComparison.Ordinal)
+                && row[3]!.Contains("<expr>=?", StringComparison.Ordinal));
+        }
 
         archive.ClearAttachmentTextCache(account, Id);
         Assert.Equal(original, archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 0));
         var anotherAsset = new string('1', 64);
         archive.SaveLibraryAsset(account, anotherAsset, original, 321, manifest, sourcePosition: 0);
         Assert.Equal(original, archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 0));
+        Assert.Null(archive.ReadScopedQqLibraryOriginalLocation(account, scope, sourceId, 0));
         archive.SaveLibraryAsset(account, anotherAsset, new string('2', 64), 321, manifest, sourcePosition: 0);
         Assert.Null(archive.ReadScopedQqLibraryOriginal(account, scope, sourceId, 0));
     }

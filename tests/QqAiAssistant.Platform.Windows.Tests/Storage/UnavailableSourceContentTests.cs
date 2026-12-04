@@ -231,6 +231,75 @@ public sealed class UnavailableSourceContentTests
     }
 
     [Fact]
+    public void SelectionMaterialRevisionMovesOnlyForCommittedChangesInThatConversation()
+    {
+        using var directory = new TestDirectory();
+        using var archive = directory.Open();
+        var other = new ConversationRef(Account, ConversationKind.Group, "20003");
+        var selectedScope = Scope(Group);
+        var otherScope = Scope(other);
+        long SelectedRevision() => archive.ReadSelectionMaterialRevision(selectedScope, verifyExternalWrites: true);
+        long OtherRevision() => archive.ReadSelectionMaterialRevision(otherScope, verifyExternalWrites: true);
+        var original = Envelope();
+        var backfill = Envelope(observationId: "backfill", nativeId: "43", externalId: "43", source: MessageSourceType.NapCatBackfill);
+        var unavailable = Envelope(empty: true, observationId: "unavailable", source: MessageSourceType.NapCatBackfill);
+        var conflict = Envelope(observationId: "conflict", nativeId: "43", externalId: "43", source: MessageSourceType.NapCatBackfill,
+            elements: [new(0, MessageElementKind.Text, "合成冲突正文")]);
+        archive.Ingest([original]);
+        var originalRevision = SelectedRevision();
+        var hints = 0;
+        archive.SelectionMaterialChanged += () => hints++;
+
+        archive.Ingest([Envelope(observationId: "other", conversation: other)]);
+        var otherRevision = OtherRevision();
+        Assert.True(otherRevision > originalRevision);
+        archive.Ingest([original]);
+        archive.RecordCoverage(Group.ScopeKey, Sent, Sent.AddDays(1), "test", "synthetic");
+        Assert.Equal(originalRevision, SelectedRevision());
+        Assert.Equal(1, hints);
+
+        archive.IngestHistory([backfill]);
+        var backfillRevision = SelectedRevision();
+        Assert.True(backfillRevision > originalRevision);
+        var rolledBack = Envelope(observationId: "rolled-back", nativeId: "44", externalId: "44", source: MessageSourceType.NapCatBackfill);
+        Assert.Throws<MessageIdentityConflictException>(() => archive.IngestHistory([rolledBack, conflict]));
+        Assert.Equal(backfillRevision, SelectedRevision());
+
+        archive.IngestHistory([unavailable]);
+        var unavailableRevision = SelectedRevision();
+        Assert.True(unavailableRevision > backfillRevision);
+        archive.IngestHistory([unavailable]);
+        Assert.Equal(unavailableRevision, SelectedRevision());
+        archive.RecordHistoryContentConflict(conflict);
+        var conflictRevision = SelectedRevision();
+        Assert.True(conflictRevision > unavailableRevision);
+        archive.RecordHistoryContentConflict(conflict);
+        Assert.Equal(conflictRevision, SelectedRevision());
+
+        var plan = archive.PreviewStorageDeletion(Account, [Group.ScopeKey], Sent.AddHours(1), true, false);
+        Assert.Equal(2, archive.ExecuteStorageDeletion(plan).Messages);
+        Assert.True(SelectedRevision() > conflictRevision);
+        Assert.Equal(otherRevision, OtherRevision());
+        Assert.Equal(5, hints);
+    }
+
+    [Fact]
+    public void SelectionMaterialRevisionConservativelyInvalidatesAfterASeparateConnectionWrites()
+    {
+        using var directory = new TestDirectory();
+        using var archive = directory.Open();
+        var selectedScope = Scope(Group);
+        var original = archive.ReadSelectionMaterialRevision(selectedScope, verifyExternalWrites: true);
+        using (var other = directory.Open())
+            other.Ingest([Envelope(conversation: new ConversationRef(Account, ConversationKind.Group, "20003"))]);
+
+        Assert.Equal(original, archive.ReadSelectionMaterialRevision(selectedScope));
+        var afterWrite = archive.ReadSelectionMaterialRevision(selectedScope, verifyExternalWrites: true);
+        Assert.True(afterWrite > original);
+        Assert.Equal(afterWrite, archive.ReadSelectionMaterialRevision(selectedScope, verifyExternalWrites: true));
+    }
+
+    [Fact]
     public void AdditiveReopenDoesNotMigrateAnyOriginalAndQueryPlansUseTheMessageSourceAndAvailabilityIndexes()
     {
         using var directory = new TestDirectory();

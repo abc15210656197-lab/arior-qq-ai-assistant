@@ -8,39 +8,33 @@ public sealed partial class ProtectedArtifactStore
     public Stream OpenOriginal(string id, CancellationToken token = default)
     {
         if (_area != "originals") throw new InvalidOperationException("Only attachment originals support seekable reads.");
-        var path = GetPath(id);
-        _gate.Wait(token);
+        token.ThrowIfCancellationRequested();
+        var input = OpenReadFile(id, FileOptions.RandomAccess);
         try
         {
-            Check(path);
-            var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, ChunkSize, FileOptions.RandomAccess);
+            using var header = new BinaryReader(input, System.Text.Encoding.UTF8, leaveOpen: true);
+            if (!header.ReadBytes(Magic.Length).AsSpan().SequenceEqual(Magic))
+                throw new InvalidDataException("Invalid artifact header.");
+            var keyLength = header.ReadInt32();
+            if (keyLength is < 32 or > 4096) throw new InvalidDataException("Invalid artifact key.");
+            var wrapped = header.ReadBytes(keyLength);
             try
             {
-                using var header = new BinaryReader(input, System.Text.Encoding.UTF8, leaveOpen: true);
-                if (!header.ReadBytes(Magic.Length).AsSpan().SequenceEqual(Magic))
-                    throw new InvalidDataException("Invalid artifact header.");
-                var keyLength = header.ReadInt32();
-                if (keyLength is < 32 or > 4096) throw new InvalidDataException("Invalid artifact key.");
-                var wrapped = header.ReadBytes(keyLength);
+                if (wrapped.Length != keyLength) throw new EndOfStreamException();
+                var length = header.ReadInt64();
+                if (length < 1 || checked(input.Position + length + ((length - 1) / ChunkSize + 1) * 32) != input.Length)
+                    throw new InvalidDataException("Invalid artifact content length.");
+                var key = WindowsProtectedSecret.Unprotect(wrapped);
                 try
                 {
-                    if (wrapped.Length != keyLength) throw new EndOfStreamException();
-                    var length = header.ReadInt64();
-                    if (length < 1 || checked(input.Position + length + ((length - 1) / ChunkSize + 1) * 32) != input.Length)
-                        throw new InvalidDataException("Invalid artifact content length.");
-                    var key = WindowsProtectedSecret.Unprotect(wrapped);
-                    try
-                    {
-                        if (key.Length != 32) throw new InvalidDataException("Invalid artifact key length.");
-                        return new OriginalReadStream(input, length, new AesGcm(key, 16), part => Associated(id, part, length), token);
-                    }
-                    finally { CryptographicOperations.ZeroMemory(key); }
+                    if (key.Length != 32) throw new InvalidDataException("Invalid artifact key length.");
+                    return new OriginalReadStream(input, length, new AesGcm(key, 16), part => Associated(id, part, length), token);
                 }
-                finally { CryptographicOperations.ZeroMemory(wrapped); }
+                finally { CryptographicOperations.ZeroMemory(key); }
             }
-            catch { input.Dispose(); throw; }
+            finally { CryptographicOperations.ZeroMemory(wrapped); }
         }
-        finally { _gate.Release(); }
+        catch { input.Dispose(); throw; }
     }
 
     private sealed class OriginalReadStream(FileStream input, long length, AesGcm cipher,

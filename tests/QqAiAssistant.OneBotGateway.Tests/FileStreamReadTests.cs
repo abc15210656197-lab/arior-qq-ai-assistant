@@ -33,6 +33,69 @@ public sealed class FileStreamReadTests
         Assert.All(handler.Headers, header => Assert.Equal("Bearer local-test-token", header));
     }
 
+    [Fact]
+    public async Task OnlyTheFileBodyUsesTheSeparateTransport()
+    {
+        using var rpc = new FileHandler(false);
+        using var files = new FileHandler(false);
+        using var client = new LoopbackOneBotClient(LoopbackOneBotClientTests.Options(), rpc, fileStreamHandler: files);
+
+        using var result = await client.ReadMessageFileStreamAsync(Normalize(Payload(), false), Native, 0);
+
+        Assert.Equal(Bytes, result.ToArray());
+        Assert.Equal(new[] { "/get_login_info", "/get_msg", "/get_login_info" }, rpc.Routes);
+        Assert.Equal(new[] { "/download_file_stream" }, files.Routes);
+        Assert.True(files.StreamDisposed);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task FrameDelimiterCanSpanAnyReadBoundary(int delimiterBytesInFirstRead)
+    {
+        var frames = Frames();
+        var firstFrame = Encoding.UTF8.GetBytes(frames[0].ToJsonString());
+        using var handler = new FileHandler(false)
+        {
+            // A carriage return before the delimiter is legal JSON whitespace.
+            StreamBytes = [.. firstFrame, .. "\r\r\n\r\n"u8, .. Wire(frames.Skip(1))],
+            FirstFragmentSize = firstFrame.Length + 1 + delimiterBytesInFirstRead
+        };
+        using var client = new LoopbackOneBotClient(LoopbackOneBotClientTests.Options(), handler);
+
+        using var result = await client.ReadMessageFileStreamAsync(Normalize(Payload(), false), Native, 0);
+
+        Assert.Equal(Bytes, result.ToArray());
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    public async Task FrameByteLimitIncludesOnlyBytesBeforeTheDelimiter(int extraBytes)
+    {
+        var frames = Frames();
+        var info = frames[0].ToJsonString();
+        var padding = LoopbackOneBotClient.MaximumFileStreamFrameBytes - Encoding.UTF8.GetByteCount(info) + extraBytes;
+        using var handler = new FileHandler(false)
+        {
+            StreamBytes = [.. Encoding.UTF8.GetBytes(info + new string(' ', padding)), .. "\r\n\r\n"u8, .. Wire(frames.Skip(1))]
+        };
+        using var client = new LoopbackOneBotClient(LoopbackOneBotClientTests.Options(), handler);
+
+        if (extraBytes == 0)
+        {
+            using var result = await client.ReadMessageFileStreamAsync(Normalize(Payload(), false), Native, 0);
+            Assert.Equal(Bytes, result.ToArray());
+        }
+        else
+        {
+            var error = await Assert.ThrowsAsync<OneBotGatewayException>(() =>
+                client.ReadMessageFileStreamAsync(Normalize(Payload(), false), Native, 0));
+            Assert.Equal(OneBotGatewayFailure.PayloadTooLarge, error.Failure);
+        }
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -86,6 +149,9 @@ public sealed class FileStreamReadTests
     [InlineData("trailing-bytes")]
     [InlineData("unterminated-frame")]
     [InlineData("duplicate-property")]
+    [InlineData("duplicate-escaped-property")]
+    [InlineData("unknown-field")]
+    [InlineData("missing-field")]
     [InlineData("unknown-data-type")]
     public async Task InvalidOrIncompleteStreamsAreNeverReturnedAsFiles(string kind)
     {
@@ -105,6 +171,8 @@ public sealed class FileStreamReadTests
             case "complete-count": frames[^1]["data"]!["total_chunks"] = 1; break;
             case "complete-size": frames[^1]["data"]!["total_bytes"] = Bytes.Length - 1; break;
             case "extra-frame": frames.Add((JsonObject)frames[0].DeepClone()); break;
+            case "unknown-field": frames[1]["data"]!["extra"] = true; break;
+            case "missing-field": ((JsonObject)frames[1]["data"]!).Remove("index"); break;
             case "unknown-data-type": frames[1]["data"]!["data_type"] = "path_or_url"; break;
         }
         var wire = Wire(frames);
@@ -112,6 +180,8 @@ public sealed class FileStreamReadTests
         if (kind == "unterminated-frame") wire = wire[..^2];
         if (kind == "duplicate-property")
             wire = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(wire).Replace("\"status\":\"ok\"", "\"status\":\"ok\",\"status\":\"ok\"", StringComparison.Ordinal));
+        if (kind == "duplicate-escaped-property")
+            wire = Encoding.UTF8.GetBytes(Encoding.UTF8.GetString(wire).Replace("\"status\":\"ok\"", "\"status\":\"ok\",\"st\\u0061tus\":\"ok\"", StringComparison.Ordinal));
         using var handler = new FileHandler(false) { StreamBytes = wire };
         using var client = new LoopbackOneBotClient(LoopbackOneBotClientTests.Options(), handler);
         var error = await Assert.ThrowsAsync<OneBotGatewayException>(() =>
@@ -214,6 +284,7 @@ public sealed class FileStreamReadTests
         internal JsonObject? FreshMessage { get; init; }
         internal byte[] StreamBytes { get; init; } = Wire(Frames());
         internal Action<int>? OnStreamRead { get; init; }
+        internal int? FirstFragmentSize { get; init; }
         internal int LoginRequests, StreamRequests;
         internal bool StreamDisposed;
         internal string? RequestedFileId;
@@ -236,7 +307,7 @@ public sealed class FileStreamReadTests
                     }
                     StreamRequests++;
                     return new(HttpStatusCode.OK) { Content = new StreamContent(new FragmentedStream(StreamBytes,
-                        () => StreamDisposed = true, OnStreamRead)) };
+                        () => StreamDisposed = true, OnStreamRead, FirstFragmentSize)) };
                 default: throw new InvalidOperationException("Unexpected synthetic file stream route.");
             }
             return new(HttpStatusCode.OK) { Content = new StringContent(JsonSerializer.Serialize(new { status = "ok", retcode = 0, data }),
@@ -244,8 +315,9 @@ public sealed class FileStreamReadTests
         }
     }
 
-    private sealed class FragmentedStream(byte[] bytes, Action onDispose, Action<int>? onRead) : Stream
+    private sealed class FragmentedStream(byte[] bytes, Action onDispose, Action<int>? onRead, int? firstFragmentSize) : Stream
     {
+        private static readonly int[] FragmentSizes = [1, 3, 4096, 17];
         private int _position, _calls;
         public override bool CanRead => true;
         public override bool CanSeek => false;
@@ -255,8 +327,9 @@ public sealed class FileStreamReadTests
         public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
         {
             onRead?.Invoke(_position); cancellationToken.ThrowIfCancellationRequested();
-            var fragments = new[] { 1, 3, 4096, 17 };
-            var count = Math.Min(buffer.Length, Math.Min(fragments[_calls++ % fragments.Length], bytes.Length - _position));
+            var call = _calls++;
+            var fragmentSize = call == 0 && firstFragmentSize is { } first ? first : FragmentSizes[call % FragmentSizes.Length];
+            var count = Math.Min(buffer.Length, Math.Min(fragmentSize, bytes.Length - _position));
             bytes.AsMemory(_position, count).CopyTo(buffer); _position += count;
             return ValueTask.FromResult(count);
         }

@@ -72,4 +72,16 @@ public sealed record MessageElement
     public string Text { get; }
 
     public IReadOnlyDictionary<string, string> Attributes { get; }
+
+    // An independently resolved label for display. The stored source text and attributes remain unchanged.
+    public string? QqMentionDisplayName { get; private init; }
+    public bool IsCurrentQqMentionDisplayName { get; private init; }
+
+    public MessageElement WithQqMentionDisplayName(string displayName, bool currentGroupCard = false)
+    {
+        if (!QqMention.TryGetTargetId(this, out var id) || id == QqMention.All ||
+            string.IsNullOrWhiteSpace(displayName) || displayName.Length > 256 ||
+            displayName.Any(char.IsControl)) return this;
+        return this with { QqMentionDisplayName = displayName.Trim(), IsCurrentQqMentionDisplayName = currentGroupCard };
+    }
 }

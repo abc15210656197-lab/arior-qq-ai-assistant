@@ -46,6 +46,7 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
         InitializeConversations();
         InitializeContentAvailability();
         InitializeSourceAliases();
+        InitializeGroupMentionLookup();
         InitializeAcademicReplyIndex();
         InitializeChatHistory();
         InitializeAttachments();
@@ -157,8 +158,12 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                 var existingObservations = 0;
                 var retainedUnavailableObservations = 0;
                 var skippedByManualRetention = 0;
+                var changedMaterialGroups = new HashSet<string>(StringComparer.Ordinal);
                 try
                 {
+                    var account = ReadBoundAccount();
+                    var retentionCutoffs = ReadManualRetentionCutoffsLocked(serialized.Select(item => item.Envelope.Message.GroupId));
+                    var conversations = new Dictionary<string, (CanonicalMessage FirstMessage, long LastActivityTicks)>(StringComparer.Ordinal);
                     var ambiguousSlots = AmbiguousSnowLumaSlots(envelopes);
                     foreach (var entry in serialized)
                     {
@@ -166,8 +171,9 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                         var messagePayload = entry.Message;
                         var observationPayload = entry.Observation;
                         var rebound = false;
-                        EnsureMessageAccount(envelope.Message);
-                        if (IsManuallyClearedLocked(envelope.Message.GroupId, envelope.Message.ServerTimestampUtc))
+                        EnsureMessageAccount(envelope.Message, account);
+                        if (retentionCutoffs.TryGetValue(envelope.Message.GroupId, out var cutoff) &&
+                            envelope.Message.ServerTimestampUtc.UtcTicks < cutoff)
                         { skippedByManualRetention++; continue; }
                         if (SourceNativeIdentity.IsSnowLuma(envelope.Observation.SourceType) &&
                             ResolveSnowLumaTargetLocked(envelope.Message, ambiguousSlots) is { } archived)
@@ -189,6 +195,7 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                         {
                             _connection.Execute("INSERT INTO messages VALUES(?,?,?,?,?,?,?)", message.MessageId, message.GroupId, message.SenderId,
                                 message.ServerTimestampUtc.UtcTicks, messagePayload, message.VisibleText.ToUpperInvariant(), contentHash);
+                            changedMaterialGroups.Add(message.GroupId);
                             if (retainAcademicReceipt || academicMessageIds?.Contains(entry.Envelope.Message.MessageId) == true)
                                 _connection.Execute("INSERT INTO academic_realtime_receipts VALUES(?)", message.MessageId);
                             newMessages++;
@@ -215,13 +222,22 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                                     old.ServerTimestampUtc, old.FirstObservedAtUtc <= message.FirstObservedAtUtc ? old.FirstObservedAtUtc : message.FirstObservedAtUtc,
                                     old.LastObservedAtUtc >= message.LastObservedAtUtc ? old.LastObservedAtUtc : message.LastObservedAtUtc, old.Elements,
                                     message.Conversation ?? old.Conversation);
-                                _connection.Execute("UPDATE messages SET payload=? WHERE id=?", StoredMessageCodec.Encode(merged), message.MessageId);
+                                var mergedPayload = StoredMessageCodec.Encode(merged);
+                                if (mergedPayload != previous[0][1])
+                                {
+                                    _connection.Execute("UPDATE messages SET payload=? WHERE id=?", mergedPayload, message.MessageId);
+                                    changedMaterialGroups.Add(message.GroupId);
+                                }
                             }
                             existingMessages++;
                         }
                         if (message.Conversation is not null && !retainedUnavailable)
                         {
-                            UpsertMessageConversation(message);
+                            // First observation names new conversations. Later messages only advance activity.
+                            var ticks = message.ServerTimestampUtc.UtcTicks;
+                            conversations[message.GroupId] = conversations.TryGetValue(message.GroupId, out var pending)
+                                ? (pending.FirstMessage, Math.Max(pending.LastActivityTicks, ticks))
+                                : (message, ticks);
                             if (SourceNativeIdentity.IsOneBot(observation.SourceType))
                                 QueueQqAttachmentDownloadsLocked(attachmentSource,
                                     realtime: !SourceNativeIdentity.IsBackfill(observation.SourceType));
@@ -242,14 +258,21 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                         {
                             _connection.Execute("INSERT INTO unavailable_source_content VALUES(?,?,?) ON CONFLICT(observation_id) DO NOTHING",
                                 observation.ObservationId, message.MessageId, observation.ObservedAtUtc.UtcTicks);
-                            if (_connection.Changes != 0) retainedUnavailableObservations++;
+                            if (_connection.Changes != 0)
+                            {
+                                retainedUnavailableObservations++;
+                                changedMaterialGroups.Add(message.GroupId);
+                            }
                         }
                     }
+                    foreach (var conversation in conversations.Values)
+                        UpsertMessageConversation(conversation.FirstMessage, conversation.LastActivityTicks);
                     _connection.Execute("COMMIT");
-                    return new IngestionReport(newMessages, existingMessages, newObservations, existingObservations)
-                    { RetainedUnavailableObservations = retainedUnavailableObservations, SkippedByManualRetention = skippedByManualRetention };
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }
+                SelectionArchiveMaterialChangedLocked(changedMaterialGroups);
+                return new IngestionReport(newMessages, existingMessages, newObservations, existingObservations)
+                { RetainedUnavailableObservations = retainedUnavailableObservations, SkippedByManualRetention = skippedByManualRetention };
             }
         }, writeKind);
     }
@@ -301,7 +324,7 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                 messages.Add(message);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            return messages.AsReadOnly();
+            return ResolveMentionDisplayNamesLocked(messages.AsReadOnly(), scope.StartUtcInclusive.UtcTicks, cancellationToken);
         }
     }
 
@@ -404,6 +427,17 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
         ParseLong(row[0]!),
         row[1] is null ? null : new DateTimeOffset(ParseLong(row[1]!), TimeSpan.Zero),
         row[2] is null ? null : new DateTimeOffset(ParseLong(row[2]!), TimeSpan.Zero));
+
+    /// <summary>First archived timestamp for each conversation with messages, including private conversations.</summary>
+    public IReadOnlyDictionary<string, DateTimeOffset> ReadEarliestMessageTimes()
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            return _connection.Query("SELECT group_id,min(sent_ticks) FROM messages INDEXED BY message_scope GROUP BY group_id")
+                .ToDictionary(row => row[0]!, row => new DateTimeOffset(ParseLong(row[1]!), TimeSpan.Zero), StringComparer.Ordinal);
+        }
+    }
 
     public IReadOnlyList<ArchiveGroup> GetGroups()
     {

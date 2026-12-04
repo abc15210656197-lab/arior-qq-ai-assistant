@@ -141,6 +141,146 @@ public sealed class ModelUsageLedgerAndViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task Ledger_rolls_up_filtered_legacy_usage_without_changing_chart_token_rules()
+    {
+        var start = new DateTimeOffset(2026, 11, 26, 18, 15, 0, TimeSpan.Zero);
+        var offset = TimeSpan.FromMinutes(345);
+        var provider = TokenAuditProvider.CodexCli;
+        var extraction = TokenAuditCallKind.ChatFullReadExtraction;
+        var official = TokenAuditCallKind.AcademicOfficial;
+        var first = new LocalTokenAuditEvent(provider, extraction, DiagnosticOutcome.Succeeded,
+            ModelId: "gpt-6-luna", ReasoningEffort: "low", ElapsedMilliseconds: 10)
+        {
+            ObservedAtUtc = start,
+            InputTokens = 100,
+            CachedInputTokens = 30,
+            OutputTokens = 7,
+            WireInputBytes = 100,
+            SystemInstructionBytes = 2,
+            QuestionBytes = 3,
+            WorkspaceMemoryBytes = 4,
+            WorkspaceFeedbackBytes = 5,
+            DynamicMemoryBytes = 6,
+            ComparisonBytes = 7,
+            EvidenceBytes = 8,
+            OpenFragmentsBytes = 9,
+            ConversationTurnsBytes = 10,
+            ImagesCount = 2,
+            ImagesTokenUpperBound = 40
+        };
+        var failed = new LocalTokenAuditEvent(provider, official, DiagnosticOutcome.Failed,
+            DiagnosticFailure.ModelRateLimited, "gpt-6-luna", "low", 20)
+        {
+            ObservedAtUtc = start.AddHours(3).AddTicks(-1),
+            CachedInputTokens = 8,
+            UncachedInputTokens = 12,
+            OutputTokens = 5,
+            TotalTokens = 20
+        };
+        var cancelled = new LocalTokenAuditEvent(provider, extraction, DiagnosticOutcome.Cancelled,
+            DiagnosticFailure.Cancelled, "gpt-6-luna", "medium", 30)
+        {
+            ObservedAtUtc = start.AddHours(3),
+            InputTokens = 25,
+            UncachedInputTokens = 15
+        };
+        var before = first with { ObservedAtUtc = start.AddTicks(-1) };
+        var end = first with { ObservedAtUtc = start.AddHours(4) };
+        var otherModel = first with { ModelId = "other-model" };
+        var otherProvider = before with { Provider = TokenAuditProvider.QwenApi };
+
+        var legacyDirectory = WriteAuditEvents(first, failed, cancelled, before, end, otherModel, otherProvider);
+        await using var ledger = LocalModelUsageLedger.OpenForTests(Path.Combine(_tempDir, "projection.db"), _key, legacyDirectory);
+        Assert.Equal(7, ledger.ImportLegacyAuditLogs());
+        var filter = new ModelUsageQuery(start, end.ObservedAtUtc, provider, " gpt-6-luna ", offset, ModelUsageBucketKind.Hour);
+        var snapshot = ledger.ReadSnapshot(filter);
+
+        Assert.Equal(3, snapshot.TotalCalls);
+        Assert.Equal(1, snapshot.SucceededCalls);
+        Assert.Equal(1, snapshot.FailedCalls);
+        Assert.Equal(1, snapshot.CancelledCalls);
+        Assert.Equal(2, snapshot.UsageReportedCalls);
+        Assert.Equal(1, snapshot.CachedReportedCalls);
+        Assert.Equal(100, snapshot.CachedReportedInputTokens);
+        Assert.Equal(125, snapshot.InputTokens);
+        Assert.Equal(38, snapshot.CachedInputTokens);
+        Assert.Equal(97, snapshot.UncachedInputTokens);
+        Assert.Equal(12, snapshot.OutputTokens);
+        Assert.Equal(152, snapshot.TotalTokens);
+        Assert.Equal(60, snapshot.TotalElapsedMs);
+        Assert.Equal(first.ObservedAtUtc, snapshot.EarliestObservedUtc);
+        Assert.Equal(cancelled.ObservedAtUtc, snapshot.LatestObservedUtc);
+        Assert.Equal(cancelled.ObservedAtUtc, snapshot.LastIncidentUtc);
+        Assert.Equal(new ModelUsageComposition(100, 5, 15, 7, 27, 2, 40), snapshot.Composition);
+        Assert.Equal<TokenAuditProvider>([provider, TokenAuditProvider.QwenApi], snapshot.AvailableProviders);
+        Assert.Equal<ModelUsageCallKindRow>(
+            [new(extraction, 2, 125, 30, 85, 7, 132, 40), new(official, 1, 0, 8, 12, 5, 20, 20)],
+            snapshot.CallKinds);
+        Assert.Equal<ModelUsageModelRow>(
+            [
+                new(provider, "gpt-6-luna", "low", 2, 1, 100, 38, 82, 12, 127, 1, 100, 30),
+                new(provider, "gpt-6-luna", "medium", 1, 0, 25, 0, 15, 0, 25, 0, 0, 30)
+            ],
+            snapshot.Models);
+        Assert.Equal<ModelUsageTimeBucket>(
+            [
+                new("2026-11-27 00", "00:00", 1, 0, 0, 100, 30, 70, 7, 1, 100),
+                new("2026-11-27 01", "01:00", 0, 0, 0, 0, 0, 0, 0, 0, 0),
+                new("2026-11-27 02", "02:00", 1, 1, 0, 0, 0, 0, 5, 0, 0),
+                new("2026-11-27 03", "03:00", 1, 0, 1, 25, 0, 15, 0, 0, 0)
+            ],
+            snapshot.Series);
+
+        var daily = ledger.ReadSnapshot(filter with
+        {
+            StartUtcInclusive = start.AddTicks(-1),
+            EndUtcExclusive = start.AddDays(3),
+            BucketKind = ModelUsageBucketKind.Day
+        });
+        Assert.Equal<string>(["2026-11-26", "2026-11-27", "2026-11-28", "2026-11-29"], daily.Series.Select(b => b.Key));
+        Assert.Equal<long>([1, 4, 0, 0], daily.Series.Select(b => b.Calls));
+
+        var absent = ledger.ReadSnapshot(filter with { ModelIdFilter = "absent" });
+        Assert.Equal(0, absent.TotalCalls);
+        Assert.Null(absent.EarliestObservedUtc);
+        Assert.Null(absent.LastIncidentUtc);
+        Assert.Empty(absent.Models);
+        Assert.Empty(absent.CallKinds);
+        Assert.Empty(absent.RecentIncidents);
+        Assert.Equal(4, absent.Series.Count);
+        Assert.All(absent.Series, bucket => Assert.Equal(0, bucket.Calls));
+        Assert.Equal<TokenAuditProvider>(snapshot.AvailableProviders, absent.AvailableProviders);
+    }
+
+    [Fact]
+    public async Task Ledger_keeps_twenty_most_recent_non_succeeded_calls_in_the_filtered_incident_list()
+    {
+        var start = new DateTimeOffset(2026, 11, 26, 0, 0, 0, TimeSpan.Zero);
+        var seed = new LocalTokenAuditEvent(TokenAuditProvider.CodexCli, TokenAuditCallKind.ChatDirect,
+            DiagnosticOutcome.Failed, DiagnosticFailure.ModelTimeout, "gpt-6-luna");
+        var events = Enumerable.Range(0, 23)
+            .Select(i => seed with { ObservedAtUtc = start.AddMinutes(i) })
+            .Append(seed with { ObservedAtUtc = start.AddMinutes(23), Outcome = DiagnosticOutcome.Changed })
+            .Append(seed with { ObservedAtUtc = start.AddMinutes(24), Outcome = DiagnosticOutcome.Succeeded })
+            .Append(seed with { ObservedAtUtc = start.AddMinutes(25), Provider = TokenAuditProvider.QwenApi })
+            .Reverse()
+            .ToArray();
+        var legacyDirectory = WriteAuditEvents(events);
+        await using var ledger = LocalModelUsageLedger.OpenForTests(Path.Combine(_tempDir, "incidents.db"), _key, legacyDirectory);
+        Assert.Equal(events.Length, ledger.ImportLegacyAuditLogs());
+        var snapshot = ledger.ReadSnapshot(new ModelUsageQuery(ProviderFilter: TokenAuditProvider.CodexCli));
+        Assert.Equal(25, snapshot.TotalCalls);
+        Assert.Equal(23, snapshot.FailedCalls);
+        Assert.Equal(start.AddMinutes(24), snapshot.LatestObservedUtc);
+        Assert.Equal(start.AddMinutes(23), snapshot.LastIncidentUtc);
+        Assert.Equal(20, snapshot.RecentIncidents.Count);
+        Assert.Equal(DiagnosticOutcome.Changed, snapshot.RecentIncidents[0].Outcome);
+        Assert.Equal(
+            Enumerable.Range(4, 20).Reverse().Select(i => start.AddMinutes(i)),
+            snapshot.RecentIncidents.Select(i => i.ObservedAtUtc));
+    }
+
+    [Fact]
     public async Task TokenAuditEvents_records_to_ledger_even_when_diagnostics_log_is_absent()
     {
         var dbPath = Path.Combine(_tempDir, "bridge.db");
@@ -389,6 +529,21 @@ public sealed class ModelUsageLedgerAndViewModelTests : IDisposable
         thread.Start();
         Assert.True(thread.Join(TimeSpan.FromSeconds(15)));
         Assert.Null(failure);
+    }
+
+    private string WriteAuditEvents(params LocalTokenAuditEvent[] events)
+    {
+        var legacyDirectory = Path.Combine(_tempDir, "legacy-projection");
+        Directory.CreateDirectory(legacyDirectory);
+        var lines = events.Select(item =>
+        {
+            var json = System.Text.Json.JsonSerializer.SerializeToNode(item)!.AsObject();
+            json["schema"] = "qq-ai-token-audit/v1";
+            json["utc"] = item.ObservedAtUtc;
+            return json.ToJsonString();
+        });
+        File.WriteAllLines(Path.Combine(legacyDirectory, "token-audit-00.ndjson"), lines);
+        return legacyDirectory;
     }
 
     private static byte[] RenderVisual(UIElement element, double width, double height)

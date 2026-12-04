@@ -14,6 +14,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
 {
     private readonly LoopbackOneBotOptions _options;
     private readonly HttpClient _http;
+    private readonly HttpClient _fileStreamHttp;
     private readonly TimeProvider _timeProvider;
     private bool _disposed;
 
@@ -25,17 +26,24 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     public event Action<OneBotGatewayException>? InvalidEventRejected;
 
     public LoopbackOneBotClient(LoopbackOneBotOptions options, TimeProvider? timeProvider = null)
-        : this(options, CreateHandler(options), timeProvider)
+        : this(options, CreateHandler(options), timeProvider, CreateHandler(options))
     {
     }
 
     internal LoopbackOneBotClient(
-        LoopbackOneBotOptions options, HttpMessageHandler handler, TimeProvider? timeProvider = null)
+        LoopbackOneBotOptions options, HttpMessageHandler handler, TimeProvider? timeProvider = null,
+        HttpMessageHandler? fileStreamHandler = null)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _serverRequestSpacingTicks = options.ServerRequestSpacing.Ticks;
         _http = new HttpClient(handler, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
+        // File bodies hold their connection until EOF. Keep the short RPCs, including live
+        // account/source checks, on an independent pool while the file slots are occupied.
+        _fileStreamHttp = new HttpClient(fileStreamHandler ?? handler, disposeHandler: fileStreamHandler is not null)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
     }
 
     public OneBotSourceDialect Dialect => _options.Dialect;
@@ -68,6 +76,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
             ? SourceNativeIdentity.TryParseSnowLuma(cursor, out _, out _) || ParseSnowLumaForwardCursor(cursor) is not null
             : !cursor.StartsWith(SourceNativeIdentity.SnowLumaPrefix, StringComparison.Ordinal);
 
+    /// <summary>Reads the current account directly for login and source verification.</summary>
     public async Task<OneBotLoginInfo> GetLoginInfoAsync(CancellationToken cancellationToken = default)
     {
         var data = await InvokeAsync(ReadAction.LoginInfo, new { }, cancellationToken);
@@ -968,13 +977,15 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     {
         if (_disposed) return;
         _disposed = true;
+        _fileStreamHttp.Dispose();
         _http.Dispose();
     }
 
     // Actions that make the kernel contact QQ servers (SnowLuma: friend list always, history with an
     // anchor, file URLs). Kernel-local reads such as get_msg, get_image or the cached group list are not paced.
     private static bool ReachesQqServer(ReadAction action) => action is ReadAction.Friends or ReadAction.GroupHistory or
-        ReadAction.FriendHistory or ReadAction.Forward or ReadAction.RootFiles or ReadAction.FileUrl or ReadAction.PrivateFileUrl;
+        ReadAction.FriendHistory or ReadAction.Forward or ReadAction.RootFiles or ReadAction.FileUrl or ReadAction.PrivateFileUrl or
+        ReadAction.GroupMemberCard;
 
     private async Task PaceServerRequestAsync(ReadAction action, CancellationToken cancellationToken, bool forceServerPacing)
     {
@@ -1005,6 +1016,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         {
             ReadAction.LoginInfo => "get_login_info",
             ReadAction.Groups => "get_group_list",
+            ReadAction.GroupMemberCard => "get_group_member_info",
             ReadAction.Friends => "get_friend_list",
             ReadAction.RecentContacts => "get_recent_contact",
             ReadAction.GroupHistory => "get_group_msg_history",
@@ -1142,5 +1154,5 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
         }
     }
 
-    private enum ReadAction { LoginInfo, Groups, Friends, RecentContacts, GroupHistory, FriendHistory, Forward, RootFiles, FileUrl, PrivateFileUrl, Image, Message }
+    private enum ReadAction { LoginInfo, Groups, GroupMemberCard, Friends, RecentContacts, GroupHistory, FriendHistory, Forward, RootFiles, FileUrl, PrivateFileUrl, Image, Message }
 }

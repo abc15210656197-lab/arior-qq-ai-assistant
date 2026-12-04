@@ -50,7 +50,7 @@ public sealed partial class EncryptedMessageArchive
         {
             ThrowIfDisposed();
             var groups = scope.GroupIds.Order(StringComparer.Ordinal).ToArray();
-            foreach (var group in groups) EnsureScopeBelongsToAccount(group);
+            EnsureScopesBelongToAccount(groups, token);
             var placeholders = string.Join(',', groups.Select(_ => '?'));
             var scopeParameters = groups.Cast<object?>()
                 .Concat([scope.StartUtcInclusive.UtcTicks, scope.EndUtcExclusive.UtcTicks, marker]).ToArray();
@@ -67,19 +67,20 @@ public sealed partial class EncryptedMessageArchive
                 var parameters = beforeTicks is null ? scopeParameters.Concat([take]).ToArray()
                     : scopeParameters.Concat([beforeTicks.Value, beforeId, take]).ToArray();
                 var cursor = beforeTicks is null ? "" : "AND (sent_ticks,id)<(?,?) ";
-                var rows = _connection.Query(
-                    $"SELECT id,group_id,sent_ticks FROM messages WHERE group_id IN ({placeholders}) " +
+                var rows = _connection.ReadRows(
+                    $"SELECT id,group_id,sent_ticks,payload FROM messages WHERE group_id IN ({placeholders}) " +
                     "AND sent_ticks>=? AND sent_ticks<? AND instr(search_text,?)>0 " +
                     cursor + "ORDER BY sent_ticks DESC,id DESC LIMIT ?", parameters);
+                var rowsRead = 0;
                 foreach (var row in rows)
                 {
                     token.ThrowIfCancellationRequested();
                     if (remaining == 0) return (candidates.AsReadOnly(), false);
+                    rowsRead++;
                     remaining--;
                     beforeId = row[0]!;
                     beforeTicks = ParseLong(row[2]!);
-                    var payload = _connection.Query("SELECT payload FROM messages WHERE id=?", beforeId)[0][0]!;
-                    var message = StoredMessageCodec.Decode(payload);
+                    var message = StoredMessageCodec.Decode(row[3]!);
                     if (message.MessageId != beforeId || message.GroupId != row[1] ||
                         message.ServerTimestampUtc.UtcTicks != beforeTicks ||
                         !scope.Contains(message.GroupId, message.ServerTimestampUtc))
@@ -89,7 +90,7 @@ public sealed partial class EncryptedMessageArchive
                     select(message, candidates);
                 }
                 token.ThrowIfCancellationRequested();
-                if (rows.Count < take) return (candidates.AsReadOnly(), true);
+                if (rowsRead < take) return (candidates.AsReadOnly(), true);
             }
         }
     }

@@ -210,6 +210,28 @@ public sealed class ProtectedArtifactStoreTests
         AssertOnlyCompletedFiles(fixture, 2);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CommitQuotaAccountsForAnExternallyAddedArtifact(bool addDuringWrite)
+    {
+        using var fixture = new SyntheticStore();
+        await fixture.Store.WriteAsync(First, Payload(200001));
+        var originalSize = fixture.Store.TotalStoredBytes();
+        var third = new string('C', 64);
+        if (addDuringWrite) fixture.OnAvailableRead = AddOtherArtifact;
+        else AddOtherArtifact();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Store.WriteAsync(third, Payload(300001), quotaBytes: 600000));
+
+        Assert.False(fixture.Store.Contains(third));
+        Assert.Equal(originalSize * 2, fixture.Store.TotalStoredBytes());
+        AssertOnlyCompletedFiles(fixture, 2);
+
+        void AddOtherArtifact() => File.Copy(fixture.ArtifactPath(First), fixture.ArtifactPath(Second));
+    }
+
     [Fact]
     public async Task CancellationBeforeReplacementLeavesThePreviousCiphertextUnchanged()
     {
@@ -246,20 +268,114 @@ public sealed class ProtectedArtifactStoreTests
     public async Task ParallelStoreInstancesOnlyReadACompleteOldOrNewCopy()
     {
         using var fixture = new SyntheticStore();
-        var original = Payload(70001); var replacement = Payload(150001);
+        var original = Payload(70001);
         await fixture.Store.WriteAsync(First, original);
         var secondView = fixture.CreateStore(ProtectedArtifactArea.OriginalAttachments);
-        var readsBefore = Enumerable.Range(0, 4).Select(_ => secondView.ReadAsync(First)).ToArray();
-        var write = fixture.Store.WriteAsync(First, replacement, replace: true);
-        var readsAfter = Enumerable.Range(0, 4).Select(_ => secondView.ReadAsync(First)).ToArray();
-        foreach (var read in readsBefore.Concat(readsAfter))
+        for (var round = 0; round < 12; round++)
         {
-            var value = await read;
-            Assert.True(value.AsSpan().SequenceEqual(original) || value.AsSpan().SequenceEqual(replacement));
+            var replacement = Payload(round % 2 == 0 ? 150001 : 70001);
+            var readsBefore = Enumerable.Range(0, 4).Select(_ => secondView.ReadAsync(First)).ToArray();
+            var write = fixture.Store.WriteAsync(First, replacement, replace: true);
+            var overlappingReads = Enumerable.Range(0, 4).Select(_ => Task.Run(async () =>
+            {
+                for (var read = 0; read < 4; read++)
+                    CheckCompleteVersion(await secondView.ReadAsync(First));
+            })).ToArray();
+            await Task.WhenAll([write, .. readsBefore, .. overlappingReads]);
+            foreach (var read in readsBefore) CheckCompleteVersion(await read);
+            Assert.Equal(replacement, await secondView.ReadAsync(First));
+            original = replacement;
+
+            void CheckCompleteVersion(byte[] value) => Assert.True(
+                value.AsSpan().SequenceEqual(original) || value.AsSpan().SequenceEqual(replacement),
+                $"Round {round + 1} returned bytes from neither complete version.");
         }
-        await write;
-        Assert.Equal(replacement, await secondView.ReadAsync(First));
+        Assert.Equal(original, await secondView.ReadAsync(First));
         AssertOnlyCompletedFiles(fixture);
+    }
+
+    [Fact]
+    public async Task ReadersCanOpenDuringAPendingWriteAndKeepTheVersionTheyOpened()
+    {
+        using var fixture = new SyntheticStore();
+        var original = Payload(70001);
+        var replacement = Payload(150001);
+        await fixture.Store.WriteAsync(First, original);
+        var secondView = fixture.CreateStore(ProtectedArtifactArea.OriginalAttachments);
+        var writing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var allowWrite = new ManualResetEventSlim();
+        var timeout = TimeSpan.FromSeconds(10);
+        fixture.OnAvailableRead = () =>
+        {
+            writing.TrySetResult();
+            if (!allowWrite.Wait(timeout)) throw new TimeoutException("The pending replacement was not released.");
+        };
+        var write = Task.Run(() => fixture.Store.WriteAsync(First, replacement, replace: true));
+        Task<Stream>? opening = null;
+        Stream? opened = null;
+        try
+        {
+            await writing.Task.WaitAsync(timeout);
+            Assert.Equal(original, await secondView.ReadAsync(First).WaitAsync(timeout));
+            opening = Task.Run(() => secondView.OpenOriginal(First));
+            opened = await opening.WaitAsync(timeout);
+            Assert.False(write.IsCompleted);
+        }
+        finally
+        {
+            allowWrite.Set();
+            try { await write; }
+            catch { opened?.Dispose(); throw; }
+            if (opened is null && opening is not null) (await opening).Dispose();
+        }
+        using var oldReader = Assert.IsAssignableFrom<Stream>(opened);
+        var captured = new byte[original.Length];
+        await oldReader.ReadExactlyAsync(captured);
+        Assert.Equal(original, captured);
+        Assert.Equal(replacement, await secondView.ReadAsync(First));
+    }
+
+    [Fact]
+    public async Task SharedInventoryRecalibratesAfterExternalDeletionAndUpdatesBothDeletePaths()
+    {
+        using var fixture = new SyntheticStore();
+        var secondView = fixture.CreateStore(ProtectedArtifactArea.OriginalAttachments);
+        await fixture.Store.WriteAsync(First, Payload(70001));
+        await secondView.WriteAsync(Second, Payload(97003));
+        var initial = fixture.Store.ReadStoredFileLengths();
+        Assert.Equal(initial.Values.Sum(), secondView.TotalStoredBytes());
+
+        await fixture.Store.WriteAsync(First, Payload(130017), replace: true);
+        var replacement = new FileInfo(fixture.ArtifactPath(First)).Length;
+        Assert.Equal(replacement + initial[Second], secondView.TotalStoredBytes());
+        File.Delete(fixture.ArtifactPath(Second));
+        await Assert.ThrowsAsync<FileNotFoundException>(() => secondView.ReadAsync(Second));
+        Assert.Equal(replacement, fixture.Store.TotalStoredBytes());
+
+        await fixture.Store.WriteAsync(Second, Payload(4049));
+        var expected = Assert.IsType<ProtectedArtifactMetadata>(secondView.ReadCleanupMetadata(Second));
+        Assert.Equal(expected.Bytes, await secondView.DeleteUnchangedAsync(expected));
+        Assert.Equal(replacement, fixture.Store.TotalStoredBytes());
+        Assert.Equal(replacement, await fixture.Store.DeleteAsync(First));
+        Assert.Equal(0L, secondView.TotalStoredBytes());
+        Assert.Empty(secondView.ReadStoredFileLengths());
+    }
+
+    [Fact]
+    public async Task FreshDirectoryInventoryStillChecksEveryLeafAcl()
+    {
+        using var fixture = new SyntheticStore();
+        await fixture.Store.WriteAsync(First, Payload(70001));
+        await fixture.Store.WriteAsync(Second, Payload(97003));
+        Assert.Equal(2, fixture.Store.ReadStoredFileLengths().Count);
+        var file = new FileInfo(fixture.ArtifactPath(Second));
+        var before = file.GetAccessControl(AccessControlSections.Access | AccessControlSections.Owner);
+        var changed = file.GetAccessControl(AccessControlSections.Access);
+        changed.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.WorldSid, null),
+            FileSystemRights.Read, AccessControlType.Allow));
+        file.SetAccessControl(changed);
+        try { Assert.Throws<UnauthorizedAccessException>(() => fixture.Store.ReadStoredFileLengths()); }
+        finally { file.SetAccessControl(before); }
     }
 
     [Fact]

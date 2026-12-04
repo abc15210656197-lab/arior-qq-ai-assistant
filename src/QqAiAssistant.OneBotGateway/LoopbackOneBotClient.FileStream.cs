@@ -14,6 +14,15 @@ public sealed partial class LoopbackOneBotClient
     internal const int FileStreamChunkBytes = 64 * 1024;
     internal const int MaximumFileStreamFrameBytes = 128 * 1024;
 
+    private static readonly FileStreamPropertySet FileStreamEnvelopeProperties =
+        new(3, "status", "retcode", "data", "message", "wording", "echo", "stream");
+    private static readonly FileStreamPropertySet FileInfoProperties =
+        new(5, "type", "data_type", "file_name", "file_size", "chunk_size");
+    private static readonly FileStreamPropertySet FileChunkProperties =
+        new(7, "type", "data_type", "index", "data", "size", "progress", "base64_size");
+    private static readonly FileStreamPropertySet FileCompleteProperties =
+        new(4, "type", "data_type", "total_chunks", "total_bytes", "message");
+
     /// <summary>
     /// Downloads only the exact retained QQ file through the pinned native stream route.
     /// No source-returned path or URL is opened, returned, or added to a model capability.
@@ -154,7 +163,7 @@ public sealed partial class LoopbackOneBotClient
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.AccessToken);
             request.Content = new StringContent(JsonSerializer.Serialize(new { file_id = reference, chunk_size = FileStreamChunkBytes }),
                 Encoding.UTF8, "application/json");
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            using var response = await _fileStreamHttp.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode)
                 throw new OneBotGatewayException("The local source rejected the file stream.", OneBotGatewayFailure.HttpRejected,
                     httpStatusCode: (int)response.StatusCode);
@@ -180,9 +189,7 @@ public sealed partial class LoopbackOneBotClient
                         if (complete) throw InvalidFileStream();
                         using var document = ParseFileStreamFrame(frame);
                         var root = document.RootElement;
-                        RequireFileStreamProperties(root,
-                            ["status", "retcode", "data", "message", "wording", "echo", "stream"],
-                            ["status", "retcode", "data"]);
+                        RequireFileStreamProperties(root, FileStreamEnvelopeProperties);
                         var status = FileStreamText(root, "status", 16);
                         var returnCode = FileStreamInteger(root, "retcode");
                         if (status != "ok" || returnCode != 0)
@@ -194,8 +201,7 @@ public sealed partial class LoopbackOneBotClient
                         switch (dataType)
                         {
                             case "file_info":
-                                RequireFileStreamProperties(data, ["type", "data_type", "file_name", "file_size", "chunk_size"],
-                                    ["type", "data_type", "file_name", "file_size", "chunk_size"]);
+                                RequireFileStreamProperties(data, FileInfoProperties);
                                 if (informationSeen || index != 0 || type != "stream") throw InvalidFileStream();
                                 var declared = FileStreamInteger(data, "file_size");
                                 if (FileStreamText(data, "file_name", 1024) != name || expectedSize.HasValue && declared != expectedSize.Value)
@@ -208,8 +214,7 @@ public sealed partial class LoopbackOneBotClient
                                 informationSeen = true;
                                 break;
                             case "file_chunk":
-                                RequireFileStreamProperties(data, ["type", "data_type", "index", "data", "size", "progress", "base64_size"],
-                                    ["type", "data_type", "index", "data", "size", "progress", "base64_size"]);
+                                RequireFileStreamProperties(data, FileChunkProperties);
                                 if (!informationSeen || type != "stream" || index >= expectedChunks || FileStreamInteger(data, "index") != index)
                                     throw InvalidFileStream();
                                 var remaining = checked((int)Math.Min(FileStreamChunkBytes, actualSize - written));
@@ -228,8 +233,7 @@ public sealed partial class LoopbackOneBotClient
                                 index++; progress = checked((int)nextProgress);
                                 break;
                             case "file_complete":
-                                RequireFileStreamProperties(data, ["type", "data_type", "total_chunks", "total_bytes", "message"],
-                                    ["type", "data_type", "total_chunks", "total_bytes"]);
+                                RequireFileStreamProperties(data, FileCompleteProperties);
                                 if (!informationSeen || type != "response" || index != expectedChunks || written != actualSize ||
                                     FileStreamInteger(data, "total_chunks") != index || FileStreamInteger(data, "total_bytes") != actualSize || progress != 100)
                                     throw InvalidFileStream();
@@ -297,13 +301,27 @@ public sealed partial class LoopbackOneBotClient
         catch (JsonException) { throw new OneBotGatewayException("The local file stream contained malformed JSON.", OneBotGatewayFailure.InvalidJson); }
     }
 
-    private static void RequireFileStreamProperties(JsonElement value, string[] allowed, string[] required)
+    private sealed class FileStreamPropertySet(int requiredCount, params string[] names)
+    {
+        internal ReadOnlySpan<string> Allowed => names;
+        // Required names appear first in each set.
+        internal int RequiredMask { get; } = (1 << requiredCount) - 1;
+    }
+
+    private static void RequireFileStreamProperties(JsonElement value, FileStreamPropertySet properties)
     {
         if (value.ValueKind != JsonValueKind.Object) throw InvalidFileStream();
-        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var allowed = properties.Allowed;
+        var seen = 0;
         foreach (var property in value.EnumerateObject())
-            if (!seen.Add(property.Name) || !allowed.Contains(property.Name, StringComparer.Ordinal)) throw InvalidFileStream();
-        if (required.Any(property => !seen.Contains(property))) throw InvalidFileStream();
+        {
+            var index = 0;
+            while (index < allowed.Length && !property.NameEquals(allowed[index])) index++;
+            var bit = 1 << index;
+            if (index == allowed.Length || (seen & bit) != 0) throw InvalidFileStream();
+            seen |= bit;
+        }
+        if ((seen & properties.RequiredMask) != properties.RequiredMask) throw InvalidFileStream();
     }
 
     private static string FileStreamText(JsonElement value, string name, int maximum)
@@ -326,9 +344,10 @@ public sealed partial class LoopbackOneBotClient
 
     private sealed class FileStreamFrameReader(Stream input) : IDisposable
     {
+        private static ReadOnlySpan<byte> Delimiter => "\r\n\r\n"u8;
         private readonly byte[] _readBuffer = new byte[8192];
-        private readonly MemoryStream _frame = new(MaximumFileStreamFrameBytes + 4);
-        private int _offset, _count;
+        private readonly byte[] _frame = new byte[MaximumFileStreamFrameBytes + Delimiter.Length];
+        private int _offset, _count, _frameLength;
         internal async Task<byte[]?> ReadAsync(CancellationToken token)
         {
             while (true)
@@ -336,31 +355,41 @@ public sealed partial class LoopbackOneBotClient
                 token.ThrowIfCancellationRequested();
                 if (_offset == _count)
                 {
-                    _count = await input.ReadAsync(_readBuffer, token).ConfigureAwait(false); _offset = 0;
+                    _count = await input.ReadAsync(_readBuffer, token).ConfigureAwait(false);
+                    _offset = 0;
                     if (_count == 0)
                     {
-                        if (_frame.Length != 0) throw InvalidFileStream();
+                        if (_frameLength != 0) throw InvalidFileStream();
                         return null;
                     }
                 }
-                while (_offset < _count)
+                var appended = Math.Min(_count - _offset, _frame.Length - _frameLength);
+                if (appended == 0) throw FileStreamTooLarge();
+                var previousLength = _frameLength;
+                _readBuffer.AsSpan(_offset, appended).CopyTo(_frame.AsSpan(previousLength));
+                _frameLength += appended;
+
+                // Keep enough overlap to detect a delimiter split across two input blocks.
+                var searchStart = Math.Max(0, previousLength - Delimiter.Length + 1);
+                var delimiterOffset = _frame.AsSpan(searchStart, _frameLength - searchStart).IndexOf(Delimiter);
+                if (delimiterOffset >= 0)
                 {
-                    _frame.WriteByte(_readBuffer[_offset++]);
-                    if (_frame.Length > MaximumFileStreamFrameBytes + 4) throw FileStreamTooLarge();
-                    var bytes = _frame.GetBuffer(); var length = checked((int)_frame.Length);
-                    if (length < 4 || bytes[length - 4] != 13 || bytes[length - 3] != 10 || bytes[length - 2] != 13 || bytes[length - 1] != 10) continue;
-                    if (length == 4 || length - 4 > MaximumFileStreamFrameBytes) throw InvalidFileStream();
-                    var result = bytes.AsSpan(0, length - 4).ToArray();
-                    CryptographicOperations.ZeroMemory(bytes.AsSpan(0, length)); _frame.SetLength(0); _frame.Position = 0;
+                    var frameEnd = searchStart + delimiterOffset;
+                    if (frameEnd == 0) throw InvalidFileStream();
+                    // Leave any following frame bytes in the input block for the next read.
+                    _offset += frameEnd + Delimiter.Length - previousLength;
+                    var result = _frame.AsSpan(0, frameEnd).ToArray();
+                    CryptographicOperations.ZeroMemory(_frame.AsSpan(0, _frameLength));
+                    _frameLength = 0;
                     return result;
                 }
+                _offset += appended;
             }
         }
         public void Dispose()
         {
             CryptographicOperations.ZeroMemory(_readBuffer);
-            if (_frame.TryGetBuffer(out var buffer)) CryptographicOperations.ZeroMemory(buffer.AsSpan());
-            _frame.Dispose();
+            CryptographicOperations.ZeroMemory(_frame);
         }
     }
 }

@@ -118,8 +118,18 @@ public sealed partial class EncryptedMessageArchive
         }
     }
 
-    private bool IsManuallyClearedLocked(string scopeKey, DateTimeOffset sentUtc) =>
-        _connection.Query("SELECT 1 FROM manual_retention WHERE scope_key=? AND cutoff_ticks>?", scopeKey, sentUtc.UtcTicks).Count != 0;
+    private Dictionary<string, long> ReadManualRetentionCutoffsLocked(IEnumerable<string> scopeKeys)
+    {
+        var result = new Dictionary<string, long>(StringComparer.Ordinal);
+        foreach (var batch in scopeKeys.Distinct(StringComparer.Ordinal).Chunk(ConversationScopeBatchSize))
+        {
+            var slots = string.Join(',', batch.Select(_ => '?'));
+            foreach (var row in _connection.Query($"SELECT scope_key,cutoff_ticks FROM manual_retention WHERE scope_key IN ({slots})",
+                batch.Cast<object?>().ToArray()))
+                result.Add(row[0]!, ParseLong(row[1]!));
+        }
+        return result;
+    }
 
     public ArchiveStorageDeletePlan PreviewStorageDeletion(string accountId, IReadOnlyList<string> conversationIds,
         DateTimeOffset cutoffUtc, bool deleteMessages, bool deleteChats, string? protectedChatSessionId = null,
@@ -153,9 +163,10 @@ public sealed partial class EncryptedMessageArchive
             {
                 ThrowIfDisposed();
                 _connection.Execute("BEGIN IMMEDIATE");
+                StorageCandidates candidates;
                 try
                 {
-                    var candidates = ValidateStoragePlanLocked(plan, token);
+                    candidates = ValidateStoragePlanLocked(plan, token);
                     foreach (var row in candidates.MessageRows)
                     {
                         token.ThrowIfCancellationRequested();
@@ -183,10 +194,13 @@ public sealed partial class EncryptedMessageArchive
                                 group, plan.Cutoff.UtcTicks, DateTimeOffset.UtcNow.UtcTicks);
                         }
                     token.ThrowIfCancellationRequested();
-                    _connection.Execute("COMMIT"); plan.Executed = true;
-                    return new ArchiveStorageDeleteResult(plan.Messages, plan.ChatTurns, plan.LogicalBytes);
+                    _connection.Execute("COMMIT");
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }
+                plan.Executed = true;
+                if (candidates.MessageRows.Count != 0) MarkArchiveMessagesRemoved();
+                SelectionArchiveMaterialChangedLocked(candidates.MessageGroups);
+                return new ArchiveStorageDeleteResult(plan.Messages, plan.ChatTurns, plan.LogicalBytes);
             }
         });
 
@@ -242,6 +256,7 @@ public sealed partial class EncryptedMessageArchive
             }
         }
         var rows = new List<string?[]>(); long protectedCount = 0, bytes = 0;
+        var changedMaterialGroups = new HashSet<string>(StringComparer.Ordinal);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string?[] row) { foreach (var value in row) { var valueBytes = Encoding.UTF8.GetBytes(value ?? ""); hash.AppendData(BitConverter.GetBytes(valueBytes.Length)); hash.AppendData(valueBytes); } }
         if (messages)
@@ -256,6 +271,7 @@ public sealed partial class EncryptedMessageArchive
                     if (protectedSources.Contains(row[0]!)) { protectedCount++; continue; }
                     rows.Add(row); selectedIds.Add(row[0]!); bytes += ParseLong(row[3]!);
                 }
+                if (selectedIds.Count != 0) changedMaterialGroups.Add(group);
                 // One indexed join per conversation, rather than one SQL call per message.
                 foreach (var observation in _connection.Query("SELECT o.id,length(CAST(o.payload AS BLOB)),o.message_id FROM observations o JOIN messages m ON m.id=o.message_id WHERE m.group_id=? AND m.sent_ticks<? ORDER BY o.id", group, cutoff.UtcTicks))
                     if (selectedIds.Contains(observation[2]!)) { Add(observation); bytes += ParseLong(observation[1]!); }
@@ -287,11 +303,11 @@ public sealed partial class EncryptedMessageArchive
                 Add(turn);
             }
         }
-        return new(rows, chatRows, protectedCount, bytes, Convert.ToHexString(hash.GetHashAndReset()));
+        return new(rows, chatRows, changedMaterialGroups, protectedCount, bytes, Convert.ToHexString(hash.GetHashAndReset()));
     }
 
     private sealed record StorageCandidates(IReadOnlyList<string?[]> MessageRows, IReadOnlyList<string?[]> ChatRows,
-        long ProtectedMessages, long Bytes, string Signature);
+        IReadOnlySet<string> MessageGroups, long ProtectedMessages, long Bytes, string Signature);
     private void ValidateStorageConversationLocked(string accountId, string group)
     {
         ValidateScopeKey(group); EnsureScopeBelongsToAccount(group);

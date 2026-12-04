@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -107,8 +108,36 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
         finally { Interlocked.Decrement(ref _activeImports); }
     }
 
+    internal async Task<(string AssetId, string BlobId, bool IsIntact)?> InspectRetainedQqOriginalAsync(
+        QueryScope exactScope, string messageId, int position, Action verifySource, CancellationToken token)
+    {
+        if (originals is null) return null;
+        verifySource();
+        var account = Account();
+        var location = archive.ReadScopedQqLibraryOriginalLocation(account, exactScope, messageId, position);
+        if (location is not { } cached || originals.ReadCleanupMetadata(cached.BlobId) is not { } stamp) return null;
+        var intact = false;
+        try
+        {
+            using var retained = originals.OpenOriginal(cached.BlobId, token);
+            intact = retained.Length == cached.OriginalBytes &&
+                OriginalFingerprint(account, await ReadContentHashAsync(retained, token).ConfigureAwait(false)) == cached.BlobId;
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (DirectoryNotFoundException) { return null; }
+        catch (Exception exception) when (exception is InvalidDataException or EndOfStreamException or CryptographicException or OverflowException)
+        {
+            // An authorized original with damaged ciphertext can be downloaded again.
+        }
+
+        verifySource();
+        if (archive.ReadScopedQqLibraryOriginalLocation(account, exactScope, messageId, position) != cached)
+            return null;
+        return (cached.AssetId, cached.BlobId, intact && originals.ReadCleanupMetadata(cached.BlobId) == stamp);
+    }
+
     internal async Task<string> RetainQqOriginalAsync(Stream bytes, string displayName, PendingQqAttachmentDownload item,
-        Action verifySource, CancellationToken token)
+        Action verifySource, CancellationToken token, (string AssetId, string BlobId)? damagedOriginal = null)
     {
         await _imports.WaitAsync(token).ConfigureAwait(false);
         try
@@ -117,15 +146,31 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
             var account = Account();
             var name = NormalizeDisplayName(displayName);
             bytes.Position = 0;
-            var hash = Convert.ToHexString(await SHA256.HashDataAsync(bytes, token).ConfigureAwait(false));
+            var hash = await ReadContentHashAsync(bytes, token).ConfigureAwait(false);
             var id = AttachmentId(account, item.MessageId, name, hash, item.Position);
+            Action? verifyReplacementSource = null;
+            if (damagedOriginal is { } damaged && damaged.BlobId == OriginalFingerprint(account, hash) &&
+                item.SentAtUtc != DateTimeOffset.MaxValue)
+            {
+                var exact = new QueryScope([item.ScopeKey], item.SentAtUtc, item.SentAtUtc.AddTicks(1));
+                verifyReplacementSource = () =>
+                {
+                    verifySource();
+                    var location = archive.ReadScopedQqLibraryOriginalLocation(account, exact, item.MessageId, item.Position);
+                    if (location is not { } current || current.AssetId != damaged.AssetId || current.BlobId != damaged.BlobId)
+                        throw Error("source_changed", "缓存原件的来源已变化，请重新读取 QQ 附件。");
+                };
+                verifyReplacementSource();
+                id = damaged.AssetId;
+            }
             var cached = archive.ReadAttachmentInfo(account, id);
             var info = cached is null
                 ? new AttachmentDocumentInfo(id, name, Path.GetExtension(name).TrimStart('.').ToLowerInvariant(), 0, 0, false,
                     "QQ 原件已保存在本机。", item.MessageId)
                 : DecodeManifest(cached);
             verifySource();
-            await RetainOriginalAsync(bytes, hash, info, 0, token, item.Position).ConfigureAwait(false);
+            await RetainOriginalAsync(bytes, hash, info, 0, token, item.Position,
+                verifyReplacementSource).ConfigureAwait(false);
             return id;
         }
         finally { _imports.Release(); }
@@ -420,24 +465,31 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
         finally { Interlocked.Decrement(ref _activeImports); }
     }
     private async Task RetainOriginalAsync(Stream bytes, string contentHash, AttachmentDocumentInfo info,
-        long newParsedBytes, CancellationToken token, int? sourcePosition = null)
+        long newParsedBytes, CancellationToken token, int? sourcePosition = null, Action? verifyReplacementSource = null)
     {
         if (originals is null) return;
         var account = Account();
         var blobId = OriginalFingerprint(account, contentHash);
+        var existing = originals.ReadCleanupMetadata(blobId);
+        var replace = verifyReplacementSource is not null;
         // Reading an already retained copy needs no new storage allowance.
-        if (newParsedBytes == 0 && originals.Contains(blobId) && archive.HasLibraryBlob(account, info.Id, blobId)) return;
+        if (!replace && newParsedBytes == 0 && existing is not null && archive.HasLibraryBlob(account, info.Id, blobId)) return;
         var currentParsed = archive.GetParsedAttachmentBytes(account);
-        var extraOriginal = originals.Contains(blobId) ? 0 : bytes.Length + 65536;
-        if (originals.TotalStoredBytes() + currentParsed + newParsedBytes + extraOriginal > CacheQuotaBytes ||
-            originals.AvailableBytes - extraOriginal - newParsedBytes * 3 - 1024 * 1024 < ProtectedArtifactStore.StartupReserveBytes + ProtectedArtifactStore.WorkingReserveBytes)
+        var plannedOriginal = replace || existing is null ? checked(bytes.Length + 65536) : 0;
+        var replacedBytes = replace ? existing?.Bytes ?? 0 : 0;
+        if (originals.TotalStoredBytes() + currentParsed + newParsedBytes + plannedOriginal - replacedBytes > CacheQuotaBytes ||
+            originals.AvailableBytes - plannedOriginal - newParsedBytes * 3 - 1024 * 1024 < ProtectedArtifactStore.StartupReserveBytes + ProtectedArtifactStore.WorkingReserveBytes)
             throw Error("storage_quota", "文件库限额或启动保留空间不足；请清理助手缓存或调整限额，没有删除来源文件。");
         try
         {
-            if (!originals.Contains(blobId))
+            if (plannedOriginal > 0)
             {
                 bytes.Position = 0;
-                await originals.WriteOriginalAsync(blobId, bytes, bytes.Length, Math.Max(0, CacheQuotaBytes - currentParsed - newParsedBytes), token).ConfigureAwait(false);
+                var originalQuota = Math.Max(0, CacheQuotaBytes - currentParsed - newParsedBytes);
+                if (verifyReplacementSource is not null)
+                    await originals.ReplaceOriginalAsync(blobId, bytes, bytes.Length, originalQuota, verifyReplacementSource, token).ConfigureAwait(false);
+                else
+                    await originals.WriteOriginalAsync(blobId, bytes, bytes.Length, originalQuota, token).ConfigureAwait(false);
             }
             archive.SaveLibraryAsset(account, info.Id, blobId, bytes.Length, JsonSerializer.Serialize(info, JsonOptions), sourcePosition);
         }
@@ -454,6 +506,29 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
 
     internal static string OriginalFingerprint(string account, string contentHash) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account + "\nraw\n" + contentHash)));
+
+    private static async Task<string> ReadContentHashAsync(Stream content, CancellationToken token)
+    {
+        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
+        {
+            using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            while (true)
+            {
+                var count = await content.ReadAsync(buffer.AsMemory(0, 64 * 1024), token).ConfigureAwait(false);
+                if (count == 0) break;
+                hash.AppendData(buffer, 0, count);
+            }
+            var digest = hash.GetHashAndReset();
+            try { return Convert.ToHexString(digest); }
+            finally { CryptographicOperations.ZeroMemory(digest); }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
 
     private static string AttachmentId(string account, string? sourceId, string name, string contentHash, int? sourcePosition) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(account + "\n" + (sourceId ?? "local") + "\n" + name +

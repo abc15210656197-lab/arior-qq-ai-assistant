@@ -183,7 +183,7 @@ public sealed partial class EncryptedMessageArchive
             var result = DecodeRows(previous.Concat(following).ToArray());
             if (result.Any(message => !scope.Contains(message.GroupId, message.ServerTimestampUtc)))
                 throw new InvalidDataException("Academic context payload does not match its indexed scope.");
-            return result;
+            return ResolveMentionDisplayNamesLocked(result, scope.StartUtcInclusive.UtcTicks, cancellationToken);
         }
     }
 
@@ -205,7 +205,7 @@ public sealed partial class EncryptedMessageArchive
             var message = StoredMessageCodec.Decode(row[0]!);
             if (message.MessageId != messageId || !scope.Contains(message.GroupId, message.ServerTimestampUtc))
                 throw new InvalidDataException("Academic reply payload does not match its indexed scope.");
-            return message;
+            return ResolveMentionDisplayNamesLocked([message], scope.StartUtcInclusive.UtcTicks)[0];
         }
     }
 

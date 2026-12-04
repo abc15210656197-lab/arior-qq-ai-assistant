@@ -4,12 +4,18 @@ using QqAiAssistant.Contracts.Messages;
 namespace QqAiAssistant.Platform.Windows.Storage;
 
 public sealed record ArchiveAcademicWorkflowJob(string MessageId, long SentUtcTicks, string? PendingPayload);
+public sealed record ArchiveAcademicClarificationChange(string? Previous, string Payload);
 
 public sealed partial class EncryptedMessageArchive
 {
     public const int MaximumAcademicWorkflowBytes = 16 * 1024 * 1024;
     private const int MaximumAcademicJobBytes = 4096;
     private const int MaximumAcademicJobRows = 60000;
+    private long _messageRemovalRevision;
+
+    public long MessageRemovalRevision => Interlocked.Read(ref _messageRemovalRevision);
+
+    private void MarkArchiveMessagesRemoved() => Interlocked.Increment(ref _messageRemovalRevision);
 
     /// <summary>The academic workflow shares the account-bound, encrypted archive.</summary>
     public (string? State, IReadOnlyList<ArchiveAcademicWorkflowJob> Jobs) ReadAcademicWorkflowState(string accountId)
@@ -30,7 +36,8 @@ public sealed partial class EncryptedMessageArchive
     }
 
     public void WriteAcademicWorkflowState(string accountId, string? previous, string payload,
-        IReadOnlyList<ArchiveAcademicWorkflowJob> upserts, IReadOnlyList<string> removed)
+        IReadOnlyList<ArchiveAcademicWorkflowJob> upserts, IReadOnlyList<string> removed,
+        ArchiveAcademicClarificationChange? clarificationChange = null)
     {
         accountId = ConversationRef.RequireQqId(accountId, nameof(accountId));
         ArgumentException.ThrowIfNullOrEmpty(payload);
@@ -41,6 +48,7 @@ public sealed partial class EncryptedMessageArchive
             throw new ArgumentException("Academic workflow state exceeds its storage limit.", nameof(payload));
         if (upserts.Count > MaximumAcademicJobRows || removed.Count > MaximumAcademicJobRows)
             throw new ArgumentException("Academic workflow job changes exceed their storage limit.");
+        var clarificationBytes = clarificationChange is null ? 0 : MeasureAcademicClarification(clarificationChange.Payload);
         var jobBytes = 0L;
         foreach (var job in upserts)
         {
@@ -53,7 +61,7 @@ public sealed partial class EncryptedMessageArchive
             jobBytes += payloadBytes + 256L;
         }
         foreach (var id in removed) ValidateAcademicJobId(id);
-        Write(bytes * 3L + jobBytes * 4L + 65536, () =>
+        Write((bytes + (long)clarificationBytes) * 3L + jobBytes * 4L + 65536, () =>
         {
             lock (_sync)
             {
@@ -79,6 +87,9 @@ public sealed partial class EncryptedMessageArchive
                     foreach (var job in upserts)
                         _connection.Execute("INSERT INTO academic_workflow_jobs VALUES(?,?,?,?) ON CONFLICT(account_id,message_id) DO UPDATE SET sent_ticks=excluded.sent_ticks,pending_payload=excluded.pending_payload",
                             accountId, job.MessageId, job.SentUtcTicks, job.PendingPayload);
+                    if (clarificationChange is not null)
+                        WriteAcademicClarificationStateCore(AcademicClarificationKey(accountId), clarificationChange.Previous,
+                            clarificationChange.Payload);
                     _connection.Execute("COMMIT");
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }

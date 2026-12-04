@@ -9,6 +9,8 @@ namespace QqAiAssistant.App.Services;
 
 public sealed partial class LiveDesktopSession
 {
+    private const int RollingAttachmentBatchSize = 25;
+    private const long RollingAttachmentBatchBytes = 32L * 1024 * 1024;
     private readonly SemaphoreSlim _attachmentDownloadWake = new(0, 1);
     private readonly Task _attachmentDownloadTask;
     private volatile LoopbackOneBotClient? _attachmentDownloadClient;
@@ -20,6 +22,10 @@ public sealed partial class LiveDesktopSession
     private readonly HashSet<string> _sessionProtectedScopes = new(StringComparer.Ordinal);
     private int _rollingCheckDue = 1;
     private long _lastRollingCheck;
+    // Only the serial download worker changes these counters.
+    private int _rollingPendingItems;
+    private long _rollingPendingBytes;
+    private long _rollingRetryNotBefore;
     // Newest message whose copy the rolling limit removed: older backlog of other conversations is not downloaded
     // only to be removed by the next check (a question still downloads what it needs).
     private DateTimeOffset _rollingCutoffUtc = DateTimeOffset.MinValue;
@@ -57,18 +63,27 @@ public sealed partial class LiveDesktopSession
     {
         // Not before the protected set is known; a check that cannot run yet stays due.
         if (_protectedAttachmentScopes is not { } protectedScopes || _archive.BoundAccountId is null) return;
-        // After a non-official save, a changed policy, or every five minutes (copies saved for a question count too).
+        var now = Environment.TickCount64;
+        if (now < _rollingRetryNotBefore) return;
+        // Policy changes take effect immediately. The timer also accounts for copies saved for a question.
         var due = Interlocked.Exchange(ref _rollingCheckDue, 0) == 1 ||
-            Environment.TickCount64 - Interlocked.Read(ref _lastRollingCheck) > 5 * 60_000;
+            _rollingPendingItems >= RollingAttachmentBatchSize || _rollingPendingBytes >= RollingAttachmentBatchBytes ||
+            now - _lastRollingCheck > 5 * 60_000;
         if (!due) return;
-        Interlocked.Exchange(ref _lastRollingCheck, Environment.TickCount64);
+        _lastRollingCheck = now;
         try
         {
             var (_, newestRemoved) = await ((FileLibraryService)FileLibrary).EnforceOtherMediaRollingLimitAsync(protectedScopes, token)
                 .ConfigureAwait(false);
             if (newestRemoved is { } newest && newest > _rollingCutoffUtc) _rollingCutoffUtc = newest;
+            _rollingPendingItems = 0;
+            _rollingPendingBytes = 0;
         }
-        catch (Exception) when (!token.IsCancellationRequested) { Interlocked.Exchange(ref _rollingCheckDue, 1); }
+        catch (Exception) when (!token.IsCancellationRequested)
+        {
+            _rollingRetryNotBefore = Environment.TickCount64 + 30_000;
+            Interlocked.Exchange(ref _rollingCheckDue, 1);
+        }
     }
 
     private void WakeQqAttachmentDownloads()
@@ -88,8 +103,6 @@ public sealed partial class LiveDesktopSession
                 try
                 {
                     if (_attachmentDownloadClient is { } client && _archive.BoundAccountId is { } account &&
-                        OriginalStore.AvailableBytes > ProtectedArtifactStore.StartupReserveBytes + ProtectedArtifactStore.WorkingReserveBytes &&
-                        HasAttachmentQuota(account) &&
                         _automaticAttachmentScopes is not { Count: 0 } &&
                         _archive.ReadDueQqAttachmentDownloads(account, DateTimeOffset.UtcNow, 1, _automaticAttachmentScopes).FirstOrDefault() is { } item)
                     {
@@ -102,9 +115,16 @@ public sealed partial class LiveDesktopSession
                         // Files are no longer size-capped and the import gate is shared with every chat window, so three
                         // minutes failed large files and counted waiting for the gate as a download failure.
                         operation.CancelAfter(TimeSpan.FromMinutes(30));
-                        string? assetId = null;
+                        (string AssetId, long DownloadedBytes)? saved = null;
+                        var waitingForSpace = false;
+                        var usedNetwork = false;
                         DateTimeOffset? retryAfter = null;
-                        try { assetId = await RetainPendingQqAttachmentAsync(account, client, item, operation.Token).ConfigureAwait(false); }
+                        try
+                        {
+                            saved = await RetainPendingQqAttachmentAsync(account, client, item, () => usedNetwork = true,
+                                operation.Token).ConfigureAwait(false);
+                            waitingForSpace = saved is null;
+                        }
                         catch (Exception error) when (!lifetime.IsCancellationRequested)
                         {
                             // Quota changes can restore service later. Transient QQ failures get two delayed retries.
@@ -115,19 +135,30 @@ public sealed partial class LiveDesktopSession
                         }
                         lifetime.ThrowIfCancellationRequested();
                         // Keep the job pending if the account connection was superseded during a read.
-                        if (ReferenceEquals(_attachmentDownloadClient, client))
+                        if (!waitingForSpace && ReferenceEquals(_attachmentDownloadClient, client))
                         {
-                            _archive.FinishQqAttachmentDownload(account, item, assetId, retryAfter);
-                            if (assetId is not null)
+                            _archive.FinishQqAttachmentDownload(account, item, saved?.AssetId, retryAfter);
+                            if (saved is { } retained)
+                            {
                                 lock (_imagePreviewLock) _imagePreviews?.RetainedOriginalAvailable(item.ScopeKey, item.MessageId, item.Position);
-                            if (assetId is not null && _protectedAttachmentScopes?.Contains(item.ScopeKey) != true)
-                                Interlocked.Exchange(ref _rollingCheckDue, 1);
+                                if (retained.DownloadedBytes > 0 && _protectedAttachmentScopes?.Contains(item.ScopeKey) != true)
+                                {
+                                    _rollingPendingItems++;
+                                    _rollingPendingBytes = checked(_rollingPendingBytes + retained.DownloadedBytes);
+                                }
+                            }
                         }
                         await KeepOtherMediaWithinRollingLimitAsync(lifetime).ConfigureAwait(false);
-                        await Task.Delay(TimeSpan.FromMilliseconds(500), lifetime).ConfigureAwait(false);
-                        continue;
+                        if (!waitingForSpace || HasAutomaticAttachmentSpace(account))
+                        {
+                            if (usedNetwork) await Task.Delay(TimeSpan.FromMilliseconds(150), lifetime).ConfigureAwait(false);
+                            continue;
+                        }
                     }
-                    await KeepOtherMediaWithinRollingLimitAsync(lifetime).ConfigureAwait(false);
+                    else
+                    {
+                        await KeepOtherMediaWithinRollingLimitAsync(lifetime).ConfigureAwait(false);
+                    }
                 }
                 catch (Exception) when (!lifetime.IsCancellationRequested)
                 {
@@ -140,34 +171,51 @@ public sealed partial class LiveDesktopSession
         catch (Exception) when (lifetime.IsCancellationRequested) { }
     }
 
-    private bool HasAttachmentQuota(string account)
+    private bool HasAutomaticAttachmentSpace(string account, long replacementCredit = 0)
     {
         var quota = ((AttachmentWorkspace)AttachmentWorkspace).CacheQuotaBytes;
-        return quota == long.MaxValue || quota > 0 && OriginalStore.TotalStoredBytes() + _archive.GetParsedAttachmentBytes(account) < quota;
+        var hasSpace = OriginalStore.AvailableBytes > ProtectedArtifactStore.StartupReserveBytes + ProtectedArtifactStore.WorkingReserveBytes &&
+            (quota == long.MaxValue || quota > 0 &&
+                OriginalStore.TotalStoredBytes() - replacementCredit + _archive.GetParsedAttachmentBytes(account) < quota);
+        if (!hasSpace && _rollingPendingItems > 0)
+            Interlocked.Exchange(ref _rollingCheckDue, 1);
+        return hasSpace;
     }
 
-    private async Task<string> RetainPendingQqAttachmentAsync(string account, LoopbackOneBotClient client,
-        PendingQqAttachmentDownload item, CancellationToken token)
+    private async Task<(string AssetId, long DownloadedBytes)?> RetainPendingQqAttachmentAsync(string account, LoopbackOneBotClient client,
+        PendingQqAttachmentDownload item, Action onNetworkRequest, CancellationToken token)
     {
         if (item.SentAtUtc == DateTimeOffset.MaxValue) throw QqAttachmentFailures.Create("outside_scope");
         var exact = new QueryScope([item.ScopeKey], item.SentAtUtc, item.SentAtUtc.AddTicks(1));
         var source = _archive.ReadScopedMessage(ReadScope(), item.MessageId) ?? throw QqAttachmentFailures.Create("outside_scope");
-        if (source.Conversation?.AccountId != account || item.Position >= source.Elements.Count)
+        if (source.Conversation?.AccountId != account || item.Position < 0 || item.Position >= source.Elements.Count)
             throw QqAttachmentFailures.Create("outside_scope");
         var element = source.Elements[item.Position];
         if (element.Kind is not (MessageElementKind.Image or MessageElementKind.File))
             throw QqAttachmentFailures.Create("source_changed");
 
+        var workspace = (AttachmentWorkspace)AttachmentWorkspace;
+        var cached = await workspace.InspectRetainedQqOriginalAsync(ReadScope(), item.MessageId, item.Position,
+            VerifySource, token).ConfigureAwait(false);
+        if (cached is { IsIntact: true } retained) return (retained.AssetId, 0);
+        var replacementCredit = cached is { } damaged ? OriginalStore.StoredBytes(damaged.BlobId) : 0;
+
+        // A verified cache hit needs no new attachment allowance. Leave a cold job
+        // at the head of the queue until space is available.
+        if (!HasAutomaticAttachmentSpace(account, replacementCredit)) return null;
         var name = FileDisplayName(element);
         Stream bytes;
+        onNetworkRequest();
         if (element.Kind == MessageElementKind.Image)
             (bytes, name) = await ReadQqImageSnapshotAsync(source, element, VerifySource, token).ConfigureAwait(false);
         else
             bytes = await ReadQqFileSnapshotAsync(ReadScope, source, element, token).ConfigureAwait(false);
         using (bytes)
         {
-            _ = AttachmentWorkspace;
-            return await _attachments!.RetainQqOriginalAsync(bytes, name, item, VerifySource, token).ConfigureAwait(false);
+            var length = bytes.Length;
+            (string AssetId, string BlobId)? damagedOriginal = cached is { } rejected ? (rejected.AssetId, rejected.BlobId) : null;
+            var id = await workspace.RetainQqOriginalAsync(bytes, name, item, VerifySource, token, damagedOriginal).ConfigureAwait(false);
+            return (id, length);
         }
 
         QueryScope ReadScope()

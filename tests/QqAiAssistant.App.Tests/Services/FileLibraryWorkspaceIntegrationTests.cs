@@ -99,6 +99,54 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         return (source.MessageId, active.Generation);
     }
 
+    [Theory]
+    [InlineData("equal-length-corruption")]
+    [InlineData("truncated")]
+    [InlineData("wrong-content-valid-ciphertext")]
+    public async Task AlreadyRetainedQqOriginalMustAuthenticateBeforeReuseAndCanBeRepaired(string damage)
+    {
+        using var fixture = new Fixture();
+        var (sourceId, generation) = CreateScopedQqFile(fixture);
+        var scope = fixture.Scopes.GetActive(generation).Scope;
+        var item = Assert.Single(fixture.Archive.ReadDueQqAttachmentDownloads("10001", DateTimeOffset.UtcNow, 1));
+        var content = RandomNumberGenerator.GetBytes(70001);
+        using var original = new MemoryStream(content);
+        var id = await fixture.Workspace.RetainQqOriginalAsync(original, "合成文件.txt", item, VerifySource, default);
+        var blobId = fixture.Archive.ReadLibraryAsset("10001", id)!.BlobId!;
+        var path = Path.Combine(fixture.Runtime.Layout.Attachments, "Originals", blobId + ".qenc");
+        Assert.Equal((id, blobId, true), await Inspect());
+
+        if (damage == "wrong-content-valid-ciphertext")
+        {
+            var wrong = content.ToArray();
+            wrong[^1] ^= 1;
+            await fixture.Originals.WriteAsync(blobId, wrong, replace: true);
+        }
+        else
+        {
+            using var encrypted = File.Open(path, FileMode.Open, FileAccess.ReadWrite);
+            if (damage == "truncated") encrypted.SetLength(encrypted.Length - 1);
+            else
+            {
+                encrypted.Seek(-1, SeekOrigin.End);
+                var last = encrypted.ReadByte();
+                encrypted.Seek(-1, SeekOrigin.End);
+                encrypted.WriteByte((byte)(last ^ 1));
+            }
+        }
+        Assert.Equal((id, blobId, false), await Inspect());
+
+        using var downloadedAgain = new MemoryStream(content);
+        var repaired = await fixture.Workspace.RetainQqOriginalAsync(downloadedAgain, "新文件名.txt", item, VerifySource, default, (id, blobId));
+        Assert.Equal(id, repaired);
+        Assert.Equal((id, blobId, true), await Inspect());
+        Assert.Equal(content, await fixture.Originals.ReadAsync(blobId));
+
+        Task<(string AssetId, string BlobId, bool IsIntact)?> Inspect() =>
+            fixture.Workspace.InspectRetainedQqOriginalAsync(scope, sourceId, item.Position, VerifySource, default);
+        void VerifySource() => _ = fixture.Scopes.GetActive(generation);
+    }
+
     [Fact]
     public async Task PreparedVisualCacheRebindsExactBytesWithoutSharingEarlierSourceOrPage()
     {
@@ -429,6 +477,43 @@ public sealed class FileLibraryWorkspaceIntegrationTests
     }
 
     [Fact]
+    public async Task RollingLimitPreservesAQqOriginalAlsoUsedByALocalFile()
+    {
+        using var fixture = new Fixture();
+        var (sourceId, generation) = CreateScopedQqFile(fixture);
+        using var bytes = new MemoryStream(Encoding.UTF8.GetBytes(Text));
+        var qq = await fixture.Workspace.ImportQqSnapshotAsync(bytes, "说明.txt", sourceId, generation, default, 0);
+        var local = await fixture.Workspace.ImportLocalAsync(fixture.Input("local.txt", Text));
+        var original = fixture.Archive.ReadLibraryAsset("10001", qq.Id)!.BlobId!;
+        Assert.Equal(original, fixture.Archive.ReadLibraryAsset("10001", local.Id)!.BlobId);
+        Assert.Equal(2, fixture.Archive.ReadLibraryBlobReferenceCounts("10001")[original]);
+
+        await fixture.Library.SetOtherMediaRollingBytesAsync(0);
+        var protectedScopes = new HashSet<string>(StringComparer.Ordinal);
+        Assert.Equal(0, (await fixture.Library.EnforceOtherMediaRollingLimitAsync(protectedScopes, default)).Removed);
+        Assert.True(fixture.Originals.Contains(original));
+        Assert.Equal(2, (await fixture.Library.ReadSnapshotAsync()).Files.Count);
+
+        await fixture.Library.DeleteManagedCopyAsync(local.Id);
+        Assert.Equal(1, (await fixture.Library.EnforceOtherMediaRollingLimitAsync(protectedScopes, default)).Removed);
+        Assert.False(fixture.Originals.Contains(original));
+        Assert.Empty((await fixture.Library.ReadSnapshotAsync()).Files);
+    }
+
+    [Fact]
+    public async Task ThumbnailCanReadWhileTheLibraryMutationGateIsHeld()
+    {
+        using var fixture = new Fixture(new FixedParser(new("png", [new(1, "合成图片", Text)], [])));
+        var source = fixture.Input("thumbnail.png", AttachmentImageReaderTests.CreateDetailedPng());
+        var info = await fixture.Workspace.ImportLocalAsync(source);
+        using var maintenance = fixture.Library.AcquireStorageMaintenance();
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var thumbnail = await fixture.Library.ReadThumbnailAsync(info.Id, timeout.Token);
+        Assert.NotNull(thumbnail);
+        Assert.True(thumbnail.IsFrozen);
+    }
+
+    [Fact]
     public async Task SelectedImagesAboveFormerRequestByteLimitsArePreparedWithTheirEvidenceIds()
     {
         using var fixture = new Fixture(new LocalAttachmentParser(new NoTextOcr()));
@@ -548,7 +633,7 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         { IsStreamingText = true, IsExplicitAttachment = true };
         using var original = fixture.Library.OpenOriginal(info.Id, default);
         using var lease = LocalAttachmentParser.OpenFullReadDocument(original, file, _ => { },
-            (_, _) => throw new InvalidOperationException("Word has no native PDF pages."), default);
+            (_, _, _) => throw new InvalidOperationException("Word has no native PDF pages."), default);
         var first = await lease.ReadAsync(1, 0, 7000, default);
         Assert.Equal("第一段", first.Text);
         Assert.Equal(2, first.NextUnitNumber);

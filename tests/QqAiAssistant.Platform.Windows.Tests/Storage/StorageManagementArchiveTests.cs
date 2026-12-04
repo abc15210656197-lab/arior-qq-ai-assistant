@@ -116,12 +116,18 @@ public sealed class StorageManagementArchiveTests
         archive.ExecuteStorageDeletion(archive.PreviewStorageDeletion(Account, [FirstGroup, SecondGroup], Cutoff, true, false));
 
         archive.RestoreManuallyClearedRanges(Account, [FirstGroup]);
-        var report = archive.IngestHistory([Envelope("reimported", FirstGroup, Cutoff.AddDays(-1), MessageSourceType.NapCatBackfill)]);
+        var reimported = Envelope("reimported", FirstGroup, Cutoff.AddDays(-1), MessageSourceType.NapCatBackfill);
+        var boundary = Envelope("boundary", SecondGroup, Cutoff, MessageSourceType.NapCatBackfill);
+        var report = archive.IngestHistory([reimported,
+            Envelope("excluded", SecondGroup, Cutoff.AddDays(-1), MessageSourceType.NapCatBackfill), boundary,
+            Envelope("also-excluded", SecondGroup, Cutoff.AddTicks(-1), MessageSourceType.NapCatBackfill)]);
 
         Assert.Null(archive.GetManuallyClearedBefore(FirstGroup));
         Assert.Equal(Cutoff, archive.GetManuallyClearedBefore(SecondGroup));
-        Assert.Equal(0, report.SkippedByManualRetention);
-        Assert.Single(archive.SnapshotMessages());
+        Assert.Equal(2, report.SkippedByManualRetention);
+        Assert.Equal(2, report.NewMessages);
+        Assert.Equal(new[] { reimported.Message.MessageId, boundary.Message.MessageId },
+            archive.SnapshotMessages().Select(message => message.MessageId));
     }
 
     [Fact]

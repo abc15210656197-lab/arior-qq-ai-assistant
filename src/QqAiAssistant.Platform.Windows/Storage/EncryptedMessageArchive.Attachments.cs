@@ -404,6 +404,17 @@ public sealed partial class EncryptedMessageArchive
         }
     }
 
+    public IReadOnlyDictionary<string, int> ReadLibraryBlobReferenceCounts(string accountId)
+    {
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            return _connection.Query("SELECT blob_id,count(*) FROM attachment_library WHERE account_id=? AND blob_id IS NOT NULL GROUP BY blob_id",
+                    accountId)
+                .ToDictionary(row => row[0]!, row => checked((int)ParseLong(row[1]!)), StringComparer.Ordinal);
+        }
+    }
+
     /// <summary>Removes only reconstructible attachment text; SQLite pages become reusable, not physically smaller.</summary>
     public long ClearAttachmentTextCache(string accountId, string id, bool removeLibraryEntry = false)
     {

@@ -22,7 +22,9 @@ public sealed partial class EncryptedMessageArchive
 {
     private const int MaximumCatalogUtf8Bytes = 4 * 1024 * 1024;
     private const int MaximumConversationPage = 500;
+    private const int ConversationScopeBatchSize = 200;
     public const int MaximumResumableHistoryWindows = 512;
+    private string? _boundAccountId;
 
     private void InitializeConversations()
     {
@@ -55,10 +57,17 @@ public sealed partial class EncryptedMessageArchive
                 _connection.Execute("BEGIN IMMEDIATE");
                 try
                 {
-                    _connection.Execute("INSERT INTO archive_account VALUES(1,?)", accountId);
-                    foreach (var descriptor in ReadLegacyGroupDescriptors(accountId))
-                        WriteDescriptor(descriptor);
+                    // A second connection may have bound the archive since the initial read.
+                    bound = ReadBoundAccount();
+                    if (bound is not null && bound != accountId) throw new InvalidOperationException("This archive belongs to a different QQ account.");
+                    if (bound is null)
+                    {
+                        _connection.Execute("INSERT INTO archive_account VALUES(1,?)", accountId);
+                        foreach (var descriptor in ReadLegacyGroupDescriptors(accountId))
+                            WriteDescriptor(descriptor);
+                    }
                     _connection.Execute("COMMIT");
+                    _boundAccountId = accountId;
                     return true;
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }
@@ -227,7 +236,7 @@ public sealed partial class EncryptedMessageArchive
             var hasOlder = rows.Count > count;
             var result = rows.Take(count).Select(row => StoredMessageCodec.Decode(row[0]!)).Reverse().ToArray();
             if (result.Any(message => message.GroupId != scopeKey)) throw new InvalidDataException("Archive payload does not match its conversation index.");
-            return new ArchiveConversationPage(result, hasOlder ? result[0].MessageId : null);
+            return new ArchiveConversationPage(ResolveMentionDisplayNamesLocked(result), hasOlder ? result[0].MessageId : null);
         }
     }
 
@@ -322,7 +331,8 @@ public sealed partial class EncryptedMessageArchive
         if (messages.Any(message => message.GroupId != scopeKey) ||
             !messages.Any(message => message.MessageId == messageId))
             throw new InvalidDataException("Archive payload does not match its conversation index.");
-        return new(scopeKey, new(messages, older.Count > olderCount ? messages[0].MessageId : null));
+        return new(scopeKey, new(ResolveMentionDisplayNamesLocked(messages),
+            older.Count > olderCount ? messages[0].MessageId : null));
     }
 
     /// <summary>
@@ -433,9 +443,10 @@ public sealed partial class EncryptedMessageArchive
         {
             ThrowIfDisposed();
             var found = new List<ArchiveTimelineReceipt>();
-            foreach (var batch in scopeKeys.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Chunk(200))
+            foreach (var batch in scopeKeys.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).Chunk(ConversationScopeBatchSize))
             {
-                foreach (var id in batch) { ValidateScopeKey(id); EnsureScopeBelongsToAccount(id); }
+                foreach (var id in batch) ValidateScopeKey(id);
+                EnsureScopesBelongToAccount(batch);
                 var slots = string.Join(',', batch.Select(_ => '?'));
                 var parameters = batch.Cast<object?>().ToList();
                 parameters.Add(sinceUtc.UtcTicks); parameters.Add(TimelineFinishedKind); parameters.Add(TimelineFinishedStatus); parameters.Add(TimelineOutcomeKind);
@@ -489,16 +500,25 @@ public sealed partial class EncryptedMessageArchive
         }
     }
 
-    private string? ReadBoundAccount() => _connection.Query("SELECT account_id FROM archive_account WHERE singleton=1").FirstOrDefault()?[0];
+    private string? ReadBoundAccount()
+    {
+        if (_boundAccountId is not null) return _boundAccountId;
+        var account = _connection.Query("SELECT account_id FROM archive_account WHERE singleton=1").FirstOrDefault()?[0];
+        if (!string.IsNullOrEmpty(account)) _boundAccountId = account;
+        return account;
+    }
 
     private void RequireBoundAccount(string accountId)
     {
-        if (ReadBoundAccount() != accountId) throw new InvalidOperationException("The authenticated QQ account does not own this archive.");
+        var bound = ReadBoundAccount();
+        if (string.IsNullOrEmpty(bound) || bound != accountId)
+            throw new InvalidOperationException("The authenticated QQ account does not own this archive.");
     }
 
-    private void EnsureMessageAccount(CanonicalMessage message)
+    private void EnsureMessageAccount(CanonicalMessage message) => EnsureMessageAccount(message, ReadBoundAccount());
+
+    private static void EnsureMessageAccount(CanonicalMessage message, string? bound)
     {
-        var bound = ReadBoundAccount();
         if (bound is null)
         {
             if (message.Conversation is not null) throw new InvalidOperationException("Bind the authenticated QQ account before live ingestion.");
@@ -507,11 +527,11 @@ public sealed partial class EncryptedMessageArchive
         if (message.Conversation?.AccountId != bound) throw new InvalidOperationException("Incoming message does not identify the archive's authenticated QQ account.");
     }
 
-    private void UpsertMessageConversation(CanonicalMessage message)
+    private void UpsertMessageConversation(CanonicalMessage firstMessage, long lastActivityTicks)
     {
-        var identity = message.Conversation!;
+        var identity = firstMessage.Conversation!;
         _connection.Execute("INSERT INTO conversations VALUES(?,?,?,?,?,?,1,?) ON CONFLICT(scope_key) DO UPDATE SET last_activity_ticks=max(coalesce(last_activity_ticks,0),excluded.last_activity_ticks)",
-            identity.ScopeKey, identity.AccountId, (int)identity.Kind, identity.PeerId, message.GroupDisplayName, null, message.ServerTimestampUtc.UtcTicks);
+            identity.ScopeKey, identity.AccountId, (int)identity.Kind, identity.PeerId, firstMessage.GroupDisplayName, null, lastActivityTicks);
     }
 
     private void WriteDescriptor(ConversationDescriptor descriptor)
@@ -539,14 +559,33 @@ public sealed partial class EncryptedMessageArchive
     private void EnsureScopeBelongsToAccount(string scopeKey)
     {
         var bound = ReadBoundAccount();
-        if (scopeKey.StartsWith("qqdm:", StringComparison.Ordinal))
-        {
-            var parts = scopeKey.Split(':');
-            if (bound is null || parts.Length != 3 || parts[1] != bound) throw new InvalidOperationException("Private conversation belongs to another QQ account.");
-            _ = new ConversationRef(parts[1], ConversationKind.Private, parts[2]);
-        }
+        EnsurePrivateScopeBelongsToAccount(scopeKey, bound);
         var owner = _connection.Query("SELECT account_id FROM conversations WHERE scope_key=?", scopeKey).FirstOrDefault()?[0];
         if (owner is not null && owner != bound) throw new InvalidOperationException("Conversation belongs to another QQ account.");
+    }
+
+    private void EnsureScopesBelongToAccount(IReadOnlyCollection<string> scopeKeys, CancellationToken token = default)
+    {
+        var bound = ReadBoundAccount();
+        foreach (var batch in scopeKeys.Chunk(ConversationScopeBatchSize))
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var scopeKey in batch) EnsurePrivateScopeBelongsToAccount(scopeKey, bound);
+            var slots = string.Join(',', batch.Select(_ => '?'));
+            // A legacy group can lack a directory row. Reject any known foreign owner.
+            if (_connection.Query($"SELECT 1 FROM conversations WHERE scope_key IN ({slots}) AND account_id IS NOT ? LIMIT 1",
+                batch.Cast<object?>().Append(bound).ToArray()).Count != 0)
+                throw new InvalidOperationException("Conversation belongs to another QQ account.");
+        }
+    }
+
+    private static void EnsurePrivateScopeBelongsToAccount(string scopeKey, string? account)
+    {
+        if (!scopeKey.StartsWith("qqdm:", StringComparison.Ordinal)) return;
+        var parts = scopeKey.Split(':');
+        if (account is null || parts.Length != 3 || parts[1] != account)
+            throw new InvalidOperationException("Private conversation belongs to another QQ account.");
+        _ = new ConversationRef(parts[1], ConversationKind.Private, parts[2]);
     }
 
     private static void ValidateScopeKey(string scopeKey)

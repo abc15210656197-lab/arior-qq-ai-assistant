@@ -21,9 +21,7 @@ public sealed partial class EncryptedMessageArchive
     public void WriteAcademicClarificationState(string accountId, string? previous, string payload)
     {
         var key = AcademicClarificationKey(accountId);
-        ArgumentException.ThrowIfNullOrWhiteSpace(payload);
-        var bytes = Encoding.UTF8.GetByteCount(payload);
-        if (bytes > MaximumAcademicClarificationBytes) throw new ArgumentException("待补充问题及答案已达到存储容量，未保存本次修改。", nameof(payload));
+        var bytes = MeasureAcademicClarification(payload);
         Write(bytes * 3L + 65536, () =>
         {
             lock (_sync)
@@ -33,15 +31,28 @@ public sealed partial class EncryptedMessageArchive
                 _connection.Execute("BEGIN IMMEDIATE");
                 try
                 {
-                    if (!string.Equals(ReadAcademicClarificationStateCore(key), previous, StringComparison.Ordinal))
-                        throw new InvalidOperationException("待补充问题已更新，请重新加载后再保存。");
-                    _connection.Execute("INSERT INTO app_state VALUES(?,?) ON CONFLICT(name) DO UPDATE SET payload=excluded.payload", key, payload);
+                    WriteAcademicClarificationStateCore(key, previous, payload);
                     _connection.Execute("COMMIT");
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }
             }
             return true;
         });
+    }
+
+    private static int MeasureAcademicClarification(string payload)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(payload);
+        var bytes = Encoding.UTF8.GetByteCount(payload);
+        if (bytes > MaximumAcademicClarificationBytes) throw new ArgumentException("待补充问题及答案已达到存储容量，未保存本次修改。", nameof(payload));
+        return bytes;
+    }
+
+    private void WriteAcademicClarificationStateCore(string key, string? previous, string payload)
+    {
+        if (!string.Equals(ReadAcademicClarificationStateCore(key), previous, StringComparison.Ordinal))
+            throw new InvalidOperationException("待补充问题已更新，请重新加载后再保存。");
+        _connection.Execute("INSERT INTO app_state VALUES(?,?) ON CONFLICT(name) DO UPDATE SET payload=excluded.payload", key, payload);
     }
 
     private string? ReadAcademicClarificationStateCore(string key)

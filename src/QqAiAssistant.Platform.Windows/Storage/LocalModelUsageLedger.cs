@@ -112,6 +112,7 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
 {
     private const string SchemaVersion = "1";
     private const string LegacyAuditSchema = "qq-ai-token-audit/v1";
+    private static readonly string IncidentFilter = $"outcome != {(int)DiagnosticOutcome.Succeeded}";
     private readonly Lock _dbLock = new();
     private readonly EncryptedSqliteConnection _connection;
     private readonly VerifiedRuntimeLayout? _runtime;
@@ -236,6 +237,8 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
             """);
         connection.Execute("CREATE INDEX IF NOT EXISTS idx_usage_observed ON model_usage_events(observed_utc_ticks)");
         connection.Execute("CREATE INDEX IF NOT EXISTS idx_usage_provider_observed ON model_usage_events(provider, observed_utc_ticks)");
+        connection.Execute($"CREATE INDEX IF NOT EXISTS idx_usage_incident_observed ON model_usage_events(observed_utc_ticks) WHERE {IncidentFilter}");
+        connection.Execute($"CREATE INDEX IF NOT EXISTS idx_usage_provider_incident_observed ON model_usage_events(provider, observed_utc_ticks) WHERE {IncidentFilter}");
     }
 
     public bool TryRecord(LocalTokenAuditEvent item)
@@ -358,324 +361,265 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
             }
 
             var whereSql = where.Count == 0 ? string.Empty : " WHERE " + string.Join(" AND ", where);
-            var argArray = args.ToArray();
-
-            // 1. Summary KPIs + Composition
-            var summaryRow = _connection.Query($"""
-                SELECT
-                    COUNT(*),
-                    SUM(CASE WHEN outcome = {(int)DiagnosticOutcome.Succeeded} THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN outcome = {(int)DiagnosticOutcome.Failed} THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN outcome = {(int)DiagnosticOutcome.Cancelled} THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN input_tokens IS NOT NULL THEN 1 ELSE 0 END),
-                    SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN 1 ELSE 0 END),
-                    COALESCE(SUM(input_tokens), 0),
-                    COALESCE(SUM(cached_input_tokens), 0),
-                    COALESCE(SUM(CASE
-                        WHEN uncached_input_tokens IS NOT NULL THEN uncached_input_tokens
-                        WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL AND cached_input_tokens <= input_tokens THEN input_tokens - cached_input_tokens
-                        WHEN input_tokens IS NOT NULL THEN input_tokens
-                        ELSE 0 END), 0),
-                    COALESCE(SUM(output_tokens), 0),
-                    COALESCE(SUM(CASE
-                        WHEN total_tokens IS NOT NULL THEN total_tokens
-                        WHEN input_tokens IS NOT NULL OR output_tokens IS NOT NULL THEN COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
-                        ELSE 0 END), 0),
-                    COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN input_tokens ELSE 0 END), 0),
-                    COALESCE(SUM(elapsed_ms), 0),
-                    MIN(observed_utc_ticks),
-                    MAX(observed_utc_ticks),
-                    MAX(CASE WHEN outcome != {(int)DiagnosticOutcome.Succeeded} THEN observed_utc_ticks ELSE NULL END),
-                    COALESCE(SUM(wire_input_bytes), 0),
-                    COALESCE(SUM(instruction_bytes), 0),
-                    COALESCE(SUM(memory_bytes), 0),
-                    COALESCE(SUM(comparison_bytes), 0),
-                    COALESCE(SUM(evidence_bytes), 0),
-                    COALESCE(SUM(images_count), 0),
-                    COALESCE(SUM(images_token_upper_bound), 0)
-                FROM model_usage_events{whereSql}
-                """, argArray);
-
-            var s = summaryRow[0];
-            var totalCalls = ParseLong(s[0]);
-            var succeededCalls = ParseLong(s[1]);
-            var failedCalls = ParseLong(s[2]);
-            var cancelledCalls = ParseLong(s[3]);
-            var usageReportedCalls = ParseLong(s[4]);
-            var cachedReportedCalls = ParseLong(s[5]);
-            var inputTokens = ParseLong(s[6]);
-            var cachedInputTokens = ParseLong(s[7]);
-            var uncachedInputTokens = ParseLong(s[8]);
-            var outputTokens = ParseLong(s[9]);
-            var totalTokens = ParseLong(s[10]);
-            var cachedReportedInputTokens = ParseLong(s[11]);
-            var totalElapsedMs = ParseLong(s[12]);
-            var earliestUtc = ParseTicks(s[13]);
-            var latestUtc = ParseTicks(s[14]);
-            var lastIncidentUtc = ParseTicks(s[15]);
-            var composition = new ModelUsageComposition(
-                ParseLong(s[16]),
-                ParseLong(s[17]),
-                ParseLong(s[18]),
-                ParseLong(s[19]),
-                ParseLong(s[20]),
-                ParseLong(s[21]),
-                ParseLong(s[22]));
-
-            // 2. Time-series bucketing (computed in C# using exact DisplayOffset for crisp Beijing-time day/hour alignment)
-            var seriesRows = _connection.Query($"""
-                SELECT
-                    observed_utc_ticks,
-                    outcome,
-                    input_tokens,
-                    cached_input_tokens,
-                    uncached_input_tokens,
-                    output_tokens
-                FROM model_usage_events{whereSql}
-                ORDER BY observed_utc_ticks ASC
-                """, argArray);
-
-            var series = BuildSeries(seriesRows, query, displayOffset);
-
-            // 3. CallKind breakdown
-            var kindRows = _connection.Query($"""
-                SELECT
-                    call_kind,
-                    COUNT(*),
-                    COALESCE(SUM(input_tokens), 0),
-                    COALESCE(SUM(cached_input_tokens), 0),
-                    COALESCE(SUM(CASE
-                        WHEN uncached_input_tokens IS NOT NULL THEN uncached_input_tokens
-                        WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL AND cached_input_tokens <= input_tokens THEN input_tokens - cached_input_tokens
-                        WHEN input_tokens IS NOT NULL THEN input_tokens
-                        ELSE 0 END), 0),
-                    COALESCE(SUM(output_tokens), 0),
-                    COALESCE(SUM(CASE
-                        WHEN total_tokens IS NOT NULL THEN total_tokens
-                        WHEN input_tokens IS NOT NULL OR output_tokens IS NOT NULL THEN COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
-                        ELSE 0 END), 0),
-                    COALESCE(SUM(elapsed_ms), 0)
-                FROM model_usage_events{whereSql}
-                GROUP BY call_kind
-                ORDER BY 7 DESC, 2 DESC
-                """, argArray)
-                .Select(r => new ModelUsageCallKindRow(
-                    (TokenAuditCallKind)ParseInt(r[0]),
-                    ParseLong(r[1]),
-                    ParseLong(r[2]),
-                    ParseLong(r[3]),
-                    ParseLong(r[4]),
-                    ParseLong(r[5]),
-                    ParseLong(r[6]),
-                    ParseLong(r[7])))
-                .ToArray();
-
-            // 4. Model + Effort breakdown
-            var modelRows = _connection.Query($"""
-                SELECT
-                    provider,
-                    model_id,
-                    reasoning_effort,
-                    COUNT(*),
-                    SUM(CASE WHEN outcome = {(int)DiagnosticOutcome.Succeeded} THEN 1 ELSE 0 END),
-                    COALESCE(SUM(input_tokens), 0),
-                    COALESCE(SUM(cached_input_tokens), 0),
-                    COALESCE(SUM(CASE
-                        WHEN uncached_input_tokens IS NOT NULL THEN uncached_input_tokens
-                        WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL AND cached_input_tokens <= input_tokens THEN input_tokens - cached_input_tokens
-                        WHEN input_tokens IS NOT NULL THEN input_tokens
-                        ELSE 0 END), 0),
-                    COALESCE(SUM(output_tokens), 0),
-                    COALESCE(SUM(CASE
-                        WHEN total_tokens IS NOT NULL THEN total_tokens
-                        WHEN input_tokens IS NOT NULL OR output_tokens IS NOT NULL THEN COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0)
-                        ELSE 0 END), 0),
-                    SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN 1 ELSE 0 END),
-                    COALESCE(SUM(CASE WHEN input_tokens IS NOT NULL AND cached_input_tokens IS NOT NULL THEN input_tokens ELSE 0 END), 0),
-                    COALESCE(SUM(elapsed_ms), 0)
-                FROM model_usage_events{whereSql}
-                GROUP BY provider, model_id, reasoning_effort
-                ORDER BY 10 DESC, 4 DESC
-                """, argArray)
-                .Select(r => new ModelUsageModelRow(
-                    (TokenAuditProvider)ParseInt(r[0]),
-                    r[1] ?? "",
-                    r[2] ?? "",
-                    ParseLong(r[3]),
-                    ParseLong(r[4]),
-                    ParseLong(r[5]),
-                    ParseLong(r[6]),
-                    ParseLong(r[7]),
-                    ParseLong(r[8]),
-                    ParseLong(r[9]),
-                    ParseLong(r[10]),
-                    ParseLong(r[11]),
-                    ParseLong(r[12])))
-                .ToArray();
-
-            // 5. Recent non-succeeded incidents (capped at 20)
-            var incidentWhere = where.Count == 0
-                ? $" WHERE outcome != {(int)DiagnosticOutcome.Succeeded}"
-                : $"{whereSql} AND outcome != {(int)DiagnosticOutcome.Succeeded}";
-            var incidents = _connection.Query($"""
-                SELECT observed_utc_ticks, provider, call_kind, outcome, failure, model_id, reasoning_effort, elapsed_ms
-                FROM model_usage_events{incidentWhere}
-                ORDER BY observed_utc_ticks DESC
-                LIMIT 20
-                """, argArray)
-                .Select(r => new ModelUsageIncidentRow(
-                    new DateTimeOffset(ParseLong(r[0]), TimeSpan.Zero),
-                    (TokenAuditProvider)ParseInt(r[1]),
-                    (TokenAuditCallKind)ParseInt(r[2]),
-                    (DiagnosticOutcome)ParseInt(r[3]),
-                    (DiagnosticFailure)ParseInt(r[4]),
-                    r[5] ?? "",
-                    r[6] ?? "",
-                    ParseLong(r[7])))
-                .ToArray();
-
-            // 6. Distinct providers present across the whole ledger
-            var providers = _connection.Query("SELECT DISTINCT provider FROM model_usage_events ORDER BY provider")
-                .Select(r => (TokenAuditProvider)ParseInt(r[0]))
-                .Where(Enum.IsDefined)
-                .ToArray();
-
-            return new ModelUsageSnapshot(
-                totalCalls,
-                succeededCalls,
-                failedCalls,
-                cancelledCalls,
-                usageReportedCalls,
-                cachedReportedCalls,
-                inputTokens,
-                cachedInputTokens,
-                uncachedInputTokens,
-                outputTokens,
-                totalTokens,
-                cachedReportedInputTokens,
-                totalElapsedMs,
-                earliestUtc,
-                latestUtc,
-                lastIncidentUtc,
-                composition,
-                series,
-                kindRows,
-                modelRows,
-                incidents,
-                providers);
+            return ReadSnapshot(query, displayOffset, whereSql, args);
         }
     }
 
-    private static IReadOnlyList<ModelUsageTimeBucket> BuildSeries(
-        IReadOnlyList<string?[]> rows,
+    private ModelUsageSnapshot ReadSnapshot(
         ModelUsageQuery query,
-        TimeSpan displayOffset)
+        TimeSpan displayOffset,
+        string whereSql,
+        List<object?> filterArgs)
     {
-        var buckets = new Dictionary<string, MutableBucket>(StringComparer.Ordinal);
-        // Pre-seed contiguous buckets for bounded hourly/short daily windows so empty hours/days are visible.
-        if (query.StartUtcInclusive is { } startUtc && query.EndUtcExclusive is { } endUtc)
+        var hourly = query.BucketKind == ModelUsageBucketKind.Hour;
+        var bucketTicks = hourly ? TimeSpan.TicksPerHour : TimeSpan.TicksPerDay;
+        var summary = new UsageTotals();
+        var kinds = new Dictionary<TokenAuditCallKind, UsageTotals>();
+        var models = new Dictionary<(TokenAuditProvider Provider, string ModelId, string Effort), UsageTotals>();
+        var buckets = new Dictionary<long, TimeBucketTotals>();
+        (long Wire, long Instructions, long Memory, long Comparison, long Evidence, long Images, long ImageTokens)
+            composition = default;
+        long? earliestTicks = null;
+        long? latestTicks = null;
+
+        // Group in SQLite, then combine the groups into the summary and each dashboard breakdown.
+        // Bucket sums intentionally require a reported input count for cached/uncached input telemetry.
+        var groups = _connection.ReadRows($"""
+            SELECT
+                (observed_utc_ticks + ?) / ?,
+                provider, model_id, reasoning_effort, call_kind,
+                count(*),
+                count(CASE WHEN outcome = {(int)DiagnosticOutcome.Succeeded} THEN 1 END),
+                count(CASE WHEN outcome = {(int)DiagnosticOutcome.Failed} THEN 1 END),
+                count(CASE WHEN outcome = {(int)DiagnosticOutcome.Cancelled} THEN 1 END),
+                count(input_tokens),
+                count(CASE WHEN input_tokens IS NOT NULL THEN cached_input_tokens END),
+                sum(input_tokens),
+                sum(cached_input_tokens),
+                sum(COALESCE(uncached_input_tokens, CASE
+                    WHEN cached_input_tokens <= input_tokens THEN input_tokens - cached_input_tokens
+                    ELSE input_tokens END)),
+                sum(output_tokens),
+                sum(COALESCE(total_tokens, COALESCE(input_tokens, 0) + COALESCE(output_tokens, 0))),
+                sum(CASE WHEN cached_input_tokens IS NOT NULL THEN input_tokens END),
+                sum(elapsed_ms),
+                sum(CASE WHEN input_tokens IS NOT NULL THEN cached_input_tokens END),
+                sum(CASE WHEN input_tokens IS NOT NULL
+                    THEN COALESCE(uncached_input_tokens, CASE
+                        WHEN cached_input_tokens IS NULL THEN input_tokens
+                        ELSE max(0, input_tokens - cached_input_tokens) END) END),
+                min(observed_utc_ticks), max(observed_utc_ticks),
+                sum(wire_input_bytes), sum(instruction_bytes), sum(memory_bytes), sum(comparison_bytes),
+                sum(evidence_bytes), sum(images_count), sum(images_token_upper_bound)
+            FROM model_usage_events{whereSql}
+            GROUP BY 1, provider, model_id, reasoning_effort, call_kind
+            """, [displayOffset.Ticks, bucketTicks, .. filterArgs]);
+
+        foreach (var row in groups)
         {
-            var localStart = startUtc.ToOffset(displayOffset);
-            var localEnd = endUtc.AddTicks(-1).ToOffset(displayOffset);
-            if (query.BucketKind == ModelUsageBucketKind.Hour)
+            var usage = new UsageTotals
             {
-                var cursor = new DateTimeOffset(localStart.Year, localStart.Month, localStart.Day, localStart.Hour, 0, 0, displayOffset);
-                var guard = 0;
-                while (cursor <= localEnd && guard++ < 48)
-                {
-                    var key = cursor.ToString("yyyy-MM-dd HH", CultureInfo.InvariantCulture);
-                    buckets[key] = new MutableBucket(key, cursor.ToString("HH:00", CultureInfo.InvariantCulture));
-                    cursor = cursor.AddHours(1);
-                }
-            }
-            else
+                Calls = ParseLong(row[5]),
+                Succeeded = ParseLong(row[6]),
+                Failed = ParseLong(row[7]),
+                Cancelled = ParseLong(row[8]),
+                UsageReportedCalls = ParseLong(row[9]),
+                CachedReportedCalls = ParseLong(row[10]),
+                Input = ParseLong(row[11]),
+                Cached = ParseLong(row[12]),
+                Uncached = ParseLong(row[13]),
+                Output = ParseLong(row[14]),
+                Total = ParseLong(row[15]),
+                CachedReportedInput = ParseLong(row[16]),
+                ElapsedMs = ParseLong(row[17])
+            };
+            summary.Add(usage);
+            var kind = (TokenAuditCallKind)ParseInt(row[4]);
+            var model = ((TokenAuditProvider)ParseInt(row[1]), row[2] ?? "", row[3] ?? "");
+            AddUsage(kinds, kind, usage);
+            AddUsage(models, model, usage);
+
+            var bucketIndex = ParseLong(row[0]);
+            var bucket = buckets.GetValueOrDefault(bucketIndex);
+            bucket.Add(usage, ParseLong(row[18]), ParseLong(row[19]));
+            buckets[bucketIndex] = bucket;
+
+            var groupStart = ParseLong(row[20]);
+            var groupEnd = ParseLong(row[21]);
+            earliestTicks = Math.Min(earliestTicks ?? groupStart, groupStart);
+            latestTicks = Math.Max(latestTicks ?? groupEnd, groupEnd);
+            checked
             {
-                var cursor = new DateTimeOffset(localStart.Year, localStart.Month, localStart.Day, 0, 0, 0, displayOffset);
-                var spanDays = (localEnd.Date - localStart.Date).TotalDays;
-                if (spanDays is >= 0 and <= 31)
-                {
-                    while (cursor.Date <= localEnd.Date)
-                    {
-                        var key = cursor.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-                        buckets[key] = new MutableBucket(key, cursor.ToString("MM-dd", CultureInfo.InvariantCulture));
-                        cursor = cursor.AddDays(1);
-                    }
-                }
+                composition.Wire += ParseLong(row[22]);
+                composition.Instructions += ParseLong(row[23]);
+                composition.Memory += ParseLong(row[24]);
+                composition.Comparison += ParseLong(row[25]);
+                composition.Evidence += ParseLong(row[26]);
+                composition.Images += ParseLong(row[27]);
+                composition.ImageTokens += ParseLong(row[28]);
             }
         }
 
-        foreach (var r in rows)
-        {
-            var ticks = ParseLong(r[0]);
-            var local = new DateTimeOffset(ticks, TimeSpan.Zero).ToOffset(displayOffset);
-            var (key, label) = query.BucketKind == ModelUsageBucketKind.Hour
-                ? (local.ToString("yyyy-MM-dd HH", CultureInfo.InvariantCulture), local.ToString("HH:00", CultureInfo.InvariantCulture))
-                : (local.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), local.ToString("MM-dd", CultureInfo.InvariantCulture));
+        DateTimeOffset? earliestUtc = earliestTicks is { } first ? new DateTimeOffset(first, TimeSpan.Zero) : null;
+        DateTimeOffset? latestUtc = latestTicks is { } last ? new DateTimeOffset(last, TimeSpan.Zero) : null;
+        // Validate the offset and range exactly as when converting individual events with ToOffset.
+        _ = earliestUtc?.ToOffset(displayOffset);
+        _ = latestUtc?.ToOffset(displayOffset);
+        SeedEmptyBuckets(buckets, query, displayOffset, hourly, bucketTicks);
 
-            if (!buckets.TryGetValue(key, out var b))
-            {
-                b = new MutableBucket(key, label);
-                buckets[key] = b;
-            }
+        var callKinds = kinds
+            .OrderByDescending(x => x.Value.Total)
+            .ThenByDescending(x => x.Value.Calls)
+            .ThenBy(x => x.Key)
+            .Select(x => new ModelUsageCallKindRow(
+                x.Key, x.Value.Calls, x.Value.Input, x.Value.Cached, x.Value.Uncached,
+                x.Value.Output, x.Value.Total, x.Value.ElapsedMs))
+            .ToArray();
+        var modelRows = models
+            .OrderByDescending(x => x.Value.Total)
+            .ThenByDescending(x => x.Value.Calls)
+            .ThenBy(x => x.Key.Provider)
+            .ThenBy(x => x.Key.ModelId, StringComparer.Ordinal)
+            .ThenBy(x => x.Key.Effort, StringComparer.Ordinal)
+            .Select(x => new ModelUsageModelRow(
+                x.Key.Provider, x.Key.ModelId, x.Key.Effort, x.Value.Calls, x.Value.Succeeded,
+                x.Value.Input, x.Value.Cached, x.Value.Uncached, x.Value.Output, x.Value.Total,
+                x.Value.CachedReportedCalls, x.Value.CachedReportedInput, x.Value.ElapsedMs))
+            .ToArray();
 
-            b.Calls++;
-            var outcome = (DiagnosticOutcome)ParseInt(r[1]);
-            if (outcome == DiagnosticOutcome.Failed) b.FailedCalls++;
-            else if (outcome == DiagnosticOutcome.Cancelled) b.CancelledCalls++;
+        var incidents = ReadRecentIncidents(whereSql, filterArgs.ToArray());
+        return new ModelUsageSnapshot(
+            summary.Calls, summary.Succeeded, summary.Failed, summary.Cancelled,
+            summary.UsageReportedCalls, summary.CachedReportedCalls, summary.Input, summary.Cached,
+            summary.Uncached, summary.Output, summary.Total, summary.CachedReportedInput, summary.ElapsedMs,
+            earliestUtc, latestUtc, incidents.FirstOrDefault()?.ObservedAtUtc,
+            new ModelUsageComposition(
+                composition.Wire, composition.Instructions, composition.Memory, composition.Comparison,
+                composition.Evidence, composition.Images, composition.ImageTokens),
+            buckets.OrderBy(x => x.Key).Select(x => x.Value.ToRow(x.Key * bucketTicks, hourly)).ToArray(),
+            callKinds, modelRows, incidents, ReadAvailableProviders());
+    }
 
-            var inp = ParseNullableLong(r[2]);
-            var cached = ParseNullableLong(r[3]);
-            var uncached = ParseNullableLong(r[4]);
-            var output = ParseNullableLong(r[5]);
-
-            if (inp is { } iVal)
-            {
-                b.InputTokens += iVal;
-                if (cached is { } cVal)
-                {
-                    b.CachedInputTokens += cVal;
-                    b.CachedReportedCalls++;
-                    b.CachedReportedInputTokens += iVal;
-                    b.UncachedInputTokens += uncached ?? Math.Max(0, iVal - cVal);
-                }
-                else
-                {
-                    b.UncachedInputTokens += uncached ?? iVal;
-                }
-            }
-            if (output is { } oVal) b.OutputTokens += oVal;
-        }
-
-        return buckets.Values
-            .OrderBy(b => b.Key, StringComparer.Ordinal)
-            .Select(b => new ModelUsageTimeBucket(
-                b.Key,
-                b.Label,
-                b.Calls,
-                b.FailedCalls,
-                b.CancelledCalls,
-                b.InputTokens,
-                b.CachedInputTokens,
-                b.UncachedInputTokens,
-                b.OutputTokens,
-                b.CachedReportedCalls,
-                b.CachedReportedInputTokens))
+    private ModelUsageIncidentRow[] ReadRecentIncidents(string whereSql, object?[] filterArgs)
+    {
+        var incidentWhere = whereSql.Length == 0 ? $" WHERE {IncidentFilter}" : $"{whereSql} AND {IncidentFilter}";
+        return _connection.ReadRows($"""
+            SELECT observed_utc_ticks, provider, call_kind, outcome, failure, model_id, reasoning_effort, elapsed_ms
+            FROM model_usage_events{incidentWhere}
+            ORDER BY observed_utc_ticks DESC
+            LIMIT 20
+            """, filterArgs)
+            .Select(r => new ModelUsageIncidentRow(
+                new DateTimeOffset(ParseLong(r[0]), TimeSpan.Zero),
+                (TokenAuditProvider)ParseInt(r[1]),
+                (TokenAuditCallKind)ParseInt(r[2]),
+                (DiagnosticOutcome)ParseInt(r[3]),
+                (DiagnosticFailure)ParseInt(r[4]),
+                r[5] ?? "",
+                r[6] ?? "",
+                ParseLong(r[7])))
             .ToArray();
     }
 
-    private sealed class MutableBucket(string key, string label)
+    private TokenAuditProvider[] ReadAvailableProviders()
     {
-        public string Key { get; } = key;
-        public string Label { get; } = label;
-        public long Calls;
-        public long FailedCalls;
-        public long CancelledCalls;
-        public long InputTokens;
-        public long CachedInputTokens;
-        public long UncachedInputTokens;
-        public long OutputTokens;
-        public long CachedReportedCalls;
-        public long CachedReportedInputTokens;
+        // The filter menu spans the ledger, so probe the provider index independently of the date and model filters.
+        var choices = string.Join(", ", Enum.GetValues<TokenAuditProvider>().Select(provider => $"({(int)provider})"));
+        return _connection.ReadRows($"""
+            WITH providers(provider) AS (VALUES {choices})
+            SELECT provider FROM providers
+            WHERE EXISTS (
+                SELECT 1 FROM model_usage_events AS events WHERE events.provider = providers.provider
+            )
+            ORDER BY provider
+            """)
+            .Select(r => (TokenAuditProvider)ParseInt(r[0]))
+            .ToArray();
+    }
+
+    private static void SeedEmptyBuckets(
+        Dictionary<long, TimeBucketTotals> buckets,
+        ModelUsageQuery query,
+        TimeSpan displayOffset,
+        bool hourly,
+        long bucketTicks)
+    {
+        if (query.StartUtcInclusive is not { } startUtc || query.EndUtcExclusive is not { } endUtc)
+            return;
+
+        var first = startUtc.ToOffset(displayOffset).Ticks / bucketTicks;
+        var last = endUtc.AddTicks(-1).ToOffset(displayOffset).Ticks / bucketTicks;
+        if (!hourly && last - first > 31) return;
+        if (hourly) last = Math.Min(last, first + 47);
+        for (var bucket = first; bucket <= last; bucket++)
+            buckets.TryAdd(bucket, default);
+    }
+
+    private static void AddUsage<TKey>(Dictionary<TKey, UsageTotals> groups, TKey key, UsageTotals usage)
+        where TKey : notnull
+    {
+        var total = groups.GetValueOrDefault(key);
+        total.Add(usage);
+        groups[key] = total;
+    }
+
+    private struct UsageTotals
+    {
+        public long Calls, Succeeded, Failed, Cancelled;
+        public long UsageReportedCalls, CachedReportedCalls, CachedReportedInput;
+        public long Input, Cached, Uncached, Output, Total, ElapsedMs;
+
+        public void Add(UsageTotals usage)
+        {
+            checked
+            {
+                Calls += usage.Calls;
+                Succeeded += usage.Succeeded;
+                Failed += usage.Failed;
+                Cancelled += usage.Cancelled;
+                UsageReportedCalls += usage.UsageReportedCalls;
+                CachedReportedCalls += usage.CachedReportedCalls;
+                CachedReportedInput += usage.CachedReportedInput;
+                Input += usage.Input;
+                Cached += usage.Cached;
+                Uncached += usage.Uncached;
+                Output += usage.Output;
+                Total += usage.Total;
+                ElapsedMs += usage.ElapsedMs;
+            }
+        }
+    }
+
+    private struct TimeBucketTotals
+    {
+        private long _calls, _failed, _cancelled, _input, _cached, _uncached, _output;
+        private long _cachedReportedCalls, _cachedReportedInput;
+
+        public void Add(UsageTotals usage, long cached, long uncached)
+        {
+            checked
+            {
+                _calls += usage.Calls;
+                _failed += usage.Failed;
+                _cancelled += usage.Cancelled;
+                _input += usage.Input;
+                _cached += cached;
+                _uncached += uncached;
+                _output += usage.Output;
+                _cachedReportedCalls += usage.CachedReportedCalls;
+                _cachedReportedInput += usage.CachedReportedInput;
+            }
+        }
+
+        public readonly ModelUsageTimeBucket ToRow(long localTicks, bool hourly)
+        {
+            var local = new DateTime(localTicks);
+            return new ModelUsageTimeBucket(
+                local.ToString(hourly ? "yyyy-MM-dd HH" : "yyyy-MM-dd", CultureInfo.InvariantCulture),
+                local.ToString(hourly ? "HH:00" : "MM-dd", CultureInfo.InvariantCulture),
+                _calls, _failed, _cancelled, _input, _cached, _uncached, _output,
+                _cachedReportedCalls, _cachedReportedInput);
+        }
     }
 
     private async Task WriteLoopAsync()
@@ -920,15 +864,8 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
     private static long ParseLong(string? value) =>
         long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
 
-    private static long? ParseNullableLong(string? value) =>
-        long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : null;
-
     private static int ParseInt(string? value) =>
         int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) ? parsed : 0;
-
-    private static DateTimeOffset? ParseTicks(string? value) =>
-        long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var ticks)
-            ? new DateTimeOffset(ticks, TimeSpan.Zero) : null;
 
     public async ValueTask DisposeAsync()
     {

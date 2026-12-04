@@ -20,6 +20,7 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
     OpenedAttachmentStore? openedFiles = null) : IFileLibraryService
 {
     private readonly SemaphoreSlim _actions = new(1, 1);
+    private readonly SemaphoreSlim _thumbnailReads = new(4, 4);
     internal bool GrantWorkspaceSelection { get; init; } = true;
     private string Account => archive.BoundAccountId ?? throw new AttachmentReadException("account_required", "文件库尚未绑定账号。");
     public Task<FileLibrarySnapshot> ReadSnapshotAsync(CancellationToken token = default) => Task.Run(() =>
@@ -27,6 +28,7 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
         token.ThrowIfCancellationRequested();
         var account = Account;
         var assets = archive.ReadLibraryAssets(account);
+        var originalSizes = originals.ReadStoredFileLengths(token);
         var files = assets.Select(asset =>
         {
             token.ThrowIfCancellationRequested();
@@ -39,9 +41,10 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
             token.ThrowIfCancellationRequested();
             var (asset, info) = file;
             var source = info.SourceMessageId is { } messageId ? sources.GetValueOrDefault(messageId) : null;
-            var retained = asset.BlobId is not null && originals.Contains(asset.BlobId);
+            var storedBytes = 0L;
+            var retained = asset.BlobId is not null && originalSizes.TryGetValue(asset.BlobId, out storedBytes);
             return new FileLibraryItem(asset.Id, info.DisplayName, info.Format, info.SourceMessageId is null ? "本机选择" : "QQ 附件",
-                retained ? originals.StoredBytes(asset.BlobId!) : 0, asset.ParsedPayloadBytes, asset.ParsedUnits,
+                storedBytes, asset.ParsedPayloadBytes, asset.ParsedUnits,
                 retained, asset.ParsedUnits != 0 && !info.IsStatusOnly, info.HasUnreadVisuals, info.Notice, info.SourceMessageId)
             {
                 SourceConversationKey = source?.ConversationKey,
@@ -52,7 +55,7 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
         var database = Path.Combine(originals.RuntimeRoot, "Data", "Database", "messages.db");
         var databaseBytes = (File.Exists(database) ? new FileInfo(database).Length : 0) +
             (File.Exists(database + "-wal") ? new FileInfo(database + "-wal").Length : 0);
-        return new FileLibrarySnapshot(rows, originals.TotalStoredBytes(), assets.Sum(a => a.ParsedPayloadBytes), 0,
+        return new FileLibrarySnapshot(rows, originalSizes.Values.Sum(), assets.Sum(a => a.ParsedPayloadBytes), 0,
             databaseBytes, checkpoints.TotalStoredBytes(), originals.AvailableBytes, ProtectedArtifactStore.StartupReserveBytes,
             ProtectedArtifactStore.WorkingReserveBytes, workspace.CacheQuotaBytes)
         { OtherMediaRollingBytes = workspace.OtherMediaRollingBytes };
@@ -83,14 +86,17 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
         var account = Account;
         var limit = workspace.OtherMediaRollingBytes;
         var originalsBySource = await Task.Run(() => archive.ReadQqLibraryOriginalsByMessageTime(account), token).ConfigureAwait(false);
+        if (originalsBySource.Count == 0) return (0, null);
+        var originalSizes = originals.ReadStoredFileLengths(token);
+        var referenceCounts = archive.ReadLibraryBlobReferenceCounts(account);
         var protectedBlobs = originalsBySource.Where(item => protectedScopes.Contains(item.ScopeKey) || workspace.IsLibrarySelected(item.AssetId))
             .Select(item => item.BlobId).ToHashSet(StringComparer.Ordinal);
         // One stored copy may back several entries (the same image forwarded); count and remove it once.
-        var copies = originalsBySource.Where(item => !protectedBlobs.Contains(item.BlobId) && originals.Contains(item.BlobId))
+        var copies = originalsBySource.Where(item => !protectedBlobs.Contains(item.BlobId) && originalSizes.ContainsKey(item.BlobId))
             .GroupBy(item => item.BlobId, StringComparer.Ordinal)
             // A copy also used by a file the user added from this computer is never removed here, so its bytes
             // would not be freed: leave it out of both the count and the removal.
-            .Where(group => archive.CountLibraryBlobReferences(account, group.Key) <= group.Count())
+            .Where(group => referenceCounts.TryGetValue(group.Key, out var count) && count == group.Count())
             .Select(group => (Entries: group.ToArray(), Bytes: group.Max(item => item.OriginalBytes),
                 Oldest: group.Min(item => item.SentAtUtc)))
             .OrderBy(copy => copy.Oldest).ToArray();
@@ -274,7 +280,7 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
             var acquired = false;
             try
             {
-                await _actions.WaitAsync(token).ConfigureAwait(false);
+                await _thumbnailReads.WaitAsync(token).ConfigureAwait(false);
                 acquired = true;
                 token.ThrowIfCancellationRequested();
                 if (archive.BoundAccountId != account) return null;
@@ -290,7 +296,7 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
             catch { return null; } // Missing, corrupt, oversized or unsupported previews use the file-type placeholder.
-            finally { if (acquired) _actions.Release(); }
+            finally { if (acquired) _thumbnailReads.Release(); }
         }, token);
     }
 

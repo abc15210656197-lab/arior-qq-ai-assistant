@@ -12,6 +12,13 @@ public sealed record ArchiveQqLibraryOriginal(string AssetId, string BlobId, lon
 
 public sealed partial class EncryptedMessageArchive
 {
+    private const string LibrarySourceMessageIdSql =
+        "CASE WHEN json_valid(manifest) THEN json_extract(manifest,'$.SourceMessageId') END";
+    private const string FindQqLibrarySourceSql =
+        " FROM attachment_library WHERE account_id=? AND source_position=? AND " + LibrarySourceMessageIdSql + " = ?";
+    private const string FindQqLibraryOriginalSql = FindQqLibrarySourceSql + " AND blob_id IS NOT NULL AND original_bytes>0";
+    private const string QqAttachmentSourceIndexName = "attachment_library_qq_source";
+    private bool _qqAttachmentSourceIndexAttempted;
     private bool _qqAttachmentDownloadScopeIndexAttempted;
     private bool _qqAttachmentDownloadScopeIndexReady;
 
@@ -70,6 +77,38 @@ public sealed partial class EncryptedMessageArchive
             }, StorageWriteKind.Database);
         }
         catch (Exception exception) when (exception is not OutOfMemoryException and not AccessViolationException) { }
+    }
+
+    private void PrepareQqAttachmentSourceIndexOnce()
+    {
+        long rows;
+        lock (_sync)
+        {
+            ThrowIfDisposed();
+            if (_qqAttachmentSourceIndexAttempted) return;
+            _qqAttachmentSourceIndexAttempted = true;
+            if (_connection.Query("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", QqAttachmentSourceIndexName).Count != 0)
+                return;
+            rows = ParseLong(_connection.Query("SELECT count(*) FROM attachment_library")[0][0]!);
+        }
+        try
+        {
+            // Build on first use under the write quota. Old manifests are indexed without rewriting them.
+            Write(checked(4L * 1024 * 1024 + rows * 1024), () =>
+            {
+                lock (_sync)
+                {
+                    ThrowIfDisposed();
+                    _connection.Execute($"CREATE INDEX IF NOT EXISTS {QqAttachmentSourceIndexName} " +
+                        $"ON attachment_library(account_id,({LibrarySourceMessageIdSql}),source_position,id)");
+                    return true;
+                }
+            });
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+        {
+            // A read can still use the original expression when index creation is denied.
+        }
     }
 
     private void QueueQqAttachmentDownloadsLocked(CanonicalMessage message, bool realtime)
@@ -171,19 +210,33 @@ public sealed partial class EncryptedMessageArchive
     {
         ArgumentNullException.ThrowIfNull(scope);
         if (position < 0) throw new ArgumentOutOfRangeException(nameof(position));
+        PrepareQqAttachmentSourceIndexOnce();
         lock (_sync)
         {
             ThrowIfDisposed(); RequireBoundAccount(accountId);
             if (!HasScopedQqLibrarySource(scope, messageId)) return null;
             // SourceMessageId is retained in the library manifest after the user clears parsed text.
             // Reject different originals claiming the same exact source position instead of picking an arbitrary one.
-            var matches = _connection.Query("""
-                SELECT DISTINCT blob_id FROM attachment_library WHERE account_id=? AND source_position=?
-                AND blob_id IS NOT NULL AND original_bytes>0
-                AND CASE WHEN json_valid(manifest) THEN json_extract(manifest,'$.SourceMessageId') END = ?
-                LIMIT 2
-                """, accountId, position, messageId);
+            var matches = _connection.Query("SELECT DISTINCT blob_id" + FindQqLibraryOriginalSql + " LIMIT 2",
+                accountId, position, messageId);
             return matches.Count == 1 ? matches[0][0] : null;
+        }
+    }
+
+    /// <summary>Finds a single authorized library asset and its original for exact local reuse.</summary>
+    public (string AssetId, string BlobId, long OriginalBytes)? ReadScopedQqLibraryOriginalLocation(
+        string accountId, QueryScope scope, string messageId, int position)
+    {
+        ArgumentNullException.ThrowIfNull(scope);
+        if (position < 0) throw new ArgumentOutOfRangeException(nameof(position));
+        PrepareQqAttachmentSourceIndexOnce();
+        lock (_sync)
+        {
+            ThrowIfDisposed(); RequireBoundAccount(accountId);
+            if (!HasScopedQqLibrarySource(scope, messageId)) return null;
+            var matches = _connection.Query("SELECT id,blob_id,original_bytes" + FindQqLibraryOriginalSql + " LIMIT 2",
+                accountId, position, messageId);
+            return matches.Count == 1 ? (matches[0][0]!, matches[0][1]!, ParseLong(matches[0][2]!)) : null;
         }
     }
 
@@ -191,16 +244,14 @@ public sealed partial class EncryptedMessageArchive
     {
         ArgumentNullException.ThrowIfNull(scope);
         if (position < 0) throw new ArgumentOutOfRangeException(nameof(position));
+        PrepareQqAttachmentSourceIndexOnce();
         lock (_sync)
         {
             ThrowIfDisposed(); RequireBoundAccount(accountId);
             if (!HasScopedQqLibrarySource(scope, messageId)) return null;
             // Older manual QQ imports have a source in their manifest without an automatic-download record.
-            var id = _connection.Query("""
-                SELECT id FROM attachment_library WHERE account_id=? AND source_position=?
-                AND CASE WHEN json_valid(manifest) THEN json_extract(manifest,'$.SourceMessageId') END = ?
-                ORDER BY id LIMIT 1
-                """, accountId, position, messageId).FirstOrDefault()?[0];
+            var id = _connection.Query("SELECT id" + FindQqLibrarySourceSql + " ORDER BY id LIMIT 1",
+                accountId, position, messageId).FirstOrDefault()?[0];
             return id is null ? null : ReadLibraryAsset(accountId, id);
         }
     }

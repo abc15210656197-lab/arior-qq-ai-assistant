@@ -68,10 +68,13 @@ internal sealed class EncryptedSqliteConnection : IDisposable
         if (result is not 100 and not 101) Check(result);
     }
 
-    internal IReadOnlyList<string?[]> Query(string sql, params object?[] parameters)
+    internal IReadOnlyList<string?[]> Query(string sql, params object?[] parameters) =>
+        ReadRows(sql, parameters).ToList();
+
+    // Enumerate within the caller's connection lock so early exit disposes the active statement.
+    internal IEnumerable<string?[]> ReadRows(string sql, params object?[] parameters)
     {
         using var statement = Prepare(sql, parameters);
-        var rows = new List<string?[]>();
         int status;
         while ((status = _api.Step(statement.Handle)) == 100)
         {
@@ -81,10 +84,9 @@ internal sealed class EncryptedSqliteConnection : IDisposable
                 var pointer = _api.ColumnText(statement.Handle, index);
                 row[index] = pointer == 0 ? null : Marshal.PtrToStringUTF8(pointer);
             }
-            rows.Add(row);
+            yield return row;
         }
         if (status != 101) Check(status);
-        return rows;
     }
 
     internal long Changes => _api.Changes(_database);

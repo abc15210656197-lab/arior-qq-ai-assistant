@@ -43,10 +43,11 @@ public sealed partial class EncryptedMessageArchive
             var start = scope.StartUtcInclusive.UtcTicks;
             var end = scope.EndUtcExclusive.UtcTicks;
             var step = Math.Max(1, (end - start + bucketCount - 1) / bucketCount);
-            foreach (var batch in ids.Chunk(200))
+            foreach (var batch in ids.Chunk(ConversationScopeBatchSize))
             {
                 token.ThrowIfCancellationRequested();
-                foreach (var id in batch) { ValidateScopeKey(id); EnsureScopeBelongsToAccount(id); }
+                // QueryScope has validated the key syntax. The catalog query below validates ownership.
+                foreach (var id in batch) EnsurePrivateScopeBelongsToAccount(id, account);
                 var slots = string.Join(',', batch.Select(_ => '?'));
                 var identityParameters = batch.Cast<object?>().Append(account).ToArray();
                 var catalog = _connection.Query($"SELECT scope_key,display_name FROM conversations WHERE scope_key IN ({slots}) AND account_id=?", identityParameters);

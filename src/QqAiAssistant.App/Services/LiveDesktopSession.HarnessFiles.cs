@@ -171,7 +171,7 @@ public sealed partial class LiveDesktopSession
                 var sourceInfo = new AttachmentDocumentInfo(selected?.Id ?? item.Id, item.DisplayName, format, 1,
                     0, false, string.Empty, item.SourceMessageId);
                 var structuredLease = await Task.Run(() => LocalAttachmentParser.OpenFullReadDocument(original, item,
-                    ct => _ = CheckSource(ct), async (page, readToken) =>
+                    ct => _ = CheckSource(ct), async (renderer, page, readToken) =>
                     {
                         _ = CheckSource(readToken);
                         _ = AttachmentPdfPageReader.ValidateRequest(sourceInfo, original, page, readToken,
@@ -185,8 +185,8 @@ public sealed partial class LiveDesktopSession
                         {
                             if (image is null)
                             {
-                                var visual = await AttachmentPdfPageReader.PrepareAsync(sourceInfo, original, page, readToken,
-                                    item.SourceMessageId, fullRead: true).ConfigureAwait(false);
+                                var visual = await renderer.PrepareAsync(sourceInfo, page, readToken,
+                                    item.SourceMessageId).ConfigureAwait(false);
                                 image = visual.Image;
                                 _ = CheckSource(readToken);
                                 if (cacheKey is { } pendingKey)

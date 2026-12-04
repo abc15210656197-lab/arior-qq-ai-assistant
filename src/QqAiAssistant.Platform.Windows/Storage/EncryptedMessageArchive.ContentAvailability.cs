@@ -108,6 +108,7 @@ public sealed partial class EncryptedMessageArchive
                 ThrowIfDisposed();
                 EnsureMessageAccount(message);
                 _connection.Execute("BEGIN IMMEDIATE");
+                bool changed;
                 try
                 {
                     var rows = _connection.Query("SELECT payload FROM messages WHERE id=?", message.MessageId);
@@ -119,10 +120,12 @@ public sealed partial class EncryptedMessageArchive
                     _connection.Execute("INSERT INTO history_content_conflicts VALUES(?,?,?,?,?) ON CONFLICT(observation_id,message_id) DO NOTHING",
                         observation.ObservationId, message.MessageId, message.GroupId, message.ServerTimestampUtc.UtcTicks,
                         observation.ObservedAtUtc.UtcTicks);
+                    changed = _connection.Changes != 0;
                     _connection.Execute("COMMIT");
-                    return true;
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }
+                if (changed) SelectionArchiveMaterialChangedLocked([message.GroupId]);
+                return true;
             }
         }, StorageWriteKind.HistoryBackfill);
     }
