@@ -523,6 +523,17 @@
         </DockPanel>
       </Button>
     </DataTemplate>
+    <Style x:Key="AcademicCardDecisionRow" TargetType="DockPanel">
+      <Setter Property="Margin" Value="0,3,0,0"/>
+    </Style>
+    <Style x:Key="AcademicCardDecisionQuestion" TargetType="TextBlock">
+      <Setter Property="TextWrapping" Value="Wrap"/>
+      <Setter Property="FontSize" Value="12.5"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Foreground" Value="#4A361A"/>
+      <Setter Property="VerticalAlignment" Value="Center"/>
+      <Setter Property="Margin" Value="0,0,10,0"/>
+    </Style>
     <Style x:Key="AcademicCardBottomBars" TargetType="StackPanel">
       <Setter Property="Margin" Value="23,-6,23,5"/>
       <Setter Property="Visibility" Value="Collapsed"/>
@@ -1595,8 +1606,25 @@
                                     </DataTemplate>
                                   </ItemsControl.ItemTemplate>
                                 </ItemsControl>
-                                <Border BorderBrush="#E5D7BF" BorderThickness="0,1,0,0" Padding="0,7,0,0" Margin="-14,7,0,0"
-                                        Visibility="{Binding HasRegistration, Converter={StaticResource BooleanVisibility}}">
+                                <Border x:Name="CardDecisionSection" BorderBrush="#E5D7BF" BorderThickness="0,1,0,0"
+                                        Padding="0,7,0,0" Margin="-14,7,0,0">
+                                  <Border.Style>
+                                    <Style TargetType="Border">
+                                      <Setter Property="Visibility" Value="Collapsed"/>
+                                      <Style.Triggers>
+                                        <DataTrigger Binding="{Binding HasRegistration}" Value="True">
+                                          <Setter Property="Visibility" Value="Visible"/>
+                                        </DataTrigger>
+                                        <MultiDataTrigger>
+                                          <MultiDataTrigger.Conditions>
+                                            <Condition Binding="{Binding Links.HasInlineClarifications}" Value="True"/>
+                                            <Condition Binding="{Binding CanChangeActivity}" Value="True"/>
+                                          </MultiDataTrigger.Conditions>
+                                          <Setter Property="Visibility" Value="Visible"/>
+                                        </MultiDataTrigger>
+                                      </Style.Triggers>
+                                    </Style>
+                                  </Border.Style>
                                   <StackPanel>
                                     <!-- Sessions grouped by time; more than two start folded behind a one-line summary -->
                                     <StackPanel Visibility="{Binding ShowsRegistrationSummary, Converter={StaticResource BooleanVisibility}}">
@@ -1681,9 +1709,9 @@
                                         </ItemsControl.ItemTemplate>
                                       </ItemsControl>
                                     </StackPanel>
-                                    <DockPanel Margin="0,3,0,0">
+                                    <DockPanel x:Name="RegistrationDecisionRow">
                                       <DockPanel.Style>
-                                        <Style TargetType="DockPanel">
+                                        <Style TargetType="DockPanel" BasedOn="{StaticResource AcademicCardDecisionRow}">
                                           <Setter Property="Visibility" Value="{Binding AsksParticipation, Converter={StaticResource BooleanVisibility}}"/>
                                           <Style.Triggers>
                                             <DataTrigger Binding="{Binding CanChangeActivity}" Value="False">
@@ -1698,9 +1726,78 @@
                                         <Button Content="{Binding DeclineAction}" Tag="False" Click="Participation_OnClick"
                                                 Style="{StaticResource AcademicChoiceChip}" Margin="0"/>
                                       </WrapPanel>
-                                      <TextBlock Text="{Binding ParticipationQuestion}" TextWrapping="Wrap" FontSize="12.5" FontWeight="SemiBold"
-                                                 Foreground="#4A361A" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                      <TextBlock x:Name="RegistrationDecisionQuestion" Text="{Binding ParticipationQuestion}"
+                                                 Style="{StaticResource AcademicCardDecisionQuestion}"/>
                                     </DockPanel>
+                                    <ItemsControl x:Name="InlineClarifications" ItemsSource="{Binding Links.InlineClarifications}">
+                                      <ItemsControl.Style>
+                                        <Style TargetType="ItemsControl">
+                                          <Setter Property="Visibility" Value="{Binding Links.HasInlineClarifications, Converter={StaticResource BooleanVisibility}}"/>
+                                          <Style.Triggers>
+                                            <DataTrigger Binding="{Binding CanChangeActivity}" Value="False">
+                                              <Setter Property="Visibility" Value="Collapsed"/>
+                                            </DataTrigger>
+                                          </Style.Triggers>
+                                        </Style>
+                                      </ItemsControl.Style>
+                                      <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                          <StackPanel>
+                                            <DockPanel x:Name="InlineClarificationRow" Style="{StaticResource AcademicCardDecisionRow}">
+                                              <ItemsControl ItemsSource="{Binding InlineChoices}" AlternationCount="4"
+                                                            Visibility="{Binding HasInlineChoices, Converter={StaticResource BooleanVisibility}}">
+                                                <ItemsControl.Style>
+                                                  <Style TargetType="ItemsControl">
+                                                    <Setter Property="DockPanel.Dock" Value="Bottom"/>
+                                                    <Setter Property="VerticalAlignment" Value="Center"/>
+                                                    <Style.Triggers>
+                                                      <DataTrigger Binding="{Binding UsesShortInlineChoices}" Value="True">
+                                                        <Setter Property="DockPanel.Dock" Value="Right"/>
+                                                      </DataTrigger>
+                                                    </Style.Triggers>
+                                                  </Style>
+                                                </ItemsControl.Style>
+                                                <ItemsControl.ItemsPanel><ItemsPanelTemplate><WrapPanel/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                                <ItemsControl.ItemContainerStyle>
+                                                  <Style TargetType="ContentPresenter">
+                                                    <Setter Property="Margin" Value="6,0,0,0"/>
+                                                  <Style.Triggers>
+                                                    <Trigger Property="ItemsControl.AlternationIndex" Value="0">
+                                                      <Setter Property="Margin" Value="0"/>
+                                                    </Trigger>
+                                                  </Style.Triggers>
+                                                  </Style>
+                                                </ItemsControl.ItemContainerStyle>
+                                                <ItemsControl.ItemTemplate>
+                                                  <DataTemplate>
+                                                    <Button Click="SaveInlineChoice_OnClick" Style="{StaticResource AcademicChoiceChip}" Margin="0"
+                                                            Tag="{Binding DataContext, RelativeSource={RelativeSource AncestorType=ItemsControl}}"
+                                                            ToolTip="{Binding Answer}" AutomationProperties.Name="{Binding Label}">
+                                                      <TextBlock Text="{Binding Label}" TextWrapping="Wrap" MaxWidth="290"/>
+                                                    </Button>
+                                                  </DataTemplate>
+                                                </ItemsControl.ItemTemplate>
+                                              </ItemsControl>
+                                              <TextBlock x:Name="InlineQuestionText" p:LinkText.Text="{Binding InlineQuestion}"
+                                                         Style="{StaticResource AcademicCardDecisionQuestion}"/>
+                                            </DockPanel>
+                                            <StackPanel Margin="0,4,0,0" Visibility="{Binding HasInlineFreeText, Converter={StaticResource BooleanVisibility}}">
+                                              <TextBox Text="{Binding Answer, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True"
+                                                       TextWrapping="Wrap" MinHeight="32" MaxLength="4000" VerticalScrollBarVisibility="Auto"
+                                                       AutomationProperties.Name="{Binding InlineQuestion}"/>
+                                              <Button Content="保存回答" Click="SaveInlineText_OnClick" Style="{StaticResource AcademicLightPanePrimaryAction}"
+                                                      IsEnabled="{Binding CanSaveAnswer}" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+                                            </StackPanel>
+                                            <TextBlock x:Name="InlineSavedAnswerText" p:LinkText.Text="{Binding InlineSavedAnswer}"
+                                                       Style="{StaticResource AcademicCardDecisionQuestion}" FontWeight="Normal" Margin="0,4,0,0"
+                                                       Visibility="{Binding IsProcessed, Converter={StaticResource BooleanVisibility}}"/>
+                                            <TextBlock Text="{Binding AnswerStatus}" Foreground="{StaticResource MutedInkBrush}" FontSize="11" TextWrapping="Wrap"
+                                                       Visibility="{Binding HasInlineAnswerStatus, Converter={StaticResource BooleanVisibility}}"
+                                                       AutomationProperties.LiveSetting="Polite"/>
+                                          </StackPanel>
+                                        </DataTemplate>
+                                      </ItemsControl.ItemTemplate>
+                                    </ItemsControl>
                                   </StackPanel>
                                 </Border>
                               </StackPanel>

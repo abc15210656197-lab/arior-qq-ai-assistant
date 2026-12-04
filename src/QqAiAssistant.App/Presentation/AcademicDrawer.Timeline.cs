@@ -69,8 +69,10 @@ internal partial class AcademicDrawer
         public string? LatestVersionShortTime => HasMultipleContentVersions && LatestVersion?.PublishedAt is { } sent && sent != default
             ? BeijingTime.Of(sent).ToString("MM-dd HH:mm", CultureInfo.InvariantCulture) : null;
         public bool HasRepeatedUpdates => RepeatedUpdates.Count > 0;
-        public string RepeatedUpdatesLabel => $"另有 {RepeatedUpdates.Count} 次重复通知，内容无变化";
-        public string UpdateCountLabel => HasUpdateTimeline ? $"更新记录 · {UpdateHistory.Count} 次" : "更新记录";
+        public string RepeatedUpdatesLabel => RepeatedUpdates.Any(entry => entry.Version.RepostProof == AcademicRepostProof.SameTextWithUnverifiedFace)
+            ? $"另有 {RepeatedUpdates.Count} 次重复发布" : $"另有 {RepeatedUpdates.Count} 次重复通知，内容无变化";
+        public string UpdateCountLabel => UpdateTimeline.Count(entry => entry.Version.IsSupplement) is > 0 and var count
+            ? $"更新记录 · {count} 次" : "更新记录";
         public bool HasUnseenUpdates => !IsHistoricalActivity && UpdateTimeline.Any(entry => entry.IsUnseen);
 
         internal DateTimeOffset? LatestVisibleUnseenUpdateUtc => UpdateTimeline.Where(entry => entry.IsUnseen)
@@ -99,10 +101,18 @@ internal partial class AcademicDrawer
                 var version = versions[index];
                 if (version.IsExactDuplicate)
                 {
-                    repeats.Add(new(version, [new(AcademicChangeKind.Repeat, "内容无变化")])
+                    var earlier = AcademicTimelineEntry.DescribeSource(version.ExactDuplicateOf);
+                    var description = version.RepostProof switch
                     {
-                        RepeatOf = AcademicTimelineEntry.DescribeSource(version.ExactDuplicateOf) is { } original
-                            ? $"与 {original} 的消息一字不差" : "与较早的通知一字不差"
+                        AcademicRepostProof.SameTextWithUnverifiedFace => "通知正文相同，末尾表情未核实",
+                        AcademicRepostProof.SameText => "通知正文相同",
+                        _ => "内容无变化"
+                    };
+                    repeats.Add(new(version, [new(AcademicChangeKind.Repeat, description)])
+                    {
+                        RepeatOf = version.RepostProof == AcademicRepostProof.None
+                            ? earlier is null ? "与较早的通知一字不差" : $"与 {earlier} 的消息一字不差"
+                            : earlier is null ? null : $"原通知 {earlier}"
                     });
                     continue;
                 }

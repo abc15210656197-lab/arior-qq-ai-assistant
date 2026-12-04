@@ -33,9 +33,8 @@ public sealed class AcademicDrawerLinkedCardsTests
         var index = AcademicDrawer.BuildRelatedIndex([main, result, qr, sibling],
             [question], [], new HashSet<string> { "g" }, new Dictionary<string, string> { ["qr"] = main.Id });
         var thread = index.Items["main"];
-        Assert.Equal(new[] { "q", "qr", "result" }, thread.RelatedCards.Select(card => card.Id).Order().ToArray());
-        Assert.Contains(thread.RelatedCards, card => card.Id == "q" && card.IsClarification && card.Title == "是否报名？");
-        Assert.Contains(thread.RelatedCards, card => card.Id == "result" && !card.IsClarification && card.Title == "录取名单");
+        Assert.Equal(new[] { "qr", "result" }, thread.RelatedCards.Select(card => card.Id).Order().ToArray());
+        Assert.Contains(thread.RelatedCards, card => card.Id == "result" && card.Title == "录取名单");
         Assert.Contains(index.Items[result.Id].RelatedCards, card => card.Id == main.Id && card.Title == main.Value.Title);
         Assert.Contains(index.Items[qr.Id].RelatedCards, card => card.Id == main.Id);
         Assert.Contains(index.Questions[question.Id].RelatedCards, card => card.Id == main.Id);
@@ -128,8 +127,8 @@ public sealed partial class GroupMemoryManagementRenderTests
                     var mainRow = FindItem(item.Id);
                     var otherRow = FindItem(other.Id);
                     var noHistoryRow = FindItem(noHistory.Id);
-                    var clarificationRow = Assert.Single(list.Items.OfType<AcademicDrawer.ClarificationRow>(), row => row.Id == pendingId);
-                    WaitFor(() => mainRow.Links.HasRelatedCards && clarificationRow.Links.HasRelatedCards &&
+                    Assert.Empty(list.Items.OfType<AcademicDrawer.ClarificationRow>());
+                    WaitFor(() => mainRow.Links.HasRelatedCards && mainRow.Links.HasInlineClarifications &&
                         noHistoryRow.Links.HasPendingRelatedItems && otherRow.Links.HasEvidenceMessages, "The linked items and evidence did not resolve.");
 
                     Assert.False(noHistoryRow.HasUpdateHistory);
@@ -159,9 +158,11 @@ public sealed partial class GroupMemoryManagementRenderTests
                         entry => entry.IsVisible && entry.Name == "SnapshotHost");
                     Toggle(history, expanded: false);
                     var card = Realize(FindItem(item.Id));
-                    var pendingQuestion = Assert.Single(LinkedActions(card));
-                    Assert.Equal(pendingId, Assert.IsType<AcademicDrawer.RelatedCard>(pendingQuestion.DataContext).Id);
-                    Assert.True(pendingQuestion.IsVisible && pendingQuestion.Focusable);
+                    Assert.Empty(LinkedActions(card));
+                    var questions = Find<ItemsControl>(card, "InlineClarifications");
+                    Assert.True(questions.IsVisible);
+                    Assert.Contains(questions.Items.OfType<AcademicDrawer.ClarificationRow>(), row => row.Id == pendingId);
+                    Assert.Contains(questions.Items.OfType<AcademicDrawer.ClarificationRow>(), row => row.Id == processedId);
                     Assert.DoesNotContain(Descendants(card).OfType<Button>(), button => Equals(button.Content, "关联卡片"));
                     Assert.DoesNotContain(supplement, metadataReads);
                     Assert.DoesNotContain(otherSupplement, metadataReads);
@@ -169,20 +170,18 @@ public sealed partial class GroupMemoryManagementRenderTests
                     CaptureWhenRequested(drawer, "academic-related-cards-closed.png");
 
                     var mainHistory = ShowHistory(card);
-                    WaitFor(() => LinkedActions(card).Count() == 3);
-                    Assert.Equal(new[] { question.Question, processedQuestion.Question, result.Value.Title }.Order().ToArray(),
-                        LinkedActions(card).Select(button => Assert.IsType<AcademicDrawer.RelatedCard>(button.DataContext).Title).Order().ToArray());
-                    Assert.All(Descendants(mainHistory).OfType<ContentControl>().Where(entry => entry.Name == "SnapshotHost"),
-                        entry => Assert.Empty(LinkedActions(entry)));
+                    WaitFor(() => LinkedActions(card).Count() == 1);
+                    Assert.Equal(result.Value.Title, Assert.IsType<AcademicDrawer.RelatedCard>(Assert.Single(LinkedActions(card)).DataContext).Title);
+                    Assert.All(Descendants(mainHistory).OfType<ContentControl>().Where(entry => entry.Name == "SnapshotHost"), entry =>
+                    {
+                        Assert.Empty(LinkedActions(entry));
+                        Assert.DoesNotContain(Descendants(entry).OfType<ItemsControl>(), control =>
+                            control.Name == "InlineClarifications" && control.IsVisible);
+                    });
                     Assert.DoesNotContain(supplement, metadataReads);
                     Assert.Empty(opened);
                     Assert.Empty(pictureOpens);
                     Toggle(mainHistory, expanded: false);
-
-                    var questionCard = Realize(Assert.Single(list.Items.OfType<AcademicDrawer.ClarificationRow>(), row => row.Id == pendingId));
-                    Assert.Empty(LinkedActions(questionCard));
-                    AssertPlainHistoryHeader(ShowHistory(questionCard));
-                    WaitFor(() => LinkedActions(questionCard).Any(button => button.DataContext is AcademicDrawer.RelatedCard { Id: "main" }));
 
                     card = Realize(FindItem(item.Id));
                     Assert.DoesNotContain(Descendants(card).OfType<Expander>(), expander => expander.Name == "EvidenceExpander");
@@ -235,7 +234,7 @@ public sealed partial class GroupMemoryManagementRenderTests
                     AssertPlainHistoryHeader(ShowHistory(resultCard));
                     ClickArchivedLink(resultCard, item.Id);
                     WaitFor(() => list.Items.OfType<AcademicDrawer.AcademicDrawerRow>().Any(row => row.Item.Id == item.Id));
-                    ClickArchivedLink(Realize(FindItem(item.Id)), processedId);
+                    Click(Assert.IsType<ToggleButton>(drawer.FindName("ClarificationHistoryButton")));
                     Assert.Contains(list.Items.OfType<AcademicDrawer.ClarificationRow>(),
                         row => row.Id == processedId && row.IsProcessed);
                     Assert.DoesNotContain(list.Items.OfType<AcademicDrawer.AcademicDrawerRow>(), row => row.Item.Id == item.Id);
@@ -293,7 +292,7 @@ public sealed partial class GroupMemoryManagementRenderTests
     private static T Find<T>(DependencyObject scope, string name) where T : FrameworkElement =>
         Assert.Single(Descendants(scope).OfType<T>(), element => element.Name == name);
 
-    private static void Click(Button button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
+    private static void Click(ButtonBase button) => button.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, button));
 
     private static IEnumerable<Button> LinkedActions(DependencyObject card) =>
         Descendants(card).OfType<Button>().Where(button => button.IsVisible && button.DataContext is AcademicDrawer.RelatedCard);

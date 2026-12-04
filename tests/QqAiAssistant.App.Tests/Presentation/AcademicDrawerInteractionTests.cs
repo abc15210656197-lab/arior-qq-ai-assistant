@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Reflection;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
@@ -12,6 +13,23 @@ namespace QqAiAssistant.App.Tests.Presentation;
 
 public sealed partial class GroupMemoryManagementRenderTests
 {
+    [Fact]
+    public void AcademicDrawer_detach_stops_the_held_week_preview_timer() => host.Run(() =>
+    {
+        var drawer = new AcademicDrawer(new SyntheticSource());
+        var timer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromSeconds(10) };
+        typeof(AcademicDrawer).GetField("_heldWeekScrollTimer", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(drawer, timer);
+        timer.Start();
+        try
+        {
+            Assert.True(timer.IsEnabled);
+            drawer.Detach();
+            Assert.False(timer.IsEnabled);
+        }
+        finally { timer.Stop(); }
+    });
+
     private static Grid HostDrawerWithSidebar(AcademicDrawer drawer)
     {
         var shell = new Grid();

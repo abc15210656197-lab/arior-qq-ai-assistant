@@ -165,6 +165,25 @@ public sealed class AcademicNoticeExtractorClarificationTests
         Assert.Contains(AcademicQuestionPolicy.AnswerOptions, client.Request!.Question, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task LinkedBinaryQuestionPromptUsesTheSameTimeAndCourseInBothOptions()
+    {
+        const string question = "你本学期选修《工业文明的社会问题》吗？";
+        string[] options = ["我本学期选修《工业文明的社会问题》。", "我本学期不选修《工业文明的社会问题》。"];
+        var client = new Client(Reply([new { topic = "participation", subject = "工业文明的社会问题", question,
+            reason = "选修的同学需要完成通知中的手续。", evidence = Original, options }]));
+
+        var result = await Extract(client, Notice("notice", "g1", false));
+
+        var proposal = Assert.Single(AcademicExtractionResult.Questions(result));
+        Assert.Equal(question, proposal.Question);
+        Assert.Equal(options, proposal.Options);
+        var prompt = client.Request!.Question;
+        Assert.Contains(question, prompt, StringComparison.Ordinal);
+        Assert.All(options, option => Assert.Contains(option, prompt, StringComparison.Ordinal));
+        Assert.DoesNotContain("选择一句写入记忆", prompt, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData("null")]
     [InlineData("true")]

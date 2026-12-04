@@ -731,10 +731,11 @@ internal partial class AcademicDrawer
             ErrorSummary = run.ErrorSummary ?? "";
             CanRetry = run.Mode is AcademicProcessingRunMode.Official or AcademicProcessingRunMode.Community && run.Entries.Length > 0;
             SummaryLabel = BuildRunSummary(run);
-            var duplicateOnly = run.Entries.Length > 0 && run.Entries.All(entry => entry.Outcome == AcademicProcessingEntryOutcome.Duplicate);
+            var localDuplicateOnly = run.ModelId is null && run.Entries.Length > 0 &&
+                run.Entries.All(entry => entry.Outcome == AcademicProcessingEntryOutcome.Duplicate);
             UsageLabel = run.TokenUsage is { } usage
                 ? $"用量：{usage.Describe()}（合计 {usage.InputTokens + usage.OutputTokens:N0} token）"
-                : duplicateOnly ? "程序比对 · 0 token" : "用量：无记录（服务商未提供，或为早于用量记录的批次）";
+                : localDuplicateOnly ? "程序比对 · 0 token" : "用量：无记录（服务商未提供，或为早于用量记录的批次）";
             if (run.PreviousFailedAttempts.Count > 0)
             {
                 var attempts = run.PreviousFailedAttempts.Prepend(run);

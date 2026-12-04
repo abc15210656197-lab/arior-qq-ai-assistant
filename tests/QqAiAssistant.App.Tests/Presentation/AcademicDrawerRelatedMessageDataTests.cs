@@ -140,13 +140,17 @@ public sealed class AcademicDrawerRelatedMessageDataTests
         var links = new AcademicDrawer.CardLinks();
         links.Update(index.Items[parent.Id]);
 
-        Assert.Equal(new[] { pending.Id, question.Id }, links.PendingRelatedItems.Select(item => item.Id));
+        Assert.Equal(pending.Id, Assert.Single(links.PendingRelatedItems).Id);
         Assert.True(links.HasPendingRelatedItems);
         Assert.True(links.HasArchivedRelatedItems);
-        Assert.Equal(new[] { answered.Id, read.Id, classifiedElsewhere.Id }, links.ArchivedRelatedItems.Select(item => item.Id).Order());
+        Assert.Equal(new[] { read.Id, classifiedElsewhere.Id }, links.ArchivedRelatedItems.Select(item => item.Id).Order());
         Assert.Empty(index.Items[pending.Id].PendingRelatedItems!);
         Assert.Equal(parent.Id, Assert.Single(index.Items[pending.Id].RelatedCards).Id);
         Assert.Empty(index.Questions[question.Id].PendingRelatedItems ?? []);
+        var owners = AcademicDrawer.FindClarificationOwners([parent, pending, read, classifiedElsewhere],
+            [question, answered], Groups("g"), Groups("g"));
+        Assert.Equal(parent.Id, owners[question.Id]);
+        Assert.Equal(parent.Id, owners[answered.Id]);
     }
 
     [Fact]

@@ -159,6 +159,9 @@ internal partial class AcademicDrawer : UserControl
     internal void Detach()
     {
         _detached = true;
+        _heldWeekDragItemId = null;
+        _activeWeekDrag = null;
+        StopHeldWeekPreview();
         _pendingFocusItemId = null;
         _folderSaveSnapshot?.TrySetResult(false);
         _folderSaveSnapshot = null;
@@ -285,6 +288,7 @@ internal partial class AcademicDrawer : UserControl
     private void ApplySnapshot(AcademicDrawerSnapshot snapshot)
     {
         _snapshot = snapshot;
+        RefreshInlineClarificationOwners(snapshot);
         var workflow = _snapshot.Workflow;
         var previewVisible = workflow is { EnabledAtUtc: not null, PreviewConfirmed: false } &&
             _snapshot.EligibleGroups.Any(group => workflow.GroupIds.Contains(group.Id, StringComparer.Ordinal));
@@ -304,7 +308,8 @@ internal partial class AcademicDrawer : UserControl
             .Select(item => new AcademicDrawerRow(item, null))
             .ToArray();
         var review = MergePendingTimelineRows(pendingRows, proposals).Count() + scheduleNotices.Length + supplementBatches.Length +
-            VisibleClarifications(snapshot).Count(question => question.Status == AcademicClarificationStatus.Pending);
+            VisibleClarifications(snapshot).Count(question => question.Status == AcademicClarificationStatus.Pending &&
+                !_inlineClarificationOwners.ContainsKey(question.Id));
         var unrelated = counts[AcademicItemDisposition.Unrelated].Count();
         var held = counts[AcademicItemDisposition.Held].Count(IsHeldFolderItem);
         var read = counts[AcademicItemDisposition.Read].Count();
@@ -359,7 +364,7 @@ internal partial class AcademicDrawer : UserControl
         RefreshGroupBackgroundAvailability();
         if (ledger) RefreshLedgerView();
         else StopLedgerTick();
-        SynchronizeClarificationRows(_clarificationRows, _clarificationEditors, _snapshot, _showProcessedClarifications);
+        SynchronizeClarificationRows(_clarificationRows, _clarificationEditors, _snapshot, _showProcessedClarifications, _inlineClarificationOwners);
         RefreshPreview(workflow, failed, today, time);
         RefreshRows(items, today, time, proposals, scheduleNotices, supplementBatches);
         SetWeekSidebarOpen(calendar, animate: _viewInitialized && IsVisible);
@@ -431,6 +436,7 @@ internal partial class AcademicDrawer : UserControl
                 (SupplementBatchRow a, SupplementBatchRow b) => a.SameContent(b),
                 _ => ReferenceEquals(left, right)
             });
+        ApplyInlineClarifications();
         RefreshLinkedCards(_snapshot);
         ItemList.Visibility = Visible(rows.Length > 0);
         EmptyItems.Visibility = Visible(rows.Length == 0);
@@ -554,7 +560,7 @@ internal partial class AcademicDrawer : UserControl
         SetActionError(null);
         try
         {
-            if (_preferences is { } preferences) await Task.Run(() => preferences.SaveShowTimetable(show));
+            if (_preferences is { } preferences) await preferences.SaveShowTimetableAsync(show);
             _showTimetable = show;
             if (_detached) return;
             // This local display preference does not change the workflow. The general RunAsync

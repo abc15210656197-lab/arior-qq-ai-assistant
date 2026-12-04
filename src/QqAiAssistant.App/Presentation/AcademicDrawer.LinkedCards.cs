@@ -1,5 +1,4 @@
 using System.ComponentModel;
-using System.Windows.Controls;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
@@ -23,7 +22,7 @@ internal partial class AcademicDrawer
         }
     }
 
-    internal sealed record RelatedCard(string Id, string Title, string KindLabel, string? Summary, bool IsClarification = false);
+    internal sealed record RelatedCard(string Id, string Title, string KindLabel, string? Summary);
 
     internal sealed record RelatedThread(IReadOnlyList<RelatedCard> RelatedCards, IReadOnlyList<RelatedMessage> EvidenceMessages,
         IReadOnlyList<RelatedCard>? PendingRelatedItems = null);
@@ -42,6 +41,8 @@ internal partial class AcademicDrawer
         public bool HasArchivedRelatedItems => ArchivedRelatedItems.Count > 0;
         public IReadOnlyList<RelatedMessage> EvidenceMessages => _thread?.EvidenceMessages ?? [];
         public bool HasEvidenceMessages => EvidenceMessages.Count > 0;
+        public IReadOnlyList<ClarificationRow> InlineClarifications { get; private set; } = [];
+        public bool HasInlineClarifications => InlineClarifications.Count > 0;
         public bool IsExpanded
         {
             get => _isExpanded;
@@ -79,6 +80,14 @@ internal partial class AcademicDrawer
             if ((previousEvidence.Count > 0) != HasEvidenceMessages)
                 PropertyChanged?.Invoke(this, new(nameof(HasEvidenceMessages)));
         }
+
+        internal void SetInlineClarifications(IReadOnlyList<ClarificationRow> questions)
+        {
+            if (InlineClarifications.SequenceEqual(questions)) return;
+            InlineClarifications = questions;
+            PropertyChanged?.Invoke(this, new(nameof(InlineClarifications)));
+            PropertyChanged?.Invoke(this, new(nameof(HasInlineClarifications)));
+        }
     }
 
     internal sealed partial class AcademicDrawerRow { public CardLinks Links { get; } = new(); }
@@ -99,21 +108,26 @@ internal partial class AcademicDrawer
         }
         _linksSnapshot = snapshot;
         _linkIndex = null;
-        var workflow = snapshot.Workflow;
-        var replayGroups = _source is AcademicReplayDrawerSource ? snapshot.AllVisibleGroups.Select(group => group.Id) : null;
-        var official = (replayGroups ?? snapshot.EligibleGroups.Select(group => group.Id)
-            .Intersect(workflow?.GroupIds ?? [], StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal);
-        var community = (replayGroups ?? snapshot.EligibleCommunityGroups.Select(group => group.Id)
-            .Intersect(workflow?.CommunityGroupIds ?? [], StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal);
+        var (official, community) = RelatedGroups(snapshot);
         if (!_relatedOfficialGroups.SetEquals(official) || !_relatedCommunityGroups.SetEquals(community))
             ApplyLinkedIndex(new([], []));
         _relatedOfficialGroups = official;
         _relatedCommunityGroups = community;
-        _ = LoadLinkedIndexAsync(snapshot, official, community);
+        _ = LoadLinkedIndexAsync(snapshot, official, community, _inlineClarificationOwners);
+    }
+
+    private (HashSet<string> Official, HashSet<string> Community) RelatedGroups(AcademicDrawerSnapshot snapshot)
+    {
+        var workflow = snapshot.Workflow;
+        var replayGroups = _source is AcademicReplayDrawerSource ? snapshot.AllVisibleGroups.Select(group => group.Id) : null;
+        return ((replayGroups ?? snapshot.EligibleGroups.Select(group => group.Id)
+                .Intersect(workflow?.GroupIds ?? [], StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal),
+            (replayGroups ?? snapshot.EligibleCommunityGroups.Select(group => group.Id)
+                .Intersect(workflow?.CommunityGroupIds ?? [], StringComparer.Ordinal)).ToHashSet(StringComparer.Ordinal));
     }
 
     private async Task LoadLinkedIndexAsync(AcademicDrawerSnapshot snapshot, IReadOnlySet<string> official,
-        IReadOnlySet<string> community)
+        IReadOnlySet<string> community, IReadOnlyDictionary<string, string> inlineOwners)
     {
         var index = await Task.Run(() =>
         {
@@ -122,7 +136,7 @@ internal partial class AcademicDrawer
             var pending = items.Where(item => InboxFolder(snapshot, item) == AcademicItemDisposition.Pending)
                 .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
             return BuildRelatedIndex(items, VisibleClarifications(snapshot), runs, official,
-                AcademicHistoricalItemLinks.Build(items, runs), community, pending);
+                AcademicHistoricalItemLinks.Build(items, runs), community, pending, inlineOwners);
         }).ConfigureAwait(false);
         if (Dispatcher.HasShutdownStarted) return;
         await Dispatcher.InvokeAsync(() =>
@@ -147,7 +161,8 @@ internal partial class AcademicDrawer
     internal static RelatedIndex BuildRelatedIndex(IReadOnlyList<AcademicItem> items,
         IReadOnlyList<AcademicClarificationQuestion> questions, IReadOnlyList<AcademicProcessingRunRecord> runs,
         IReadOnlySet<string> allowedGroups, IReadOnlyDictionary<string, string> parents,
-        IReadOnlySet<string>? allowedCommunityGroups = null, IReadOnlySet<string>? pendingItemIds = null)
+        IReadOnlySet<string>? allowedCommunityGroups = null, IReadOnlySet<string>? pendingItemIds = null,
+        IReadOnlyDictionary<string, string>? inlineOwners = null)
     {
         var community = allowedCommunityGroups ?? allowedGroups;
         bool Allowed(AcademicSource source) => (source.IsCommunity ? community : allowedGroups).Contains(source.GroupId);
@@ -160,10 +175,7 @@ internal partial class AcademicDrawer
         var pending = visible.ToDictionary(item => item.Id, _ => new List<RelatedCard>(), StringComparer.Ordinal);
         var sources = visible.ToDictionary(item => item.Id,
             item => RelatedSources(item).Where(message => Allowed(message.Original.Source)).ToArray(), StringComparer.Ordinal);
-        var owners = visible.SelectMany(item => item.Sources.Where(Allowed)
-                .Concat(sources[item.Id].Select(message => message.Original.Source))
-                .Select(source => (item.Id, Source: RelatedMessageKey(source))))
-            .ToLookup(entry => entry.Source, entry => entry.Id);
+        var questionOwners = inlineOwners ?? FindClarificationOwners(visible, questions, allowedGroups, community);
 
         foreach (var item in visible)
         {
@@ -175,20 +187,8 @@ internal partial class AcademicDrawer
                 pending[parentId].Add(cards[item.Id]);
         }
 
-        foreach (var question in questions)
-        {
-            if (!allowedGroups.Contains(question.Source.GroupId) && !community.Contains(question.Source.GroupId)) continue;
-            var ownerId = question.ActivityItemId;
-            if (ownerId is null && owners[RelatedMessageKey(question.Source)].Distinct().Take(2).ToArray() is [var unique])
-                ownerId = unique;
-            if (ownerId is null || !cards.TryGetValue(ownerId, out var owner)) continue;
-            var isPending = question.Status == AcademicClarificationStatus.Pending;
-            var card = new RelatedCard(question.Id, MemoryDisplayText.Clean(question.Question), "待你确认",
-                isPending ? null : "已处理", IsClarification: true);
-            links[ownerId].Add(card);
-            if (isPending) pending[ownerId].Add(card);
-            index.Questions[question.Id] = new([owner], []);
-        }
+        foreach (var (questionId, ownerId) in questionOwners)
+            if (cards.TryGetValue(ownerId, out var owner)) index.Questions[questionId] = new([owner], []);
 
         // Ledger text can enrich evidence already attributed to this card.
         var previews = runs.Where(run => IsRelatedRunAllowed(run, allowedGroups, community))
@@ -221,9 +221,35 @@ internal partial class AcademicDrawer
         return index;
     }
 
+    internal static Dictionary<string, string> FindClarificationOwners(IReadOnlyList<AcademicItem> items,
+        IReadOnlyList<AcademicClarificationQuestion> questions, IReadOnlySet<string> official, IReadOnlySet<string> community)
+    {
+        if (questions.Count == 0) return new(StringComparer.Ordinal);
+        bool Allowed(AcademicSource source) => (source.IsCommunity ? community : official).Contains(source.GroupId);
+        var visible = items.Where(item => !item.RemovedFromUnrelated &&
+            item.Status is not (AcademicItemStatus.Cancelled or AcademicItemStatus.Preview) &&
+            (item.Sources.Count == 0 || item.Sources.Any(Allowed))).ToDictionary(item => item.Id, StringComparer.Ordinal);
+        var legacySources = questions.Where(question => question.ActivityItemId is null && Allowed(question.Source))
+            .Select(question => RelatedMessageKey(question.Source)).ToHashSet();
+        var owners = legacySources.Count == 0 ? null : visible.Values.SelectMany(item => item.Sources
+                .Concat(RelatedSources(item).Select(message => message.Original.Source)).Where(Allowed)
+                .Select(source => (item.Id, Source: RelatedMessageKey(source))).Where(entry => legacySources.Contains(entry.Source)))
+            .ToLookup(entry => entry.Source, entry => entry.Id);
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var question in questions)
+        {
+            if (!Allowed(question.Source)) continue;
+            var ownerId = question.ActivityItemId;
+            if (ownerId is null && owners?[RelatedMessageKey(question.Source)].Distinct().Take(2).ToArray() is [var unique])
+                ownerId = unique;
+            if (ownerId is not null && visible.ContainsKey(ownerId)) result[question.Id] = ownerId;
+        }
+        return result;
+    }
+
     private static RelatedCard[] OrderedCards(IEnumerable<RelatedCard> cards) => cards
-        .DistinctBy(card => (card.Id, card.IsClarification)).OrderBy(card => card.IsClarification)
-        .ThenBy(card => card.Title, StringComparer.Ordinal).ThenBy(card => card.Id, StringComparer.Ordinal).ToArray();
+        .DistinctBy(card => card.Id).OrderBy(card => card.Title, StringComparer.Ordinal)
+        .ThenBy(card => card.Id, StringComparer.Ordinal).ToArray();
 
     private static RelatedCard ToRelatedCard(AcademicItem item) =>
         new(item.Id, AcademicItemTitle.Display(item), item.Value.Kind switch
@@ -256,13 +282,6 @@ internal partial class AcademicDrawer
     internal void OpenRelatedCard(RelatedCard card)
     {
         if (_detached) return;
-        if (card.IsClarification)
-        {
-            if (VisibleClarifications(_snapshot).Any(question => question.Id == card.Id &&
-                (_relatedOfficialGroups.Contains(question.Source.GroupId) || _relatedCommunityGroups.Contains(question.Source.GroupId))))
-                FocusRelatedClarification(card.Id);
-            return;
-        }
         if (_snapshot.Workflow?.Items.FirstOrDefault(item => item.Id == card.Id) is { } target &&
             CanNavigateRelatedItem(_snapshot, target) && (target.Sources.Count == 0 || target.Sources.Any(CanReadRelatedSource)))
             FocusItem(target.Id);
@@ -326,13 +345,4 @@ internal partial class AcademicDrawer
             : Task.FromResult<string?>("当前无法查看这条消息的图片。");
     }
 
-    private void FocusRelatedClarification(string id)
-    {
-        if (!_clarificationEditors.TryGetValue(id, out var row)) return;
-        SelectPage(DrawerPage.Agenda);
-        if (row.IsProcessed) SelectClarificationFilter(processed: true);
-        ItemList.ScrollIntoView(row);
-        ItemList.UpdateLayout();
-        if (ItemList.ItemContainerGenerator.ContainerFromItem(row) is ListBoxItem container) container.Focus();
-    }
 }

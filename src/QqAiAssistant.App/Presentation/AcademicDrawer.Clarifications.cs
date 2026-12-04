@@ -33,14 +33,20 @@ internal partial class AcademicDrawer
     {
         if (_busy || sender is not FrameworkElement { DataContext: ClarificationRow row } || !row.CanSaveAnswer ||
             !VisibleClarifications(_snapshot).Any(question => question.Id == row.Id)) return;
+        await SaveClarificationAnswerAsync(row, row.Answer);
+    }
+
+    private async Task SaveClarificationAnswerAsync(ClarificationRow row, string submitted)
+    {
         var draft = row.Answer;
-        var answer = MemoryDisplayText.Clean(draft).Trim();
+        var answer = MemoryDisplayText.Clean(submitted).Trim();
         if (answer.Length == 0) { row.SetAnswerError("请填写对这件事的回答。"); return; }
         if (answer.Length > 4000)
         {
             row.SetAnswerError("回答请控制在 4000 字以内。");
             return;
         }
+        row.SetAnswerError("正在保存…");
         if (await RunAsync(() => _source.AnswerClarificationAsync(row.Id, answer), "回答未能保存，请重试。"))
             row.AcceptSavedAnswer(answer, draft);
         else row.SetAnswerError(ActionError.Text);
@@ -70,7 +76,8 @@ internal partial class AcademicDrawer
     }
 
     internal static void SynchronizeClarificationRows(ObservableCollection<ClarificationRow> rows,
-        IDictionary<string, ClarificationRow> editors, AcademicDrawerSnapshot snapshot, bool processed)
+        IDictionary<string, ClarificationRow> editors, AcademicDrawerSnapshot snapshot, bool processed,
+        IReadOnlyDictionary<string, string>? inlineOwners = null)
     {
         var visible = VisibleClarifications(snapshot);
         var visibleIds = visible.Select(question => question.Id).ToHashSet(StringComparer.Ordinal);
@@ -83,7 +90,9 @@ internal partial class AcademicDrawer
             if (editors.TryGetValue(question.Id, out var row)) row.Update(current);
             else editors.Add(question.Id, new ClarificationRow(current));
         }
-        var selected = visible.Where(question => (question.Status != AcademicClarificationStatus.Pending) == processed);
+        var selected = visible.Where(question => processed
+            ? question.Status != AcademicClarificationStatus.Pending
+            : question.Status == AcademicClarificationStatus.Pending && inlineOwners?.ContainsKey(question.Id) != true);
         var ordered = processed
             ? selected.OrderByDescending(question => question.Source.SentAtUtc).ThenByDescending(question => question.UpdatedAtUtc)
             : selected.OrderByDescending(question => question.Reminders.LastOrDefault()?.Source.SentAtUtc ?? question.Source.SentAtUtc)
@@ -110,7 +119,7 @@ internal partial class AcademicDrawer
         public string Question => MemoryDisplayText.Clean(_question.Question);
         public string Reason => MemoryDisplayText.Clean(_question.Reason);
         public bool HasReason => !string.IsNullOrWhiteSpace(Reason);
-        public IReadOnlyList<string> Options => _question.Options.Select(MemoryDisplayText.Clean)
+        public IReadOnlyList<string> Options => (_question.Options ?? []).Select(MemoryDisplayText.Clean)
             .Where(option => !string.IsNullOrWhiteSpace(option)).Distinct(StringComparer.Ordinal).ToArray();
         public bool HasOptions => Options.Count > 0;
         public string AnswerPrompt => HasOptions ? "可选一句，也可以自己写。回答只用于这件事。" : "回答只用于这件事。";
@@ -168,8 +177,9 @@ internal partial class AcademicDrawer
         internal void Update(AcademicClarificationQuestion question)
         {
             // Compare the contents of arrays re-read on each snapshot.
-            if (_question == question || _question is not null && question.Options is not null && _question.Options is not null &&
-                _question.Options.SequenceEqual(question.Options) && _question.Reminders.SequenceEqual(question.Reminders) &&
+            if (question.Options is null) question = question with { Options = [] };
+            if (_question == question || (_question.Options ?? []).SequenceEqual(question.Options) &&
+                _question.Reminders.SequenceEqual(question.Reminders) &&
                 _question with { Options = question.Options, Reminders = question.Reminders } == question) return;
             var editing = HasUnsavedAnswer;
             _question = question;
@@ -180,7 +190,9 @@ internal partial class AcademicDrawer
                 nameof(Quote), nameof(QuoteDisplay), nameof(HasQuote), nameof(StatusLabel), nameof(IsProcessed), nameof(CanDismiss), nameof(SaveAnswerLabel),
                 nameof(Options), nameof(HasOptions), nameof(AnswerPrompt), nameof(HasReminder), nameof(ReminderDescription),
                 nameof(ReminderSourceLabel), nameof(CardTone), nameof(CardToneKey), nameof(IsDarkCardHeader),
-                nameof(CardLeftTitle), nameof(CardLeftSub), nameof(CardKindLabel), nameof(CardMessageTimeLabel) }) Notify(property);
+                nameof(CardLeftTitle), nameof(CardLeftSub), nameof(CardKindLabel), nameof(CardMessageTimeLabel),
+                nameof(InlineQuestion), nameof(InlineChoices), nameof(HasInlineChoices), nameof(UsesShortInlineChoices),
+                nameof(HasInlineFreeText), nameof(InlineSavedAnswer) }) Notify(property);
             NotifyAnswerState();
         }
 
@@ -193,10 +205,16 @@ internal partial class AcademicDrawer
             NotifyAnswerState();
         }
 
-        internal void SetAnswerError(string message) { _answerMessage = message; Notify(nameof(AnswerStatus)); }
+        internal void SetAnswerError(string message)
+        {
+            _answerMessage = message;
+            Notify(nameof(AnswerStatus));
+            Notify(nameof(HasInlineAnswerStatus));
+        }
         private void NotifyAnswerState()
         {
             Notify(nameof(HasUnsavedAnswer)); Notify(nameof(CanSaveAnswer)); Notify(nameof(AnswerStatus));
+            Notify(nameof(HasInlineAnswerStatus));
         }
         private void Notify(string property) => PropertyChanged?.Invoke(this, new(property));
     }
