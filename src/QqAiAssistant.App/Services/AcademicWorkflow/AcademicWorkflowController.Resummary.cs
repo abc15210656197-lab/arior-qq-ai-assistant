@@ -119,7 +119,7 @@ internal sealed partial class AcademicWorkflowController
             var result = await ExtractWithContextExpansionAsync(account, store, prepared,
                 sources => BackgroundLocalAiClient.RunAlongsideChatAsync(model.Client,
                     () => ExtractSavedNoticesAsync(sources, token, workspaceMemory, dynamicMemory, model, verification)),
-                token).ConfigureAwait(false);
+                token, maximumConcurrentTurns: model.Extractor.MaximumConcurrentAuxiliaryTurns).ConfigureAwait(false);
             foreach (var expanded in prepared)
             {
                 var index = notices.FindIndex(notice => notice.Source.MessageId == expanded.Source.MessageId);

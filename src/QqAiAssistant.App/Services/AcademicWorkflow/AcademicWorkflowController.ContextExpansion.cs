@@ -15,10 +15,12 @@ internal sealed partial class AcademicWorkflowController
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractWithContextExpansionAsync(
         string account, AcademicWorkflowStore store, List<AcademicNotice> notices,
         Func<IReadOnlyList<AcademicNotice>, Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>>> extract,
-        CancellationToken token, bool includeRelatedGroups = true)
+        CancellationToken token, bool includeRelatedGroups = true, int maximumConcurrentTurns = 1)
     {
         token.ThrowIfCancellationRequested();
         HashSet<string> authorized;
+        string readingContext;
+        DateTimeOffset? mentionHistoryFrom;
         IReadOnlySet<string>? autoUnrelatedIds = null;
         lock (_gate)
         {
@@ -26,6 +28,9 @@ internal sealed partial class AcademicWorkflowController
                 throw new OperationCanceledException("The academic extraction account changed.", token);
             authorized = LearningGroups(store);
             var snapshot = store.Snapshot(includeTimetableItems: false, availableGroupIds: authorized);
+            readingContext = _readingRulesContext;
+            mentionHistoryFrom = snapshot.Enabled && !snapshot.RequiresProviderAuthorization
+                ? snapshot.EnabledAtUtc?.AddDays(-7) : null;
             if (snapshot.Items.Any(item => item.Value.Registration is not null && item.Disposition is null))
             {
                 try
@@ -36,7 +41,19 @@ internal sealed partial class AcademicWorkflowController
                 catch (System.IO.InvalidDataException) { /* The drawer also uses the saved disposition when the profile is unavailable. */ }
             }
         }
+        if (mentionHistoryFrom is { } from)
+        {
+            await _session.ResolveAcademicMentionNamesAsync(account, notices, from, IsMentionGroupAuthorized, token)
+                .ConfigureAwait(false);
+        }
         store.AttachSavedItemComparisons(notices, authorized, autoUnrelatedIds: autoUnrelatedIds);
+
+        bool IsMentionGroupAuthorized(string groupId)
+        {
+            lock (_gate)
+                return !_disposed && ReferenceEquals(store, _store) && account == _account &&
+                    readingContext == _readingRulesContext && authorized.Contains(groupId);
+        }
         var savedQuestions = store.ReadClarifications(authorized)
             .Where(question => question.Status is AcademicClarificationStatus.Answered or AcademicClarificationStatus.Dismissed).ToArray();
         string? ActivityContext(AcademicNotice notice, IReadOnlyList<AcademicCandidate>? candidates)
@@ -62,7 +79,8 @@ internal sealed partial class AcademicWorkflowController
                     includeRelatedGroups, autoUnrelatedIds), token,
                 limits: notice => AcademicLookupLimits.From(ReadingOptionsFor(notice.Source)), counters: counters).ConfigureAwait(false);
             return savedQuestions.Length == 0 ? initial :
-                await AcademicActivityClarificationRead.CompleteAsync(notices, initial, extract, ActivityContext, token).ConfigureAwait(false);
+                await AcademicActivityClarificationRead.CompleteAsync(notices, initial, extract, ActivityContext, token,
+                    maximumConcurrentTurns).ConfigureAwait(false);
         }
         finally
         {

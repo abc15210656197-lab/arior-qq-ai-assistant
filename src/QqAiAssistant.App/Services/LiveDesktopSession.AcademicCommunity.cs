@@ -104,6 +104,7 @@ public sealed partial class LiveDesktopSession
                 results.Add(new(source, original, message.SenderDisplayName, Context: context.Count == 0 ? null : context)
                 {
                     ArchiveReplyIds = replies?.GetValueOrDefault(message.MessageId) ?? [],
+                    QqMentions = AcademicNoticeContextSelector.MentionsOf(message),
                     LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
                     IsMaterialOnlyMessage = AcademicNoticeMaterialReader.IsOnlyMaterial(message),
                     MediaReferences = AcademicNoticeContextSelector.MediaOf(message, source)

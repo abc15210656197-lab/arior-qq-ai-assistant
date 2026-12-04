@@ -11,6 +11,7 @@ internal sealed partial class AcademicWorkflowController
     internal static AcademicNotice CreateArchivedNotice(AcademicSource source, CanonicalMessage? message,
         AcademicReadingOptions reading) => new(source, AcademicNoticeContextSelector.PlainText(message), message?.SenderDisplayName)
         {
+            QqMentions = AcademicNoticeContextSelector.MentionsOf(message),
             LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
             ReadsWebLinks = reading.ReadWebLinks,
             MediaReferences = AcademicNoticeContextSelector.MediaOf(message, source)

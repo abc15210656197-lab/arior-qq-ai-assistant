@@ -9,29 +9,7 @@ public sealed partial class AcademicWorkflowStore
             throw new ArgumentException("Invalid academic processing ledger record.", nameof(run));
         lock (_sync)
         {
-            var existing = _state.ProcessingLedger ?? [];
-            AcademicProcessingRunRecord[] next;
-            if (existing.Length > 0 && CanMergeConsecutiveRateLimit(existing[0], run))
-            {
-                var prior = existing[0];
-                var mergedCount = Math.Min(10_000, Math.Max(1, prior.ConsecutiveRepeatCount) + Math.Max(1, run.ConsecutiveRepeatCount));
-                var merged = CopyProcessingRun(run) with
-                {
-                    StartedAtUtc = prior.StartedAtUtc <= run.StartedAtUtc ? prior.StartedAtUtc : run.StartedAtUtc,
-                    ConsecutiveRepeatCount = mergedCount
-                };
-                next = new[] { merged }
-                    .Concat(existing.Skip(1).Where(entry => entry.Id != run.Id))
-                    .Take(AcademicProcessingLedgerBuilder.MaximumRuns)
-                    .ToArray();
-            }
-            else
-            {
-                next = new[] { CopyProcessingRun(run) }
-                    .Concat(existing.Where(entry => entry.Id != run.Id))
-                    .Take(AcademicProcessingLedgerBuilder.MaximumRuns)
-                    .ToArray();
-            }
+            var next = BuildProcessingLedger(_state, run);
             var candidateState = _state with { ProcessingLedger = next };
             // Ledger history is diagnostic; trim oldest runs if needed so it never crowds out academic items.
             var limit = QqAiAssistant.Platform.Windows.Storage.EncryptedMessageArchive.MaximumAcademicWorkflowBytes - 16 * 1024;
@@ -43,6 +21,34 @@ public sealed partial class AcademicWorkflowStore
             }
             Persist(candidateState);
         }
+    }
+
+    private static AcademicProcessingRunRecord[] BuildProcessingLedger(AcademicWorkflowState state, AcademicProcessingRunRecord run)
+    {
+        var existing = state.ProcessingLedger ?? [];
+        AcademicProcessingRunRecord[] next;
+        if (existing.Length > 0 && CanMergeConsecutiveRateLimit(existing[0], run))
+        {
+            var prior = existing[0];
+            var mergedCount = Math.Min(10_000, Math.Max(1, prior.ConsecutiveRepeatCount) + Math.Max(1, run.ConsecutiveRepeatCount));
+            var merged = CopyProcessingRun(run) with
+            {
+                StartedAtUtc = prior.StartedAtUtc <= run.StartedAtUtc ? prior.StartedAtUtc : run.StartedAtUtc,
+                ConsecutiveRepeatCount = mergedCount
+            };
+            next = new[] { merged }
+                .Concat(existing.Skip(1).Where(entry => entry.Id != run.Id))
+                .Take(AcademicProcessingLedgerBuilder.MaximumRuns)
+                .ToArray();
+        }
+        else
+        {
+            next = new[] { CopyProcessingRun(run) }
+                .Concat(existing.Where(entry => entry.Id != run.Id))
+                .Take(AcademicProcessingLedgerBuilder.MaximumRuns)
+                .ToArray();
+        }
+        return next;
     }
 
     internal IReadOnlyList<AcademicProcessingRunRecord> ReadProcessingLedger(IReadOnlySet<string>? availableGroupIds = null)

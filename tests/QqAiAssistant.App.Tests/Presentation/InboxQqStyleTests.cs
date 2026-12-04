@@ -121,12 +121,49 @@ public sealed class InboxQqStyleTests
     }
 
     [Fact]
+    public void Inbox_uses_resolved_group_cards_in_body_clipboard_and_reply_preview()
+    {
+        var conversation = new ConversationRef("10001", ConversationKind.Group, "20001");
+        var message = new CanonicalMessage(
+            MessageIdentity.CreateStableNative(conversation.ScopeKey, "original"),
+            conversation.ScopeKey, "课程群", "40001", "老师", BaseUtc, BaseUtc, BaseUtc,
+            [
+                new(0, MessageElementKind.Mention, "@30001", new Dictionary<string, string> { ["target_id"] = "30001" }),
+                new(1, MessageElementKind.Text, " "),
+                new(2, MessageElementKind.Mention, "@30002", new Dictionary<string, string> { ["target_id"] = "30002" }),
+                new(3, MessageElementKind.Text, " "),
+                new(4, MessageElementKind.Mention, "@30003", new Dictionary<string, string> { ["target_id"] = "30003" }),
+                new(5, MessageElementKind.Text, " 到教室")
+            ], conversation);
+        var row = new InboxMessageViewModel(message, TimeZoneInfo.Utc);
+        var quote = new InboxReplyQuoteViewModel(message.MessageId, "original");
+        var elements = message.Elements.ToArray();
+        elements[0] = elements[0].WithQqMentionDisplayName("11111101 同学甲", currentGroupCard: true);
+        elements[2] = elements[2].WithQqMentionDisplayName("11111102 同学乙");
+        var resolved = new CanonicalMessage(message.Identity, message.GroupId, message.GroupDisplayName,
+            message.SenderId, message.SenderDisplayName, BaseUtc, BaseUtc, BaseUtc, elements, conversation);
+
+        Assert.Equal("@30001 @30002 @30003 到教室", row.CopyableText);
+        Assert.True(row.ApplyMentionDisplayNames(message, resolved));
+        Assert.False(row.ApplyMentionDisplayNames(message, resolved));
+        quote.ApplyResolved(row);
+
+        Assert.Equal(new[] { "@11111101 同学甲", "@11111102 同学乙", "@30003" },
+            row.BodyRuns.Where(run => run.Kind == InboxTextRunKind.Mention).Select(run => run.Text));
+        Assert.Equal("@11111101 同学甲", Assert.Single(row.BodyRuns, run => run.IsCurrentGroupCard).Text);
+        Assert.Equal("@11111101 同学甲 @11111102 同学乙 @30003 到教室", row.CopyableText);
+        Assert.Equal(row.CopyableText, quote.PreviewText);
+        Assert.Equal("@30001 @30002 @30003 到教室", row.OriginalText);
+        Assert.True(quote.CanJumpToQuoted);
+    }
+
+    [Fact]
     public void InboxRichText_populates_runs_and_hyperlinks_with_bubble_contrast() => InSta(() =>
     {
         var uri = new Uri("https://table.nju.edu.cn/forms/test");
         var runs = new InboxTextRun[]
         {
-            new(InboxTextRunKind.Mention, "@全体成员"),
+            new(InboxTextRunKind.Mention, "@11111101 同学甲") { IsCurrentGroupCard = true },
             new(InboxTextRunKind.Text, " 请填写 "),
             new(InboxTextRunKind.Link, uri.AbsoluteUri, uri)
         };
@@ -136,6 +173,7 @@ public sealed class InboxQqStyleTests
         InboxRichText.SetRuns(incoming, runs);
         Assert.Equal(3, incoming.Inlines.Count);
         var incomingMention = Assert.IsType<Run>(incoming.Inlines.FirstInline);
+        Assert.Equal("当前群名片", incomingMention.ToolTip);
         Assert.Equal(Color.FromRgb(0x6A, 0x00, 0x5E), Assert.IsType<SolidColorBrush>(incomingMention.Foreground).Color);
         var incomingLink = Assert.IsType<Hyperlink>(incoming.Inlines.LastInline);
         Assert.Equal(uri, incomingLink.NavigateUri);

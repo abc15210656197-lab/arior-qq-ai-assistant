@@ -62,7 +62,8 @@ internal static class AcademicCardUpdates
             {
                 AppliedAtUtc = duplicate.ChangedAtUtc,
                 IsExactDuplicate = true,
-                ExactDuplicateOf = duplicate.ExactDuplicateOf
+                ExactDuplicateOf = duplicate.ExactDuplicateOf,
+                RepostProof = duplicate.RepostProof
             });
         }
 
@@ -159,6 +160,7 @@ internal sealed record AcademicCardVersion(string Key, AcademicCandidate? Value,
     public DateTimeOffset? AppliedAtUtc { get; init; }
     public bool IsExactDuplicate { get; init; }
     public AcademicSource? ExactDuplicateOf { get; init; }
+    internal AcademicRepostProof RepostProof { get; init; }
     public AcademicCardUpdateSnapshot? Snapshot => Value is null ? null : AcademicCardUpdateSnapshot.From(Value);
 }
 

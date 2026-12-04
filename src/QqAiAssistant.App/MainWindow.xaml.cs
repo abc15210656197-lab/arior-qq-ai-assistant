@@ -673,6 +673,10 @@ public partial class MainWindow : Window
         if (_chatViewModel is not null)
             _chatViewModel.IsInboxForeground = !_closed && !_chatViewModel.IsSettingsVisible && !_chatViewModel.IsHistoryVisible &&
                 !_chatViewModel.IsMemoryManagementVisible && IsActive && IsVisible && WindowState != WindowState.Minimized;
-        if (_chatViewModel is { IsInboxForeground: true }) _ = RefreshVisibleInboxImagesAsync();
+        if (_chatViewModel is { IsInboxForeground: true })
+        {
+            QueueInboxViewportMentionCheck();
+            _ = RefreshVisibleInboxImagesAsync();
+        }
     }
 }

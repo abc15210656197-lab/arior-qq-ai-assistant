@@ -32,20 +32,28 @@ internal static class AcademicKnowledgeReview
         ArgumentNullException.ThrowIfNull(claims);
         var approved = new HashSet<int>();
         AcademicRunTokenUsage? usage = null;
-        for (var start = 0; start < claims.Count; start += MaximumClaimsPerCall)
+        try
         {
-            var chunk = claims.Skip(start).Take(MaximumClaimsPerCall).ToArray();
-            var lines = chunk.Select((claim, index) => JsonSerializer.Serialize(new
+            for (var start = 0; start < claims.Count; start += MaximumClaimsPerCall)
             {
-                id = "k" + (index + 1), text = claim.Text, key = claim.Key,
-                original = claim.Original.Length > MaximumOriginalLength ? claim.Original[..MaximumOriginalLength] : claim.Original
-            }, WireOptions));
-            var completion = await client.CompleteAsync(new AiRequest(modelId, Instruction + "\n" + string.Join("\n", lines), [])
-                { IsKnowledgeReading = true, ReasoningEffort = reasoningEffort, MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens }, token).ConfigureAwait(false);
-            usage = AcademicRunTokenUsage.Sum(usage, AcademicRunTokenUsage.From(completion.Usage));
-            if (completion.Status != AiCompletionStatus.Completed || completion.FinishReason == "length")
-                throw new InvalidDataException("模型没有完成知识复核。");
-            foreach (var index in ReadVerdicts(completion.Answer, chunk.Length)) approved.Add(start + index);
+                var chunk = claims.Skip(start).Take(MaximumClaimsPerCall).ToArray();
+                var lines = chunk.Select((claim, index) => JsonSerializer.Serialize(new
+                {
+                    id = "k" + (index + 1), text = claim.Text, key = claim.Key,
+                    original = claim.Original.Length > MaximumOriginalLength ? claim.Original[..MaximumOriginalLength] : claim.Original
+                }, WireOptions));
+                var completion = await client.CompleteAsync(new AiRequest(modelId, Instruction + "\n" + string.Join("\n", lines), [])
+                    { IsKnowledgeReading = true, ReasoningEffort = reasoningEffort, MaximumOutputTokens = AiQuestionBudgetSettings.DefaultMaximumOutputTokens }, token).ConfigureAwait(false);
+                usage = AcademicRunTokenUsage.Sum(usage, AcademicRunTokenUsage.From(completion.Usage));
+                if (completion.Status != AiCompletionStatus.Completed || completion.FinishReason == "length")
+                    throw new InvalidDataException("模型没有完成知识复核。");
+                foreach (var index in ReadVerdicts(completion.Answer, chunk.Length)) approved.Add(start + index);
+            }
+        }
+        catch (Exception error) when (error is LocalAiException or InvalidDataException)
+        {
+            AcademicNoticeExtractor.IncludeEarlierReplyUsage(error, usage);
+            throw;
         }
         return (approved, usage);
     }

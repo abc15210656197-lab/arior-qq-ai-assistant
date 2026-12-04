@@ -2,15 +2,30 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicWorkflowStore
 {
-    internal AcademicItem ReadVisibleDispositionItem(string itemId, IReadOnlySet<string> visibleGroups)
+    internal AcademicItem ReadVisibleDispositionItem(string itemId, IReadOnlySet<string> visibleGroups) =>
+        TryReadVisibleDispositionItem(itemId, visibleGroups) ??
+        throw new InvalidOperationException("这条事项已变化，请刷新后再操作。");
+
+    internal AcademicItem? TryReadVisibleDispositionItem(string itemId, IReadOnlySet<string> visibleGroups)
     {
         lock (_sync)
         {
             var item = Array.Find(_state.Items, candidate => candidate.Id == itemId);
             if (item is null || item.RemovedFromUnrelated || item.Timetable is not null ||
                 ProjectAuthorizedItem(item, visibleGroups) is not { } visible)
-                throw new InvalidOperationException("这条事项已变化，请刷新后再操作。");
+                return null;
             return CopyItem(visible);
+        }
+    }
+
+    internal string? ReadItemUnrelatedReason(AcademicItem? item, IReadOnlySet<string> groups)
+    {
+        if (item is null) return null;
+        lock (_sync)
+        {
+            return AcademicNoticeRelevance.FindReason(item, _state.GroupIds.ToHashSet(StringComparer.Ordinal),
+                _state.CommunityGroupIds.ToHashSet(StringComparer.Ordinal), ReadProfileKeptItemIds(),
+                item.Value.LearnedRelevance is null ? null : ReadActiveRelevanceRules(groups));
         }
     }
 

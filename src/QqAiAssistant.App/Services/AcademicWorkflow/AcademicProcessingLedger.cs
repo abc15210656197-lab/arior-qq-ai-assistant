@@ -152,6 +152,34 @@ internal static class AcademicProcessingLedgerBuilder
         };
     }
 
+    internal static AcademicProcessingRunRecord WithCommittedReposts(AcademicProcessingRunRecord run,
+        IReadOnlyDictionary<string, (int Count, int Total, bool UnverifiedFace)> reposts)
+    {
+        if (reposts.Count == 0) return run;
+        var repeatedItems = 0;
+        var fullyRepeatedNotices = 0;
+        var entries = run.Entries.Select(entry =>
+        {
+            if (entry.Outcome != AcademicProcessingEntryOutcome.Created || !reposts.TryGetValue(entry.MessageId, out var repeat))
+                return entry;
+            repeatedItems += repeat.Count;
+            if (repeat.Count != repeat.Total) return entry;
+            fullyRepeatedNotices++;
+            return entry with
+            {
+                Outcome = AcademicProcessingEntryOutcome.Duplicate,
+                DecisionReason = repeat.UnverifiedFace ? "与本机归档中的较早通知正文一致，保留两次发布，末尾表情未核实。"
+                    : "与本机归档中的较早通知正文一致，保留两次发布。"
+            };
+        }).ToArray();
+        return repeatedItems == 0 ? run : run with
+        {
+            CreatedCount = Math.Max(0, run.CreatedCount - repeatedItems),
+            SkippedCount = run.SkippedCount + fullyRepeatedNotices,
+            Entries = entries
+        };
+    }
+
     internal static AcademicProcessingLiveMessage[] BuildLiveMessages(
         IReadOnlyList<AcademicNotice> notices, int maximum = MaximumLivePreviewMessages)
     {

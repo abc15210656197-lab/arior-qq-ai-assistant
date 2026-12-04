@@ -20,12 +20,12 @@ public sealed partial class AcademicWorkflowStore
         (SameClarificationText(question.SubjectKey, proposal.SubjectKey) || SameClarificationText(question.Question, proposal.Question));
 
     private bool MatchesClarification(AcademicClarificationQuestion question, AcademicClarificationProposal proposal,
-        string? activityItemId, IReadOnlySet<string> allowedGroups)
+        string? activityItemId, IReadOnlySet<string> allowedGroups, AcademicItem[] items)
     {
         if (!allowedGroups.Contains(question.Source.GroupId) || !SameClarificationSubject(question, proposal)) return false;
         if (SameClarificationSource(question.Source, proposal.Source))
             return SameClarificationText(question.SubjectKey, proposal.SubjectKey);
-        var previousActivity = ClarificationActivityItemId(question, allowedGroups);
+        var previousActivity = ClarificationActivityItemId(question, allowedGroups, items);
         if (activityItemId is not null || previousActivity is not null) return activityItemId == previousActivity;
         // Without a saved activity, preserve an existing same-group draft. A processed answer or deferral
         // belongs to its source, so an unrelated later occurrence can still have its own question.
@@ -43,7 +43,7 @@ public sealed partial class AcademicWorkflowStore
     }
 
     private bool ReopenDeferredClarification(AcademicClarificationQuestion[] questions,
-        AcademicClarificationResolution decision, IReadOnlySet<string> allowedGroups, DateTimeOffset now)
+        AcademicClarificationResolution decision, IReadOnlySet<string> allowedGroups, DateTimeOffset now, AcademicItem[] items)
     {
         var index = Array.FindIndex(questions, question => question.Id == decision.QuestionId);
         if (index < 0) return false;
@@ -58,8 +58,8 @@ public sealed partial class AcademicWorkflowStore
             if (SameClarificationText(quote, original.Quote) || original.Reminders.Any(reminder => SameClarificationText(quote, reminder.Quote)) ||
                 !HasClarificationQuote(new(original.Topic, original.SubjectKey, original.SubjectLabel, original.Question,
                     reason, decision.Source, quote))) return false;
-            var currentActivity = ClarificationActivityItemId(decision.Source, allowedGroups, quote);
-            var originalActivity = ClarificationActivityItemId(original, allowedGroups);
+            var currentActivity = ClarificationActivityItemId(decision.Source, allowedGroups, quote, items);
+            var originalActivity = ClarificationActivityItemId(original, allowedGroups, items);
             if (currentActivity != originalActivity || currentActivity is null && original.Source.GroupId != decision.Source.GroupId) return false;
             questions[index] = original with
             {

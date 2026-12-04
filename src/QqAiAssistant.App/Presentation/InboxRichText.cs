@@ -65,7 +65,8 @@ public static class InboxRichText
                     block.Inlines.Add(new Run(run.Text)
                     {
                         Foreground = mentionBrush,
-                        FontWeight = FontWeights.SemiBold
+                        FontWeight = FontWeights.SemiBold,
+                        ToolTip = run.IsCurrentGroupCard ? "当前群名片" : null
                     });
                     break;
 

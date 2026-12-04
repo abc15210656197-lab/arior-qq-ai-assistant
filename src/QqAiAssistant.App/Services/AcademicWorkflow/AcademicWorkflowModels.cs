@@ -84,6 +84,7 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     internal IReadOnlyList<AcademicOpenFragment> OpenFragments { get; init; } = [];
     internal AcademicRecheckTarget? RecheckTarget { get; init; }
     internal IReadOnlyList<string> ArchiveReplyIds { get; init; } = [];
+    internal IReadOnlyList<AcademicQqMention> QqMentions { get; init; } = [];
     internal bool IsReplyAncestorContext { get; init; }
     internal IReadOnlyList<string> LinkedUrls { get; init; } = [];
     internal bool IsMaterialOnlyMessage { get; init; }
@@ -114,6 +115,8 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     /// <summary>How a lookup round found this context message; none for the initial window.</summary>
     internal AcademicLookupRole LookupRole { get; init; }
 }
+
+internal sealed record AcademicQqMention(string TargetId, string? DisplayName, bool IsCurrentGroupCard);
 
 internal enum AcademicLookupRole { None, Earlier, Later, Search }
 

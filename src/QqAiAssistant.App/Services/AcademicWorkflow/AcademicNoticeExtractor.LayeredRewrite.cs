@@ -57,51 +57,75 @@ public sealed partial class AcademicNoticeExtractor
     private async Task RewriteLayeredTextAsync(AcademicExtractionResult result, string? modelId, string? reasoningEffort,
         CancellationToken cancellationToken)
     {
-        foreach (var messageId in result.Keys.ToArray())
+        var work = result.Where(pair => !result.Failures.ContainsKey(pair.Key))
+            .SelectMany(pair => pair.Value.Select((candidate, index) => (MessageId: pair.Key, Candidate: candidate, Index: index)))
+            .Where(row => row.Candidate.PendingLayeredRewrite is not null).ToArray();
+        if (work.Length == 0) return;
+        var replies = new LayeredRewriteResult?[work.Length];
+        var concurrency = AcademicActivityClarificationRead.IsRunningParallelReread ? 1 : MaximumConcurrentAuxiliaryTurns;
+        var model = modelId ?? LocalAiDefaults.PreferredModelId;
+        var effort = ReasoningEffortPolicy.FullReadAuxiliaryEffort(QwenAiDefaults.IsWorkspaceModel(model), model,
+            reasoningEffort, preferNone: true);
+        await Parallel.ForEachAsync(Enumerable.Range(0, work.Length), new ParallelOptions
         {
-            var candidates = result[messageId];
-            if (result.Failures.ContainsKey(messageId) || !candidates.Any(candidate => candidate.PendingLayeredRewrite is not null)) continue;
-            var rewritten = new List<AcademicCandidate>(candidates.Count);
+            CancellationToken = cancellationToken,
+            MaxDegreeOfParallelism = concurrency
+        }, async (position, token) =>
+        {
+            var candidate = work[position].Candidate;
+            var attempt = candidate.PendingLayeredRewrite!;
+            if (attempt.Sources.Any(CanGroundLayeredText))
+                replies[position] = await RewriteOnceAsync(candidate, attempt, model, effort, token).ConfigureAwait(false);
+        }).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        // Workers produce independent replies. Commit cards, diagnostic notes and usage in source order.
+        foreach (var group in work.Select((row, position) => (row.MessageId, row.Index, row.Candidate, Reply: replies[position]))
+                     .GroupBy(row => row.MessageId, StringComparer.Ordinal))
+        {
+            var rewritten = result[group.Key].ToArray();
             var notes = new List<string>();
-            foreach (var candidate in candidates)
+            foreach (var row in group)
             {
-                if (candidate.PendingLayeredRewrite is not { } attempt)
-                {
-                    rewritten.Add(candidate);
-                    continue;
-                }
+                var candidate = row.Candidate;
+                var attempt = candidate.PendingLayeredRewrite!;
                 var fallback = attempt.IsFollowUp ? "卡片保留原来的文字" :
                     candidate.OriginalDetails is not null ? "卡片显示原文摘录" :
                     candidate.Details is not null ? "卡片显示已有摘要" : "卡片暂无详情";
-                if (!attempt.Sources.Any(CanGroundLayeredText))
+                if (row.Reply is not { } reply)
                 {
-                    rewritten.Add(candidate with { PendingLayeredRewrite = null });
+                    rewritten[row.Index] = candidate with { PendingLayeredRewrite = null };
                     notes.Add($"卡片文字未通过核对（{Shorten(attempt.Problems.FirstOrDefault() ?? "格式不符")}），原图暂无可核对文字，{fallback}。");
                     continue;
                 }
-                var (text, problems) = await RewriteOnceAsync(result, candidate, attempt, modelId, reasoningEffort, cancellationToken)
-                    .ConfigureAwait(false);
-                if (text is not null)
+                result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, reply.Usage);
+                result.Composition = AcademicRequestComposition.Sum(result.Composition, reply.Composition);
+                if (reply.Text is { } text)
                 {
-                    rewritten.Add(candidate with { LayeredText = text, OriginalDetails = null, PendingLayeredRewrite = null });
+                    rewritten[row.Index] = candidate with { LayeredText = text, OriginalDetails = null, PendingLayeredRewrite = null };
                     notes.Add($"卡片文字第一次未通过核对（{Shorten(attempt.Problems.FirstOrDefault() ?? "格式不符")}），重写后通过。");
                 }
                 else
                 {
-                    rewritten.Add(candidate with { PendingLayeredRewrite = null });
-                    notes.Add($"卡片文字重写后仍未通过核对（{Shorten(problems.FirstOrDefault() ?? "重写请求失败")}），{fallback}。");
+                    rewritten[row.Index] = candidate with { PendingLayeredRewrite = null };
+                    notes.Add($"卡片文字重写后仍未通过核对（{Shorten(reply.Problems.FirstOrDefault() ?? "重写请求失败")}），{fallback}。");
                 }
             }
-            result[messageId] = rewritten;
-            result.CardTextNotes[messageId] = string.Join(" ", notes.Distinct(StringComparer.Ordinal));
+            result[group.Key] = rewritten;
+            result.CardTextNotes[group.Key] = string.Join(" ", notes.Distinct(StringComparer.Ordinal));
         }
 
         static string Shorten(string problem) => problem.Length <= 48 ? problem.TrimEnd('。') : problem[..47] + "…";
     }
 
-    private async Task<(AcademicCardLayeredText? Text, IReadOnlyList<string> Problems)> RewriteOnceAsync(
-        AcademicExtractionResult result, AcademicCandidate candidate, AcademicLayeredRewriteAttempt attempt,
-        string? modelId, string? reasoningEffort, CancellationToken cancellationToken)
+    internal int MaximumConcurrentAuxiliaryTurns =>
+        _client is IConcurrentLocalAiClient concurrent ? Math.Clamp(concurrent.MaxConcurrentTurns, 1, 3) : 1;
+
+    private sealed record LayeredRewriteResult(AcademicCardLayeredText? Text, IReadOnlyList<string> Problems,
+        AcademicRunTokenUsage? Usage, AcademicRequestComposition? Composition);
+
+    private async Task<LayeredRewriteResult> RewriteOnceAsync(AcademicCandidate candidate, AcademicLayeredRewriteAttempt attempt,
+        string modelId, string? reasoningEffort, CancellationToken cancellationToken)
     {
         var originals = new List<AcademicNotice> { attempt.Notice };
         var remaining = MaximumRewriteContextCharacters;
@@ -132,11 +156,11 @@ public sealed partial class AcademicNoticeExtractor
             只返回 JSON 对象 {"card_text":{"headline":null,"key_points":[],"key_dates":[]}}。
 
             """ + JsonSerializer.Serialize(data, RewriteWireOptions);
-        var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, question, [])
+        var request = new AiRequest(modelId, question, [])
         {
             IsKnowledgeReading = true,
             MaximumOutputTokens = AcademicCardMigration.MaximumOutputTokens,
-            ReasoningEffort = reasoningEffort ?? LocalAiDefaults.ReasoningEffort
+            ReasoningEffort = reasoningEffort
         };
         AiCompletion completion;
         try
@@ -146,26 +170,25 @@ public sealed partial class AcademicNoticeExtractor
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
         catch (Exception error) when (error is LocalAiException or InvalidDataException)
         {
-            result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, ReplyUsage(error));
-            return (null, ["重写请求没有得到回复"]);
+            return new(null, ["重写请求没有得到回复"], ReplyUsage(error), null);
         }
         cancellationToken.ThrowIfCancellationRequested();
-        result.TokenUsage = AcademicRunTokenUsage.Sum(result.TokenUsage, AcademicRunTokenUsage.From(completion.Usage));
-        result.Composition = AcademicRequestComposition.Sum(result.Composition, AcademicRequestComposition.Of(request));
+        var usage = AcademicRunTokenUsage.From(completion.Usage);
+        var composition = AcademicRequestComposition.Of(request);
         if (completion.Status != AiCompletionStatus.Completed || completion.FinishReason == "length")
-            return (null, ["重写回复不完整"]);
+            return new(null, ["重写回复不完整"], usage, composition);
 
         RewriteReply? reply;
         try { reply = JsonSerializer.Deserialize<RewriteReply>(AcademicJsonReply.Payload(completion.Answer), JsonOptions); }
         catch (JsonException) { reply = null; }
-        if (reply?.CardText is not { } proposed) return (null, ["重写回复不是可读取的 card_text"]);
+        if (reply?.CardText is not { } proposed) return new(null, ["重写回复不是可读取的 card_text"], usage, composition);
 
         var problems = new List<string>();
         var sources = aliases.Values.ToArray();
         var text = ValidateLayeredText(proposed, sources, alias => alias is null
             ? [attempt.Notice]
             : aliases.TryGetValue(alias, out var source) ? [source] : [], problems);
-        return (text, problems);
+        return new(text, problems, usage, composition);
     }
 
     private sealed record RewriteReply([property: JsonPropertyName("card_text")] AcademicLayeredReply? CardText);

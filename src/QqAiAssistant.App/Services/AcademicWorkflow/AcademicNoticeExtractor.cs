@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
@@ -233,6 +234,11 @@ public sealed partial class AcademicNoticeExtractor
     internal static AcademicRunTokenUsage? ReplyUsage(Exception error) =>
         error is not null && ReplyUsages.TryGetValue(error, out var usage) ? usage : null;
 
+    internal static void IncludeEarlierReplyUsage(Exception error, AcademicRunTokenUsage? earlier)
+    {
+        if (AcademicRunTokenUsage.Sum(earlier, ReplyUsage(error)) is { } total) ReplyUsages.AddOrUpdate(error, total);
+    }
+
     private const string RejectionKey = "AcademicExtractionRejection";
     private static readonly ConditionalWeakTable<Exception, string> RejectedRawOutputs = new();
     private static readonly ConditionalWeakTable<Exception, AcademicRunTokenUsage> ReplyUsages = new();
@@ -439,16 +445,61 @@ public sealed partial class AcademicNoticeExtractor
                 throw failure;
             }
         }
-        // The repair round's card text is rewritten together with the rest once its answers are taken in.
-        if (!repairRound) await RewriteLayeredTextAsync(result, modelId, reasoningEffort, cancellationToken).ConfigureAwait(false);
-        if (!repairRound && (verifyWithAi || _reviewSchedules))
-            await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial, cancellationToken,
-                verifyWithProgram, materials, reviewRoutineItems: verifyWithAi).ConfigureAwait(false);
-        if (!repairRound) SettleUnreviewedReadings(result, notices);
-        // The repair round's cards are settled with the rest once its answers are taken in.
+        // A repaired row is finalized with its original batch after the verified repair is adopted.
         if (!repairRound)
-            await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi, cancellationToken, acceptPartial).ConfigureAwait(false);
+            await FinalizeExtractionAsync(result, notices, notices, materials, modelId, reasoningEffort, acceptPartial,
+                verifyWithProgram, verifyWithAi, verifyWithAi || _reviewSchedules, cancellationToken).ConfigureAwait(false);
         return result;
+    }
+
+    private async Task FinalizeExtractionAsync(AcademicExtractionResult result, IEnumerable<AcademicNotice> notices,
+        IEnumerable<AcademicNotice> reviewNotices, IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>> materials,
+        string? modelId, string? reasoningEffort, bool acceptPartial, bool verifyWithProgram, bool verifyWithAi,
+        bool runScheduleReview, CancellationToken token)
+    {
+        var deferred = notices.Where(notice => !result.Failures.ContainsKey(notice.Source.MessageId) &&
+            result.Lookups.TryGetValue(notice.Source.MessageId, out var lookup) &&
+            AcademicContextExpansion.CanDeferFinalization(notice, lookup)).Select(notice => notice.Source.MessageId)
+            .ToHashSet(StringComparer.Ordinal);
+        if (deferred.Count == 0)
+        {
+            await FinishAsync(result, notices, reviewNotices, token).ConfigureAwait(false);
+            return;
+        }
+
+        // Keep this read's rule-group options, background dispatch permission and original evidence
+        // until the lookup has selected the version of each notice it will return.
+        var context = ExecutionContext.Capture();
+        var deferredNotices = notices.Where(notice => deferred.Contains(notice.Source.MessageId)).ToArray();
+        var deferredReviews = reviewNotices.Where(notice => deferred.Contains(notice.Source.MessageId)).ToArray();
+        foreach (var id in deferred) result.PendingFinalizations[id] = FinishDeferredSelectionAsync;
+        var ready = result.Keys.Where(id => !deferred.Contains(id) && !result.Failures.ContainsKey(id))
+            .ToHashSet(StringComparer.Ordinal);
+        if (ready.Count > 0)
+            await result.FinalizeSelectionAsync(ready, (selected, ids, ct) => FinishAsync(selected,
+                notices.Where(notice => ids.Contains(notice.Source.MessageId)),
+                reviewNotices.Where(notice => ids.Contains(notice.Source.MessageId)), ct), token).ConfigureAwait(false);
+
+        Task FinishDeferredSelectionAsync(AcademicExtractionResult selected, IReadOnlySet<string> ids, CancellationToken ct)
+        {
+            var selection = deferredNotices.Where(notice => ids.Contains(notice.Source.MessageId));
+            var reviews = deferredReviews.Where(notice => ids.Contains(notice.Source.MessageId));
+            if (context is null) return FinishAsync(selected, selection, reviews, ct);
+            Task? task = null;
+            ExecutionContext.Run(context, _ => task = FinishAsync(selected, selection, reviews, ct), null);
+            return task!;
+        }
+
+        async Task FinishAsync(AcademicExtractionResult selected, IEnumerable<AcademicNotice> original,
+            IEnumerable<AcademicNotice> reviews, CancellationToken ct)
+        {
+            await RewriteLayeredTextAsync(selected, modelId, reasoningEffort, ct).ConfigureAwait(false);
+            if (runScheduleReview)
+                await ReviewSchedulesAsync(selected, reviews, modelId, reasoningEffort, acceptPartial, ct,
+                    verifyWithProgram, materials, reviewRoutineItems: verifyWithAi).ConfigureAwait(false);
+            SettleUnreviewedReadings(selected, reviews);
+            await SettleKnowledgeAsync(selected, original, modelId, reasoningEffort, verifyWithAi, ct, acceptPartial).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -709,6 +760,7 @@ public sealed partial class AcademicNoticeExtractor
             QqMessageSources = [new(notice.Source.GroupId, notice.Source.GroupName, notice.Source.MessageId)],
             // Who said it: without this the model cannot tell a teacher's instruction from a classmate's remark.
             AcademicSender = AcademicExtractionWire.CleanName(notice.SenderName, AcademicExtractionWire.MaximumSenderLength),
+            AcademicQqMentions = notice.QqMentions,
             AcademicLookupStatus = notice.LookupStatus,
             AcademicActivityClarificationContext = notice.ActivityClarificationContext,
             AcademicRepairFeedback = notice.RepairFeedback,
@@ -717,6 +769,16 @@ public sealed partial class AcademicNoticeExtractor
             AcademicPriorScheduleEvidence = AcademicWorkflowStore.CatalogScheduleEvidence(notice),
             AcademicMessageOrigin = new(notice.Source.MessageId, role, sentAtLabel)
         };
+    }
+
+    private static string? GroundMentionAudience(string? value, AcademicNotice notice)
+    {
+        if (!IsText(value, 96) || notice.QqMentions.Count == 0) return null;
+        var label = value!.Trim();
+        var targets = notice.QqMentions.Select(mention => mention.DisplayName ??
+            (mention.TargetId == QqMention.All ? "全体成员" : "被 @ 的成员")).ToHashSet(StringComparer.Ordinal);
+        // Group cards can themselves contain punctuation. Check the full label before interpreting it as a list.
+        return targets.Contains(label) || label.Split('、', StringSplitOptions.TrimEntries).All(targets.Contains) ? label : null;
     }
 
     // The course a group is dedicated to is accepted only as the group's own name writes it.
@@ -962,7 +1024,7 @@ public sealed partial class AcademicNoticeExtractor
             Ground(item.Location, contextEvidence?.Quote ?? "", 200) is { } linkedLocation)
             locationEvidence = contextEvidence! with { Quote = linkedLocation };
         var location = locationEvidence is null ? null : AcademicQuoteGrounding.Find(locationEvidence.Quote, item.Location!.Trim(), 200);
-        var audience = Ground(item.Audience, quote, 300);
+        var audience = Ground(item.Audience, quote, 300) ?? GroundMentionAudience(item.Audience, notice);
         var originalDetails = Ground(item.Details, quote, 1600);
         var details = IsText(item.Summary, 1600, multiline: true) ? item.Summary.Trim() :
             IsText(item.Details, 1600, multiline: true) ? item.Details.Trim() : null;

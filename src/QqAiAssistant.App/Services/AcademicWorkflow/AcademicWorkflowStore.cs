@@ -464,7 +464,24 @@ public sealed partial class AcademicWorkflowStore
 
     public IReadOnlyList<AcademicSource> ApplyBatch(IReadOnlyList<(AcademicJob Job, IReadOnlyList<AcademicCandidate> Candidates)> results, DateTimeOffset now,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicItem>>? modelContextItems = null,
-        IReadOnlyList<AcademicNotice>? learningNotices = null)
+        IReadOnlyList<AcademicNotice>? learningNotices = null) =>
+        ApplyBatchCore(results, now, modelContextItems, learningNotices, null);
+
+    internal sealed record OfficialBatchSave(
+        IReadOnlyList<(AcademicJob Job, string? RetryFeedback)> FailedAttempts,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> Extraction,
+        IReadOnlySet<string> LearningGroups, AcademicProcessingRunRecord? LedgerRun);
+
+    internal IReadOnlyList<AcademicSource> ApplyOfficialBatch(
+        IReadOnlyList<(AcademicJob Job, IReadOnlyList<AcademicCandidate> Candidates)> results, DateTimeOffset now,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicItem>> modelContextItems,
+        IReadOnlyList<AcademicNotice> learningNotices, OfficialBatchSave save) =>
+        ApplyBatchCore(results, now, modelContextItems, learningNotices, save);
+
+    private IReadOnlyList<AcademicSource> ApplyBatchCore(
+        IReadOnlyList<(AcademicJob Job, IReadOnlyList<AcademicCandidate> Candidates)> results, DateTimeOffset now,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicItem>>? modelContextItems,
+        IReadOnlyList<AcademicNotice>? learningNotices, OfficialBatchSave? save)
     {
         ArgumentNullException.ThrowIfNull(results);
         lock (_sync)
@@ -479,11 +496,19 @@ public sealed partial class AcademicWorkflowStore
                 RemoveUntouchedResults(items, saved => !saved.IsCommunity && replaced.Contains((saved.GroupId, saved.MessageId)));
             var handled = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
             var acceptedSources = new List<AcademicSource>();
+            var reposts = new Dictionary<string, (int Count, int Total, bool UnverifiedFace)>(StringComparer.Ordinal);
             foreach (var (job, candidates) in results.OrderBy(result => result.Job.Source.SentAtUtc))
             {
                 if (!IsCurrentJob(job) || handled.ContainsKey(job.Source.MessageId)) continue;
                 if (candidates.Count > MaximumResultsPerMessage)
                     throw new ArgumentException("Too many academic candidates for one message.", nameof(results));
+                var repeatCount = 0;
+                var unverifiedFace = false;
+                Action<AcademicRepostProof>? recordRepost = save?.LedgerRun is null ? null : proof =>
+                {
+                    repeatCount++;
+                    unverifiedFace |= proof == AcademicRepostProof.SameTextWithUnverifiedFace;
+                };
                 foreach (var candidate in candidates)
                 {
                     if (job.IsPreview && candidate.SourceOnly) continue;
@@ -511,20 +536,64 @@ public sealed partial class AcademicWorkflowStore
                         } };
                     }
                     if (job.IsPreview) AddPreview(items, item);
-                    else Integrate(items, item, false, now);
+                    else Integrate(items, item, false, now, recordRepost);
                 }
+                if (repeatCount > 0) reposts.Add(job.Source.MessageId, (repeatCount, candidates.Count, unverifiedFace));
                 handled.Add(job.Source.MessageId, job.Source.SentAtUtc);
                 acceptedSources.Add(job.Source);
             }
-            if (handled.Count == 0) return [];
+            if (handled.Count == 0 && save is null) return [];
             var overflow = Math.Max(0, _processed.Count + handled.Count - MaximumProcessedJobs);
             var removed = _processed.OrderBy(pair => pair.Value).Take(overflow).Select(pair => pair.Key).ToArray();
-            var learned = WithLearningSummaries(_state with { Items = items.ToArray() }, learningNotices,
+            var next = handled.Count == 0 ? _state : WithLearningSummaries(_state with { Items = items.ToArray() }, learningNotices,
                 results.Where(result => handled.ContainsKey(result.Job.Source.MessageId))
                     .DistinctBy(result => result.Job.Source.MessageId)
-                    .ToDictionary(result => result.Job.Source.MessageId, result => result.Candidates, StringComparer.Ordinal), now);
-            Persist(learned, [], handled, removed);
+                    .ToDictionary(result => result.Job.Source.MessageId, result => result.Candidates, StringComparer.Ordinal), now,
+                checkArchiveBudget: save is null);
+            if (save is null)
+            {
+                Persist(next, [], handled, removed);
+                return acceptedSources;
+            }
+
+            var (settled, updates) = WithFinishedOfficialAttempts(next, save.FailedAttempts, now);
+            var clarification = PrepareBatchClarifications(settled, save.Extraction, save.LearningGroups, acceptedSources, now);
+            var cards = AcademicExtractionResult.ProposedKnowledge(save.Extraction)
+                .Where(proposal => acceptedSources.Contains(proposal.Source)).ToArray();
+            if (cards.Length > 0)
+                settled = WithProposedKnowledge(settled, cards, save.LearningGroups, now, fitAvailableCapacity: true).State;
+
+            var fragmentSources = results.Where(result => !result.Job.IsPreview && handled.ContainsKey(result.Job.Source.MessageId))
+                .Select(result => result.Job.Source).DistinctBy(source => source.MessageId).ToArray();
+            next = WithOfficialBatchExtras(settled, save, fragmentSources, reposts, now);
+            if (!ReferenceEquals(next, _state) || updates.Count > 0 || clarification is not null)
+                Persist(next, updates, handled, removed, clarificationChange: clarification, fitOptionalModelOutput: true);
             return acceptedSources;
+        }
+    }
+
+    private static AcademicWorkflowState WithOfficialBatchExtras(AcademicWorkflowState state, OfficialBatchSave save,
+        IReadOnlyList<AcademicSource> accepted,
+        IReadOnlyDictionary<string, (int Count, int Total, bool UnverifiedFace)> reposts, DateTimeOffset now)
+    {
+        if (save.LedgerRun is { } run && ValidProcessingRun(run))
+            state = state with { ProcessingLedger = BuildProcessingLedger(state, AcademicProcessingLedgerBuilder.WithCommittedReposts(run, reposts)) };
+
+        if (accepted.Count == 0) return state;
+        var sources = accepted.ToDictionary(source => source.MessageId, StringComparer.Ordinal);
+        var closed = AcademicExtractionResult.CompletedFragments(save.Extraction)
+            .Where(pair => sources.ContainsKey(pair.Key)).SelectMany(pair => pair.Value);
+        state = WithClosedFragments(state, closed);
+        try
+        {
+            var open = AcademicExtractionResult.LeftFragments(save.Extraction)
+                .Where(pair => sources.ContainsKey(pair.Key))
+                .Select(pair => (sources[pair.Key], pair.Value.Quote, pair.Value.Missing)).ToArray();
+            return WithRecordedFragments(state, open, now);
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException)
+        {
+            return state;
         }
     }
 
@@ -772,7 +841,8 @@ public sealed partial class AcademicWorkflowStore
         };
     }
 
-    private void Integrate(List<AcademicItem> items, AcademicItem incoming, bool approved, DateTimeOffset now)
+    private void Integrate(List<AcademicItem> items, AcademicItem incoming, bool approved, DateTimeOffset now,
+        Action<AcademicRepostProof>? recordRepost = null)
     {
         if (!approved && WasRemovedFromUnrelated(items, incoming)) return;
         if (incoming.Value.SourceOnly)
@@ -780,7 +850,7 @@ public sealed partial class AcademicWorkflowStore
             TryMergeModelMatchedSource(items, incoming, now);
             return;
         }
-        if (!approved && (TryMergeModelMatchedSource(items, incoming, now) ||
+        if (!approved && (TryMergeModelMatchedSource(items, incoming, now, recordRepost) ||
                 TryApplyVenueCorrection(items, incoming, now) || TryAttachVenueReminder(items, incoming)))
             return;
         if (incoming.Value.SameSavedItemId is not null)
@@ -1078,7 +1148,8 @@ public sealed partial class AcademicWorkflowStore
 
     private void Persist(AcademicWorkflowState next, IReadOnlyList<AcademicJob> jobs,
         IReadOnlyDictionary<string, DateTimeOffset> handled, IReadOnlyList<string> removed, bool refreshItemDerivedState = true,
-        bool updateAttemptHistory = true)
+        bool updateAttemptHistory = true, ArchiveAcademicClarificationChange? clarificationChange = null,
+        bool fitOptionalModelOutput = false)
     {
         if (next.Items.Length > MaximumItems)
             throw new InvalidOperationException("The academic workflow has reached its item limit.");
@@ -1091,10 +1162,36 @@ public sealed partial class AcademicWorkflowStore
         }
         next = next with { Revision = _state.Revision + 1 };
         var payload = JsonSerializer.Serialize(next, JsonOptions);
+        if (fitOptionalModelOutput && Encoding.UTF8.GetByteCount(payload) > EncryptedMessageArchive.MaximumAcademicWorkflowBytes)
+        {
+            // Optional outputs cannot consume the space needed to save the academic results.
+            if (!ReferenceEquals(next.ProcessingLedger, _state.ProcessingLedger) || !ReferenceEquals(next.OpenFragments, _state.OpenFragments))
+            {
+                next = next with { ProcessingLedger = _state.ProcessingLedger, OpenFragments = _state.OpenFragments };
+                payload = JsonSerializer.Serialize(next, JsonOptions);
+            }
+            if (!ReferenceEquals(next.KnowledgeCards, _state.KnowledgeCards) &&
+                Encoding.UTF8.GetByteCount(payload) > EncryptedMessageArchive.MaximumAcademicWorkflowBytes)
+            {
+                next = next with { KnowledgeCards = _state.KnowledgeCards };
+                payload = JsonSerializer.Serialize(next, JsonOptions);
+            }
+            if (!ReferenceEquals(next.Learning, _state.Learning) &&
+                Encoding.UTF8.GetByteCount(payload) > EncryptedMessageArchive.MaximumAcademicWorkflowBytes)
+            {
+                next = WithLearningCapacityNotice(next, _state.Learning);
+                payload = JsonSerializer.Serialize(next, JsonOptions);
+                if (Encoding.UTF8.GetByteCount(payload) > EncryptedMessageArchive.MaximumAcademicWorkflowBytes)
+                {
+                    next = next with { Learning = _state.Learning };
+                    payload = JsonSerializer.Serialize(next, JsonOptions);
+                }
+            }
+        }
         var rows = jobs.Select(job => new ArchiveAcademicWorkflowJob(job.Source.MessageId, job.Source.SentAtUtc.UtcTicks,
                 JsonSerializer.Serialize(job, JsonOptions)))
             .Concat(handled.Select(pair => new ArchiveAcademicWorkflowJob(pair.Key, pair.Value.UtcTicks, null))).ToArray();
-        _archive.WriteAcademicWorkflowState(_accountId, _previousPayload, payload, rows, removed);
+        _archive.WriteAcademicWorkflowState(_accountId, _previousPayload, payload, rows, removed, clarificationChange);
         foreach (var id in removed)
         {
             _pending.Remove(id);

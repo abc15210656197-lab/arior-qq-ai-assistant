@@ -37,5 +37,5 @@ internal sealed record AcademicMessageFingerprint(string TextSha256, string Comp
         return new(Hash(normalizedText), Hash(string.Join('\0', components)));
     }
 
-    private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(text.AsSpan())));
+    internal static string Hash(string text) => Convert.ToHexString(SHA256.HashData(MemoryMarshal.AsBytes(text.AsSpan())));
 }

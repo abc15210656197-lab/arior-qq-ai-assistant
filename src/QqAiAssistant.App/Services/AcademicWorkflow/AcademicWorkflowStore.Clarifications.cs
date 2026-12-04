@@ -38,45 +38,50 @@ public sealed partial class AcademicWorkflowStore
         lock (_sync)
         {
             var (previous, stored) = ReadClarificationState();
-            var questions = stored.ToDictionary(question => question.Id, StringComparer.Ordinal);
-            var changed = false;
-            var added = 0;
-            foreach (var input in proposals.Take(MaximumClarificationProposalsPerBatch))
-            {
-                AcademicClarificationProposal proposal;
-                string id;
-                string? activityItemId;
-                try
-                {
-                    proposal = NormalizeClarificationProposal(input);
-                    if (!allowedGroups.Contains(proposal.Source.GroupId) || !HasClarificationQuote(proposal)) continue;
-                    id = SourceClarificationId(proposal);
-                    activityItemId = ClarificationActivityItemId(proposal.Source, allowedGroups, proposal.Quote);
-                }
-                catch (ArgumentException) { continue; }
-                catch (InvalidDataException) { continue; } // An invalid source payload cannot support a question.
-                // Keep the original wording and evidence even while pending. The UI may hold
-                // a draft answer for this id, so replacing its question would misapply that draft.
-                if (questions.ContainsKey(id) || questions.Count >= MaximumClarificationQuestions ||
-                    questions.Values.Any(question => MatchesClarification(question, proposal, activityItemId, allowedGroups))) continue;
-                var created = now.ToUniversalTime();
-                var next = new AcademicClarificationQuestion(id, proposal.Topic, proposal.SubjectKey, proposal.SubjectLabel,
-                    proposal.Question, proposal.Reason, proposal.Source, proposal.Quote, AcademicClarificationStatus.Pending,
-                    null, created, created) { Options = proposal.Options, ActivityItemId = activityItemId };
-                // Capacity rejection applies to this model proposal, never to stored user answers.
-                questions[id] = next;
-                if (Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(questions.Values, JsonOptions)) >
-                    EncryptedMessageArchive.MaximumAcademicClarificationBytes)
-                {
-                    questions.Remove(id);
-                    continue;
-                }
-                changed = true;
-                added++;
-            }
-            if (changed) WriteClarificationState(previous, questions.Values);
+            var (questions, added) = AddClarificationProposals(stored, proposals, allowedGroups, now, _state.Items);
+            if (added > 0) WriteClarificationState(previous, questions);
             return added;
         }
+    }
+
+    private (IEnumerable<AcademicClarificationQuestion> Questions, int Added) AddClarificationProposals(
+        AcademicClarificationQuestion[] stored, IReadOnlyList<AcademicClarificationProposal> proposals,
+        IReadOnlySet<string> allowedGroups, DateTimeOffset now, AcademicItem[] items)
+    {
+        var questions = stored.ToDictionary(question => question.Id, StringComparer.Ordinal);
+        long storedBytes = 2 + Math.Max(0, stored.Length - 1) + stored.Sum(question =>
+            (long)JsonSerializer.SerializeToUtf8Bytes(question, JsonOptions).Length);
+        var added = 0;
+        foreach (var input in proposals.Take(MaximumClarificationProposalsPerBatch))
+        {
+            AcademicClarificationProposal proposal;
+            string id;
+            string? activityItemId;
+            try
+            {
+                proposal = NormalizeClarificationProposal(input);
+                if (!allowedGroups.Contains(proposal.Source.GroupId) || !HasClarificationQuote(proposal)) continue;
+                id = SourceClarificationId(proposal);
+                activityItemId = ClarificationActivityItemId(proposal.Source, allowedGroups, proposal.Quote, items);
+            }
+            catch (ArgumentException) { continue; }
+            catch (InvalidDataException) { continue; } // An invalid source payload cannot support a question.
+            // Keep the original wording and evidence even while pending. The UI may hold
+            // a draft answer for this id, so replacing its question would misapply that draft.
+            if (questions.ContainsKey(id) || questions.Count >= MaximumClarificationQuestions ||
+                questions.Values.Any(question => MatchesClarification(question, proposal, activityItemId, allowedGroups, items))) continue;
+            var created = now.ToUniversalTime();
+            var next = new AcademicClarificationQuestion(id, proposal.Topic, proposal.SubjectKey, proposal.SubjectLabel,
+                proposal.Question, proposal.Reason, proposal.Source, proposal.Quote, AcademicClarificationStatus.Pending,
+                null, created, created) { Options = proposal.Options, ActivityItemId = activityItemId };
+            // Capacity rejection applies to this model proposal, never to stored user answers.
+            var extraBytes = JsonSerializer.SerializeToUtf8Bytes(next, JsonOptions).Length + (questions.Count == 0 ? 0 : 1);
+            if (storedBytes + extraBytes > EncryptedMessageArchive.MaximumAcademicClarificationBytes) continue;
+            questions.Add(id, next);
+            storedBytes += extraBytes;
+            added++;
+        }
+        return (questions.Values, added);
     }
 
     internal void AnswerClarification(string id, string answer, IReadOnlySet<string> visibleGroups, DateTimeOffset now)
@@ -105,50 +110,76 @@ public sealed partial class AcademicWorkflowStore
         lock (_sync)
         {
             var (previous, questions) = ReadClarificationState();
-            var stillAsked = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var input in proposals ?? [])
-            {
-                try
-                {
-                    var proposal = NormalizeClarificationProposal(input);
-                    if (!allowedGroups.Contains(proposal.Source.GroupId)) continue;
-                    foreach (var question in questions.Where(question => SameClarificationSource(question.Source, proposal.Source) &&
-                             SameClarificationSubject(question, proposal))) stillAsked.Add(question.Id);
-                }
-                catch (ArgumentException) { }
-            }
-            var changed = 0;
-            foreach (var resolution in resolutions.Take(MaximumClarificationProposalsPerBatch))
-            {
-                if (resolution is null || resolution.Source is null || !acceptedSources.Contains(resolution.Source) ||
-                    !allowedGroups.Contains(resolution.Source.GroupId)) continue;
-                if (resolution.ReopensDeferredQuestion)
-                {
-                    if (ReopenDeferredClarification(questions, resolution, allowedGroups, now)) changed++;
-                    continue;
-                }
-                if (stillAsked.Contains(resolution.QuestionId)) continue;
-                var index = Array.FindIndex(questions, question => question.Id == resolution.QuestionId &&
-                    question.Status == AcademicClarificationStatus.Pending && question.Source.GroupId == resolution.Source.GroupId &&
-                    question.Source.MessageId == resolution.Source.MessageId && question.Source.SentAtUtc == resolution.Source.SentAtUtc &&
-                    question.Source.IsCommunity == resolution.Source.IsCommunity && now >= question.UpdatedAtUtc);
-                if (index < 0) continue;
-                try
-                {
-                    _ = ClarificationField(resolution.Reason, 160);
-                    var quote = ClarificationField(resolution.Quote, 1200, multiline: true);
-                    var question = questions[index];
-                    if (!HasClarificationQuote(new(question.Topic, question.SubjectKey, question.SubjectLabel,
-                        question.Question, question.Reason, resolution.Source, quote))) continue;
-                }
-                catch (ArgumentException) { continue; }
-                catch (InvalidDataException) { continue; }
-                questions[index] = questions[index] with { Status = AcademicClarificationStatus.Resolved, UpdatedAtUtc = now.ToUniversalTime() };
-                changed++;
-            }
+            var changed = ApplyClarificationResolutions(questions, resolutions, allowedGroups, acceptedSources, now,
+                proposals, _state.Items);
             if (changed > 0) WriteClarificationState(previous, questions);
             return changed;
         }
+    }
+
+    private int ApplyClarificationResolutions(AcademicClarificationQuestion[] questions,
+        IReadOnlyList<AcademicClarificationResolution> resolutions, IReadOnlySet<string> allowedGroups,
+        IReadOnlyCollection<AcademicSource> acceptedSources, DateTimeOffset now,
+        IReadOnlyList<AcademicClarificationProposal>? proposals, AcademicItem[] items)
+    {
+        var stillAsked = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var input in proposals ?? [])
+        {
+            try
+            {
+                var proposal = NormalizeClarificationProposal(input);
+                if (!allowedGroups.Contains(proposal.Source.GroupId)) continue;
+                foreach (var question in questions.Where(question => SameClarificationSource(question.Source, proposal.Source) &&
+                         SameClarificationSubject(question, proposal))) stillAsked.Add(question.Id);
+            }
+            catch (ArgumentException) { }
+        }
+        var changed = 0;
+        foreach (var resolution in resolutions.Take(MaximumClarificationProposalsPerBatch))
+        {
+            if (resolution is null || resolution.Source is null || !acceptedSources.Contains(resolution.Source) ||
+                !allowedGroups.Contains(resolution.Source.GroupId)) continue;
+            if (resolution.ReopensDeferredQuestion)
+            {
+                if (ReopenDeferredClarification(questions, resolution, allowedGroups, now, items)) changed++;
+                continue;
+            }
+            if (stillAsked.Contains(resolution.QuestionId)) continue;
+            var index = Array.FindIndex(questions, question => question.Id == resolution.QuestionId &&
+                question.Status == AcademicClarificationStatus.Pending && question.Source.GroupId == resolution.Source.GroupId &&
+                question.Source.MessageId == resolution.Source.MessageId && question.Source.SentAtUtc == resolution.Source.SentAtUtc &&
+                question.Source.IsCommunity == resolution.Source.IsCommunity && now >= question.UpdatedAtUtc);
+            if (index < 0) continue;
+            try
+            {
+                _ = ClarificationField(resolution.Reason, 160);
+                var quote = ClarificationField(resolution.Quote, 1200, multiline: true);
+                var question = questions[index];
+                if (!HasClarificationQuote(new(question.Topic, question.SubjectKey, question.SubjectLabel,
+                    question.Question, question.Reason, resolution.Source, quote))) continue;
+            }
+            catch (ArgumentException) { continue; }
+            catch (InvalidDataException) { continue; }
+            questions[index] = questions[index] with { Status = AcademicClarificationStatus.Resolved, UpdatedAtUtc = now.ToUniversalTime() };
+            changed++;
+        }
+        return changed;
+    }
+
+    private ArchiveAcademicClarificationChange? PrepareBatchClarifications(AcademicWorkflowState next,
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> results, IReadOnlySet<string> allowedGroups,
+        IReadOnlyCollection<AcademicSource> acceptedSources, DateTimeOffset now)
+    {
+        if (acceptedSources.Count == 0 || allowedGroups.Count == 0) return null;
+        var proposals = AcademicExtractionResult.Questions(results)
+            .Where(question => acceptedSources.Contains(question.Source)).ToArray();
+        var resolutions = AcademicExtractionResult.Resolutions(results);
+        if (proposals.Length == 0 && resolutions.Count == 0) return null;
+        var (previous, questions) = ReadClarificationState();
+        var resolved = ApplyClarificationResolutions(questions, resolutions, allowedGroups, acceptedSources, now, proposals, next.Items);
+        var (updated, added) = proposals.Length == 0 ? (questions, 0) :
+            AddClarificationProposals(questions, proposals, allowedGroups, now, next.Items);
+        return resolved + added == 0 ? null : new(previous, SerializeClarifications(updated));
     }
 
     internal string? BuildClarificationPrompt(IReadOnlySet<string> authorizedGroups, IReadOnlySet<string> presentGroups,
@@ -254,8 +285,10 @@ public sealed partial class AcademicWorkflowStore
     }
 
     private void WriteClarificationState(string? previous, IEnumerable<AcademicClarificationQuestion> questions) =>
-        _archive.WriteAcademicClarificationState(_accountId, previous,
-            JsonSerializer.Serialize(questions.OrderBy(question => question.Id, StringComparer.Ordinal), JsonOptions));
+        _archive.WriteAcademicClarificationState(_accountId, previous, SerializeClarifications(questions));
+
+    private static string SerializeClarifications(IEnumerable<AcademicClarificationQuestion> questions) =>
+        JsonSerializer.Serialize(questions.OrderBy(question => question.Id, StringComparer.Ordinal), JsonOptions);
 
     private static AcademicClarificationProposal NormalizeClarificationProposal(AcademicClarificationProposal proposal)
     {

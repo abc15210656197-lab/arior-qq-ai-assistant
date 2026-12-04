@@ -19,34 +19,34 @@ internal static class AcademicNoticeRelevance
         foreach (var item in workflow.Items)
         {
             if (onlyItemId is not null && item.Id != onlyItemId) continue;
-            if (item.Disposition is AcademicItemDisposition.Unrelated)
-            {
-                unrelated[item.Id] = item.MarkedUnrelated ? "你已将这条通知移到与我无关。" : "此事项归入与我无关。";
-                continue;
-            }
-            if (item.Disposition is not null) continue;
-            if (item.IsManual || item.Timetable is not null || item.IsCompleted ||
-                item.Status is AcademicItemStatus.Dismissed or AcademicItemStatus.Cancelled || item.Sources.Count == 0 ||
-                !IsInRelevantSourceScope(item, groups, communityGroupIds)) continue;
-            if (item.MarkedUnrelated)
-            {
-                unrelated[item.Id] = "你已将这条通知移到与我无关。";
-                continue;
-            }
-            if (item.IsAdopted || kept.Contains(item.Id)) continue;
-            var value = item.Value;
-            string? reason = null;
-            if (value.ModelUnrelated is { } mark && IsValidModelUnrelated(mark))
-                reason = mark.RejectRuleId is null ? mark.Reason : RejectRuleReasonPrefix + mark.Reason;
-            if (reason is null && value.LearnedRelevance is { } learned &&
-                IsValidLearnedHint(value, learned) && learnedRules?.GetValueOrDefault(learned.RuleId) is { } rule &&
-                rule.GroupIds is [var group] && group == learned.GroupId &&
-                item.Sources.All(source => source.GroupId == learned.GroupId) &&
-                item.Sources.Any(source => source.MessageId == learned.MessageId))
-                reason = LearnedReasonPrefix + learned.Reason;
-            if (reason is not null) unrelated[item.Id] = reason;
+            if (FindReason(item, groups, communityGroupIds, kept, learnedRules) is { } reason)
+                unrelated[item.Id] = reason;
         }
         return unrelated;
+    }
+
+    internal static string? FindReason(AcademicItem item, IReadOnlySet<string> groups, IReadOnlySet<string>? communityGroupIds,
+        IReadOnlySet<string> kept, IReadOnlyDictionary<string, AcademicLearnedMemory>? learnedRules)
+    {
+        if (item.Disposition is AcademicItemDisposition.Unrelated)
+            return item.MarkedUnrelated ? "你已将这条通知移到与我无关。" : "此事项归入与我无关。";
+        if (item.Disposition is not null) return null;
+        if (item.IsManual || item.Timetable is not null || item.IsCompleted ||
+            item.Status is AcademicItemStatus.Dismissed or AcademicItemStatus.Cancelled || item.Sources.Count == 0 ||
+            !IsInRelevantSourceScope(item, groups, communityGroupIds)) return null;
+        if (item.MarkedUnrelated) return "你已将这条通知移到与我无关。";
+        if (item.IsAdopted || kept.Contains(item.Id)) return null;
+        var value = item.Value;
+        string? reason = null;
+        if (value.ModelUnrelated is { } mark && IsValidModelUnrelated(mark))
+            reason = mark.RejectRuleId is null ? mark.Reason : RejectRuleReasonPrefix + mark.Reason;
+        if (reason is null && value.LearnedRelevance is { } learned &&
+            IsValidLearnedHint(value, learned) && learnedRules?.GetValueOrDefault(learned.RuleId) is { } rule &&
+            rule.GroupIds is [var group] && group == learned.GroupId &&
+            item.Sources.All(source => source.GroupId == learned.GroupId) &&
+            item.Sources.Any(source => source.MessageId == learned.MessageId))
+            reason = LearnedReasonPrefix + learned.Reason;
+        return reason;
     }
 
     internal static bool CanMarkUnrelated(AcademicItem item) => !item.IsManual && item.Timetable is null &&

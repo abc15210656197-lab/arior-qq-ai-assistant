@@ -45,6 +45,7 @@ public sealed record AiEvidence(string MessageId, string Text, string? SourceLab
     internal string? AcademicBackgroundGroupId { get; init; }
     /// <summary>Who sent this message, as shown in the group. Academic extraction only; a name, never an instruction.</summary>
     internal string? AcademicSender { get; init; }
+    internal IReadOnlyList<AcademicQqMention> AcademicQqMentions { get; init; } = [];
     /// <summary>Recorded metadata and derived summary for memory learning only; never quotation evidence.</summary>
     internal string? AcademicLearningContext { get; init; }
     internal AcademicLinkedScheduleMaterial? AcademicLinkedMaterial { get; init; }

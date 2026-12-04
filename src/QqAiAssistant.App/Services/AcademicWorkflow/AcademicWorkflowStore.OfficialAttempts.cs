@@ -140,30 +140,45 @@ public sealed partial class AcademicWorkflowStore
 
     internal void FinishOfficialAttempts(IEnumerable<AcademicJob> jobs, DateTimeOffset now, DateTimeOffset? notBefore = null, string? retryFeedback = null, bool waitingForAccount = false)
     {
+        FinishOfficialAttempts(jobs.Select(job => (job, retryFeedback)), now, notBefore, waitingForAccount);
+    }
+
+    private void FinishOfficialAttempts(IEnumerable<(AcademicJob Job, string? RetryFeedback)> jobs, DateTimeOffset now,
+        DateTimeOffset? notBefore, bool waitingForAccount)
+    {
         lock (_sync)
         {
-            var updates = new List<AcademicJob>();
-            foreach (var job in jobs)
-            {
-                // A revoked scope may cancel a call already sent. Release its reservation even after that change,
-                // provided it is still the exact same job and has not been removed or replaced.
-                if (!_pending.TryGetValue(job.Source.MessageId, out var active) || job.AttemptInProgress && !active.AttemptInProgress)
-                {
-                    if (job.AttemptInProgress) EndOrphanedOfficialAttempt(job.Source);
-                    continue;
-                }
-                if (!SameOfficialAttempt(active, job) ||
-                    !job.AttemptInProgress && (!IsCurrentJob(job) || IsFailed(job))) continue;
-                var attempts = job.AttemptInProgress || job.ManualRetryGranted ? job.Attempts : Math.Min(MaximumAttempts, job.Attempts + 1);
-                var manualQueued = job.AttemptInProgress && active.ManualRetryGranted;
-                var retry = manualQueued || waitingForAccount ? now : now.AddSeconds(10 * (1 << Math.Max(0, attempts - 1)));
-                if (notBefore > retry) retry = notBefore.Value;
-                updates.Add(active with { Attempts = attempts, AttemptInProgress = false, TracksAttempts = true,
-                    NotBeforeUtc = notBefore, RetryFeedback = retryFeedback ?? active.RetryFeedback, ManualRetryGranted = manualQueued, AuthorizationVersion = 0,
-                    RetryAtUtc = !manualQueued && (attempts >= MaximumAttempts || active.AutomaticClosed) ? DateTimeOffset.MaxValue : retry });
-            }
-            if (updates.Count != 0) Persist(_state, updates, NoHandledJobs, []);
+            var (next, updates) = WithFinishedOfficialAttempts(_state, jobs, now, notBefore, waitingForAccount);
+            if (updates.Count > 0 || !ReferenceEquals(next, _state)) Persist(next, updates, NoHandledJobs, []);
         }
+    }
+
+    private (AcademicWorkflowState State, IReadOnlyList<AcademicJob> Updates) WithFinishedOfficialAttempts(AcademicWorkflowState state,
+        IEnumerable<(AcademicJob Job, string? RetryFeedback)> jobs, DateTimeOffset now, DateTimeOffset? notBefore = null,
+        bool waitingForAccount = false)
+    {
+        var updates = new List<AcademicJob>();
+        var orphaned = new HashSet<(string GroupId, string MessageId, DateTimeOffset SentAtUtc)>();
+        foreach (var (job, retryFeedback) in jobs)
+        {
+            // A revoked scope may cancel a call already sent. Release its reservation even after that change,
+            // provided it is still the exact same job and has not been removed or replaced.
+            if (!_pending.TryGetValue(job.Source.MessageId, out var active) || job.AttemptInProgress && !active.AttemptInProgress)
+            {
+                if (job.AttemptInProgress) orphaned.Add(CommunityAttemptKey(job.Source));
+                continue;
+            }
+            if (!SameOfficialAttempt(active, job) ||
+                !job.AttemptInProgress && (!IsCurrentJob(job) || IsFailed(job))) continue;
+            var attempts = job.AttemptInProgress || job.ManualRetryGranted ? job.Attempts : Math.Min(MaximumAttempts, job.Attempts + 1);
+            var manualQueued = job.AttemptInProgress && active.ManualRetryGranted;
+            var retry = manualQueued || waitingForAccount ? now : now.AddSeconds(10 * (1 << Math.Max(0, attempts - 1)));
+            if (notBefore > retry) retry = notBefore.Value;
+            updates.Add(active with { Attempts = attempts, AttemptInProgress = false, TracksAttempts = true,
+                NotBeforeUtc = notBefore, RetryFeedback = retryFeedback ?? active.RetryFeedback, ManualRetryGranted = manualQueued, AuthorizationVersion = 0,
+                RetryAtUtc = !manualQueued && (attempts >= MaximumAttempts || active.AutomaticClosed) ? DateTimeOffset.MaxValue : retry });
+        }
+        return (WithEndedOrphanedOfficialAttempts(state, orphaned), updates);
     }
 
     public void RetryPending(DateTimeOffset now)

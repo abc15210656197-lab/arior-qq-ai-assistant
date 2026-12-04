@@ -38,8 +38,18 @@ public sealed partial class AcademicWorkflowStore
     /// </summary>
     internal void RecordFragments(IReadOnlyList<(AcademicSource Source, string Quote, string Missing)> fragments, DateTimeOffset now)
     {
+        lock (_sync)
+        {
+            var next = WithRecordedFragments(_state, fragments, now);
+            if (!ReferenceEquals(next, _state)) Persist(next);
+        }
+    }
+
+    private static AcademicWorkflowState WithRecordedFragments(AcademicWorkflowState state,
+        IReadOnlyList<(AcademicSource Source, string Quote, string Missing)> fragments, DateTimeOffset now)
+    {
         ArgumentNullException.ThrowIfNull(fragments);
-        if (fragments.Count == 0 || now == default) return;
+        if (fragments.Count == 0 || now == default) return state;
         foreach (var (source, quote, missing) in fragments)
         {
             ValidateSource(source);
@@ -47,38 +57,40 @@ public sealed partial class AcademicWorkflowStore
                 !ValidFragmentText(missing, MaximumFragmentMissingLength, multiline: false))
                 throw new ArgumentException("Invalid academic fragment.", nameof(fragments));
         }
-        lock (_sync)
-        {
-            var incoming = fragments.DistinctBy(fragment => fragment.Source.MessageId, StringComparer.Ordinal)
-                .Select(fragment => new AcademicOpenFragment(NewId(), fragment.Source, fragment.Quote, fragment.Missing, now))
-                .ToArray();
-            var replaced = incoming.Select(fragment => fragment.Source.MessageId).ToHashSet(StringComparer.Ordinal);
-            var next = (_state.OpenFragments ?? [])
-                .Where(fragment => !IsExpired(fragment, now) && !replaced.Contains(fragment.Source.MessageId))
-                .Concat(incoming)
-                .GroupBy(fragment => fragment.Source.GroupId, StringComparer.Ordinal)
-                .SelectMany(group => group.OrderByDescending(fragment => fragment.Source.SentAtUtc).Take(MaximumOpenFragmentsPerGroup))
-                .OrderByDescending(fragment => fragment.Source.SentAtUtc)
-                .Take(MaximumOpenFragments)
-                .ToArray();
-            Persist(_state with { OpenFragments = next.Length == 0 ? null : next });
-        }
+        var incoming = fragments.DistinctBy(fragment => fragment.Source.MessageId, StringComparer.Ordinal)
+            .Select(fragment => new AcademicOpenFragment(NewId(), fragment.Source, fragment.Quote, fragment.Missing, now))
+            .ToArray();
+        var replaced = incoming.Select(fragment => fragment.Source.MessageId).ToHashSet(StringComparer.Ordinal);
+        var next = (state.OpenFragments ?? [])
+            .Where(fragment => !IsExpired(fragment, now) && !replaced.Contains(fragment.Source.MessageId))
+            .Concat(incoming)
+            .GroupBy(fragment => fragment.Source.GroupId, StringComparer.Ordinal)
+            .SelectMany(group => group.OrderByDescending(fragment => fragment.Source.SentAtUtc).Take(MaximumOpenFragmentsPerGroup))
+            .OrderByDescending(fragment => fragment.Source.SentAtUtc)
+            .Take(MaximumOpenFragments)
+            .ToArray();
+        return state with { OpenFragments = next.Length == 0 ? null : next };
     }
 
     /// <summary>Closes fragments a later message completed, or that the user cleared. Unknown ids are ignored.</summary>
     internal int CloseFragments(IEnumerable<string> fragmentIds)
     {
-        ArgumentNullException.ThrowIfNull(fragmentIds);
-        var ids = fragmentIds.Where(ValidIdentifier).ToHashSet(StringComparer.Ordinal);
-        if (ids.Count == 0) return 0;
         lock (_sync)
         {
-            var existing = _state.OpenFragments ?? [];
-            var next = existing.Where(fragment => !ids.Contains(fragment.Id)).ToArray();
-            if (next.Length == existing.Length) return 0;
-            Persist(_state with { OpenFragments = next.Length == 0 ? null : next });
-            return existing.Length - next.Length;
+            var next = WithClosedFragments(_state, fragmentIds);
+            var removed = (_state.OpenFragments?.Length ?? 0) - (next.OpenFragments?.Length ?? 0);
+            if (removed > 0) Persist(next);
+            return removed;
         }
+    }
+
+    private static AcademicWorkflowState WithClosedFragments(AcademicWorkflowState state, IEnumerable<string> fragmentIds)
+    {
+        ArgumentNullException.ThrowIfNull(fragmentIds);
+        var ids = fragmentIds.Where(ValidIdentifier).ToHashSet(StringComparer.Ordinal);
+        if (ids.Count == 0 || state.OpenFragments is not { Length: > 0 } existing) return state;
+        var next = existing.Where(fragment => !ids.Contains(fragment.Id)).ToArray();
+        return next.Length == existing.Length ? state : state with { OpenFragments = next.Length == 0 ? null : next };
     }
 
     private static bool IsExpired(AcademicOpenFragment fragment, DateTimeOffset now) =>

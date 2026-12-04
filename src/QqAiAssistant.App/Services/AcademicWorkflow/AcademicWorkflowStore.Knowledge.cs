@@ -114,19 +114,35 @@ public sealed partial class AcademicWorkflowStore
         ArgumentNullException.ThrowIfNull(groups);
         lock (_sync)
         {
-            var cards = KnowledgeCards.ToList();
-            var autoApply = AutoAppliesKnowledge;
-            var saved = 0;
-            foreach (var proposal in proposals.Where(proposal => proposal.Accepted && groups.Contains(proposal.Source.GroupId)))
-            {
-                var card = proposal.ToCard(now);
-                if (!card.IsValid) continue;
-                IntegrateKnowledge(cards, card, autoApply, now);
-                saved++;
-            }
-            if (saved > 0) PersistKnowledge(cards);
+            var (next, saved) = WithProposedKnowledge(_state, proposals, groups, now);
+            if (saved > 0) Persist(next);
             return saved;
         }
+    }
+
+    private static (AcademicWorkflowState State, int Saved) WithProposedKnowledge(AcademicWorkflowState state,
+        IReadOnlyList<AcademicKnowledgeProposal> proposals, IReadOnlySet<string> groups, DateTimeOffset now,
+        bool fitAvailableCapacity = false)
+    {
+        var cards = (state.KnowledgeCards ?? []).ToList();
+        var autoApply = state.Learning?.Settings.AutoApplyLearnedRules ?? true;
+        var saved = 0;
+        foreach (var proposal in proposals.Where(proposal => proposal.Accepted && groups.Contains(proposal.Source.GroupId)))
+        {
+            var card = proposal.ToCard(now);
+            if (!card.IsValid) continue;
+            if (fitAvailableCapacity && cards.Count >= MaximumKnowledgeCards)
+            {
+                var candidate = cards.ToList();
+                IntegrateKnowledge(candidate, card, autoApply, now);
+                TrimReplacedKnowledge(candidate);
+                if (candidate.Count > MaximumKnowledgeCards) continue;
+                cards = candidate;
+            }
+            else IntegrateKnowledge(cards, card, autoApply, now);
+            saved++;
+        }
+        return (saved > 0 ? WithKnowledge(state, cards) : state, saved);
     }
 
     /// <summary>The saved item with this id, as it is now.</summary>
@@ -282,19 +298,26 @@ public sealed partial class AcademicWorkflowStore
     private static string? Fingerprint(string? text) => string.IsNullOrWhiteSpace(text) ? null :
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text.Trim())))[..32];
 
-    private void PersistKnowledge(List<AcademicKnowledgeCard> cards, AcademicKnowledgeMigration[]? migrations = null)
+    private void PersistKnowledge(List<AcademicKnowledgeCard> cards, AcademicKnowledgeMigration[]? migrations = null) =>
+        Persist(WithKnowledge(_state, cards, migrations));
+
+    private static AcademicWorkflowState WithKnowledge(AcademicWorkflowState state, List<AcademicKnowledgeCard> cards,
+        AcademicKnowledgeMigration[]? migrations = null)
+    {
+        TrimReplacedKnowledge(cards);
+        if (cards.Count > MaximumKnowledgeCards) throw new InvalidOperationException("知识卡片已达上限，请先删除不需要的卡片。");
+        return state with { KnowledgeCards = cards.ToArray(), KnowledgeMigrations = migrations ?? state.KnowledgeMigrations };
+    }
+
+    private static void TrimReplacedKnowledge(List<AcademicKnowledgeCard> cards)
     {
         // Past the limit, the oldest replaced cards go first; cards in use are never dropped here.
-        if (cards.Count > MaximumKnowledgeCards)
-        {
-            var excess = cards.Count - MaximumKnowledgeCards;
-            var drop = cards.Where(card => card.Status == AcademicKnowledgeStatus.Replaced)
-                .OrderBy(card => card.ReplacedAtUtc ?? card.CreatedAtUtc).Take(excess).Select(card => card.Id)
-                .ToHashSet(StringComparer.Ordinal);
-            cards.RemoveAll(card => drop.Contains(card.Id));
-            if (cards.Count > MaximumKnowledgeCards) throw new InvalidOperationException("知识卡片已达上限，请先删除不需要的卡片。");
-        }
-        Persist(_state with { KnowledgeCards = cards.ToArray(), KnowledgeMigrations = migrations ?? _state.KnowledgeMigrations });
+        var excess = cards.Count - MaximumKnowledgeCards;
+        if (excess <= 0) return;
+        var drop = cards.Where(card => card.Status == AcademicKnowledgeStatus.Replaced)
+            .OrderBy(card => card.ReplacedAtUtc ?? card.CreatedAtUtc).Take(excess).Select(card => card.Id)
+            .ToHashSet(StringComparer.Ordinal);
+        cards.RemoveAll(card => drop.Contains(card.Id));
     }
 
     /// <summary>Saved cards that are not well formed are left out on reading rather than failing the whole state.</summary>

@@ -379,7 +379,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
     public long GetInputUtf8ByteUpperBound(AiRequest request)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
-        return PrepareRequest(request, streaming: false, enforceInputBudget: false).InputUtf8ByteUpperBound;
+        return PreparePrompt(request, enforceInputBudget: false).InputBytes;
     }
 
     public long GetInputUtf8ByteLimit(AiRequest request) => QwenAiDefaults.InputByteBudgetFor(request.ModelId);
@@ -401,8 +401,9 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         StructuredOutputTier EffectiveTier,
         AiAppendSession? AppendSession);
 
-    private PreparedApiRequest PrepareRequest(AiRequest request, bool streaming, bool enforceInputBudget = true,
-        StructuredOutputTier? structuredTierOverride = null)
+    // Planning needs the same model-visible text as dispatch, without constructing the outer JSON or image data URIs.
+    private (AiRequest Wire, CitationAliasTransport? Citations, IReadOnlyList<LocalAiRequestSizer.AiWireMessage> Messages,
+        long InputBytes) PreparePrompt(AiRequest request, bool enforceInputBudget)
     {
         var validated = AiRequestPolicy.ValidateAndCapture(request,
             QwenAiDefaults.IsWorkspaceModel, Error);
@@ -425,11 +426,15 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         var wire = LocalAiRequestSizer.FitConversationTurns(AiRequestPolicy.ValidateAndCapture(citations?.WireRequest ?? captured,
             QwenAiDefaults.IsWorkspaceModel, Error),
             budget, 2048);
-        // Use one explicit thinking budget, never pair it with reasoning_effort.
-        // Historical thinking is not retained or read on the next call.
         var messages = QwenWireCachePolicy.BuildMessages(wire);
         var inputBytes = QwenWireCachePolicy.InputUtf8ByteUpperBound(messages);
         if (enforceInputBudget && inputBytes > budget) throw Error("input_too_large");
+        return (wire, citations, messages, inputBytes);
+    }
+
+    private PreparedApiRequest PrepareRequest(AiRequest request, bool streaming, StructuredOutputTier? structuredTierOverride = null)
+    {
+        var (wire, citations, messages, inputBytes) = PreparePrompt(request, enforceInputBudget: true);
         var maximumOutputTokens = Math.Min(wire.MaximumOutputTokens ?? QwenAiDefaults.MaximumOutputTokens,
             QwenAiDefaults.MaximumOutputTokens);
         object wireMessages = wire.AcademicImages is { Count: > 0 }
@@ -537,7 +542,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         AllowAutoRedirect = false,
         AutomaticDecompression = DecompressionMethods.None,
         ConnectTimeout = TimeSpan.FromSeconds(10),
-        MaxConnectionsPerServer = 2
+        MaxConnectionsPerServer = 8
     };
 
     private static LocalAiException Error(string code) => new(code, code switch

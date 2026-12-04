@@ -185,6 +185,72 @@ public sealed partial class AcademicSavedSourceIntegrationTests
         Assert.Contains("卡片显示原文摘录", note);
     }
 
+    [Fact]
+    public async Task RewritesUseAtMostThreeTurnsAndCommitOutOfOrderRepliesBySource()
+    {
+        var quotes = Enumerable.Range(1, 4).Select(index => $"课程助教报名请在登记点{index}办理。11/20公布名单。").ToArray();
+        var notices = quotes.Select((quote, index) =>
+            new AcademicNotice(new($"layered-{index}", FirstGroup, "课程", Start.AddMinutes(index)), quote)).ToArray();
+        var client = new ConcurrentRewriteClient(quotes);
+        var extraction = new AcademicNoticeExtractor(client).ExtractAsync(notices, modelId: "gpt-6.2-sol", reasoningEffort: "high");
+        try
+        {
+            await Task.WhenAll(client.Started.Take(3).Select(signal => signal.Task)).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(client.Started[3].Task.IsCompleted);
+            client.Release[1].SetResult();
+            await client.Started[3].Task.WaitAsync(TimeSpan.FromSeconds(5));
+            client.Release[3].SetResult();
+            client.Release[2].SetResult();
+            Assert.False(extraction.IsCompleted);
+        }
+        finally
+        {
+            foreach (var signal in client.Release) signal.TrySetResult();
+        }
+
+        var result = await extraction;
+        Assert.Equal(notices.Select(notice => notice.Source.MessageId), result.Keys);
+        for (var index = 0; index < notices.Length; index++)
+        {
+            var id = notices[index].Source.MessageId;
+            var candidate = Assert.Single(result[id]);
+            Assert.Equal($"登记点{index + 1}办理", Assert.Single(Assert.IsType<AcademicCardLayeredText>(candidate.LayeredText).KeyPoints));
+            Assert.Null(candidate.PendingLayeredRewrite);
+            var rewrite = await client.Started[index].Task;
+            Assert.Equal("low", rewrite.ReasoningEffort);
+        }
+        Assert.Equal(1 + quotes.Length, AcademicExtractionResult.InputComposition(result)?.Calls);
+        Assert.Equal(4L, AcademicExtractionResult.Usage(result)?.OutputTokens);
+    }
+
+    private sealed class ConcurrentRewriteClient(string[] quotes) : ILocalAiClient, IConcurrentLocalAiClient
+    {
+        public int MaxConcurrentTurns => 8;
+        internal TaskCompletionSource<AiRequest>[] Started { get; } = quotes.Select(_ =>
+            new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        internal TaskCompletionSource[] Release { get; } = quotes.Select(_ =>
+            new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([]);
+
+        public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            if (!request.IsKnowledgeReading)
+            {
+                var rows = quotes.Select((quote, index) => LayeredReply(quote,
+                    """{"headline":"助教报名","key_points":["11月20日公布名单"]}""", $"m{index + 1}").Trim()[1..^1]);
+                return new("[" + string.Join(",", rows) + "]", AiCompletionStatus.Completed, "stop");
+            }
+            var position = Array.FindIndex(quotes, quote => request.Question.Contains(quote, StringComparison.Ordinal));
+            Assert.InRange(position, 0, quotes.Length - 1);
+            Started[position].SetResult(request);
+            await Release[position].Task.WaitAsync(cancellationToken);
+            var reply = new { card_text = new { headline = "助教报名", key_points = new[] { $"登记点{position + 1}办理" } } };
+            return new(JsonSerializer.Serialize(reply), AiCompletionStatus.Completed, "stop") { Usage = new(2, 1, 3) };
+        }
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

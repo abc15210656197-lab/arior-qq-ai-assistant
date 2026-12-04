@@ -320,16 +320,14 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
-    internal void EndOrphanedOfficialAttempt(AcademicSource source)
+    private static AcademicWorkflowState WithEndedOrphanedOfficialAttempts(AcademicWorkflowState state,
+        IReadOnlySet<(string GroupId, string MessageId, DateTimeOffset SentAtUtc)> keys)
     {
-        lock (_sync)
-        {
-            var key = CommunityAttemptKey(source);
-            var rows = CommunityAttempts();
-            if (rows.Any(row => row.InFlight && row.InFlightAsOfficial && CommunityAttemptKey(row.Source) == key))
-                Persist(_state with { CommunityAttempts = rows.Select(row => row.InFlightAsOfficial && CommunityAttemptKey(row.Source) == key
-                    ? row with { InFlight = false, InFlightAsOfficial = false } : row).ToArray() });
-        }
+        var rows = state.CommunityAttempts;
+        if (keys.Count == 0 || rows is null ||
+            !rows.Any(row => row.InFlight && row.InFlightAsOfficial && keys.Contains(CommunityAttemptKey(row.Source)))) return state;
+        return state with { CommunityAttempts = rows.Select(row => row.InFlightAsOfficial && keys.Contains(CommunityAttemptKey(row.Source))
+            ? row with { InFlight = false, InFlightAsOfficial = false } : row).ToArray() };
     }
 
     private static AcademicWorkflowState WithSuccessfulCommunityAttempts(AcademicWorkflowState state, IEnumerable<AcademicSource> sources)

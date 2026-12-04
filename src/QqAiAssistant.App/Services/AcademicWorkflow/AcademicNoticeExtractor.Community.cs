@@ -15,7 +15,7 @@ public sealed partial class AcademicNoticeExtractor
     internal Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractCommunityChronologicalAsync(
         IReadOnlyList<AcademicNotice> notices, IReadOnlyList<AcademicNotice> transcript, CancellationToken token,
         string? workspaceMemory, string? dynamicContextMemory, string modelId, string reasoningEffort,
-        Action<string, IReadOnlyList<AcademicNotice>> attachEvidence,
+        Action<string, IReadOnlyList<AcademicNotice>>? attachEvidence = null,
         bool verifyWithProgram = true, bool? verifyWithAi = null) =>
         RecordOutcomeAsync(DiagnosticOperation.AcademicCommunityExtraction, notices, async () =>
         {
@@ -141,7 +141,8 @@ public sealed partial class AcademicNoticeExtractor
                 if (bindings.Count > 0)
                 {
                     var bound = bindings.Values.ToArray();
-                    attachEvidence(notice.Source.MessageId, bound);
+                    result.BoundEvidence[notice.Source.MessageId] = bound;
+                    attachEvidence?.Invoke(notice.Source.MessageId, bound);
                     reviewNotices[notice.Source.MessageId] = notice with { Context = (notice.Context ?? []).Concat(bound)
                         .DistinctBy(n => n.Source.MessageId).ToArray() };
                 }
@@ -152,13 +153,9 @@ public sealed partial class AcademicNoticeExtractor
                 }
                 result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
             }
-            await RewriteLayeredTextAsync(result, modelId, reasoningEffort, token).ConfigureAwait(false);
-            if (verifyWithAi == true || _reviewSchedules)
-                await ReviewSchedulesAsync(result, reviewNotices.Values, modelId, reasoningEffort, acceptPartial: false, token,
-                    verifyWithProgram, materials, reviewRoutineItems: verifyWithAi ?? _reviewSchedules).ConfigureAwait(false);
-            SettleUnreviewedReadings(result, reviewNotices.Values);
-            await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi ?? _reviewSchedules, token)
-                .ConfigureAwait(false);
+            await FinalizeExtractionAsync(result, notices, reviewNotices.Values, materials, modelId, reasoningEffort,
+                acceptPartial: false, verifyWithProgram, verifyWithAi ?? _reviewSchedules,
+                verifyWithAi == true || _reviewSchedules, token).ConfigureAwait(false);
             return result;
         });
 
@@ -334,12 +331,8 @@ public sealed partial class AcademicNoticeExtractor
             }
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }
-        await RewriteLayeredTextAsync(result, modelId, reasoningEffort, token).ConfigureAwait(false);
-        if (verifyWithAi || _reviewSchedules)
-            await ReviewSchedulesAsync(result, notices, modelId, reasoningEffort, acceptPartial: false, token,
-                verifyWithProgram, materials, reviewRoutineItems: verifyWithAi).ConfigureAwait(false);
-        SettleUnreviewedReadings(result, notices);
-        await SettleKnowledgeAsync(result, notices, modelId, reasoningEffort, verifyWithAi, token).ConfigureAwait(false);
+        await FinalizeExtractionAsync(result, notices, notices, materials, modelId, reasoningEffort, acceptPartial: false,
+            verifyWithProgram, verifyWithAi, verifyWithAi || _reviewSchedules, token).ConfigureAwait(false);
         return result;
     }
 

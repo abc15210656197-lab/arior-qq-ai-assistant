@@ -621,7 +621,7 @@ public sealed partial class AcademicWorkflowStore
 
     private static AcademicWorkflowState WithLearningSummaries(AcademicWorkflowState state,
         IReadOnlyList<AcademicNotice>? notices, IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> results,
-        DateTimeOffset now)
+        DateTimeOffset now, bool checkArchiveBudget = true)
     {
         var previousLearning = state.Learning;
         if (notices is null) return state;
@@ -658,7 +658,9 @@ public sealed partial class AcademicWorkflowStore
                             .DistinctBy(source => (source.GroupId, source.MessageId)).ToArray(), text) { EvidenceText = part });
                 }
         }
-        return KeepLearningWithinArchiveBudget(AppendLearningRecords(state, records), previousLearning);
+        if (!checkArchiveBudget && records.Count == 0) return state;
+        var withRecords = AppendLearningRecords(state, records);
+        return checkArchiveBudget ? KeepLearningWithinArchiveBudget(withRecords, previousLearning) : withRecords;
     }
 
     private static AcademicWorkflowState WithLearningFeedback(AcademicWorkflowState state, AcademicItem item,
@@ -717,9 +719,12 @@ public sealed partial class AcademicWorkflowStore
         // Adding background must never turn a successfully extracted item or user action into a failed save.
         if (Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(next, JsonOptions)) <=
             QqAiAssistant.Platform.Windows.Storage.EncryptedMessageArchive.MaximumAcademicWorkflowBytes - 4096) return next;
-        return next with { Learning = (previous ?? new()) with
-            { Status = "记忆空间暂不足，部分新背景未加入学习队列；已生成事项不受影响。" } };
+        return WithLearningCapacityNotice(next, previous);
     }
+
+    private static AcademicWorkflowState WithLearningCapacityNotice(AcademicWorkflowState state, AcademicLearningState? previous) =>
+        state with { Learning = (previous ?? new()) with
+            { Status = "记忆空间暂不足，部分新背景未加入学习队列；已生成事项不受影响。" } };
 
     private static AcademicWorkflowState AppendLearningRecords(AcademicWorkflowState state, IEnumerable<AcademicLearningRecord> additions)
     {

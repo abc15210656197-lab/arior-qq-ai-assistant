@@ -79,6 +79,15 @@ internal sealed class AcademicCommunityReadBatch
         return (new(_window, indexes[..middle], _overlapLimit, budget), new(_window, indexes[middle..], _overlapLimit, budget));
     }
 
+    internal AcademicCommunityReadBatch? UnpreparedSuffix(IReadOnlyList<AcademicNotice> anchors, int preparedCount)
+    {
+        if (preparedCount <= 0)
+            throw new System.IO.InvalidDataException("本批未能准备任何原消息。");
+        if (preparedCount == anchors.Count) return null;
+        var indexes = anchors.Skip(preparedCount).Select(notice => _window.Indexes[notice.Source.MessageId]).ToArray();
+        return new(_window, indexes, _overlapLimit, _wireBudget);
+    }
+
     private IReadOnlyList<AcademicNotice> SelectTranscript(out int transcriptWireBytes)
     {
         transcriptWireBytes = 0;

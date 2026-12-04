@@ -967,20 +967,21 @@ public sealed partial class AcademicNoticeExtractor
 
     /// <summary>
     /// The model and reasoning effort of the independent review, as the advanced option chose: the extraction's own, the
-    /// same model one level lower (never down to "no reasoning"; unchanged where there is no lower level), or another
-    /// model, keeping the extraction's level where that model has it and "high" (or its first level) otherwise.
+    /// same model one level lower, or another Codex model. Codex reviews retain at least low reasoning.
     /// </summary>
     internal static (string? ModelId, string? ReasoningEffort) ReviewModelFor(AcademicAdvancedOptions advanced,
         string? modelId, string? reasoningEffort)
     {
+        // API model IDs are disjoint from the Codex catalog, including when the client is wrapped for background use.
+        var usesApi = QwenAiDefaults.IsWorkspaceModel(modelId);
         if (advanced.ReviewModel == AcademicReviewModel.LowerEffort)
         {
-            var levels = ReasoningEffortPolicy.GetOptions(false, modelId ?? LocalAiDefaults.PreferredModelId)
-                .Select(option => option.Value).Where(value => value != "none").ToList();
+            var levels = ReasoningEffortPolicy.GetOptions(usesApi, modelId ?? LocalAiDefaults.PreferredModelId)
+                .Select(option => option.Value).Where(value => usesApi || value != "none").ToList();
             var index = reasoningEffort is null ? -1 : levels.IndexOf(reasoningEffort);
             return (modelId, index > 0 ? levels[index - 1] : reasoningEffort);
         }
-        if (advanced is { ReviewModel: AcademicReviewModel.Separate, ReviewModelId: { } separate })
+        if (!usesApi && advanced is { ReviewModel: AcademicReviewModel.Separate, ReviewModelId: { } separate })
         {
             var levels = ReasoningEffortPolicy.GetOptions(false, separate).Select(option => option.Value).ToList();
             var effort = reasoningEffort is not null && levels.Contains(reasoningEffort) ? reasoningEffort

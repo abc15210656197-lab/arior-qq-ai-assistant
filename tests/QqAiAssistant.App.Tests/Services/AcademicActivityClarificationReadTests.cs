@@ -72,6 +72,55 @@ public sealed class AcademicActivityClarificationReadTests
         Assert.Empty(AcademicExtractionResult.FailedNotices(result));
     }
 
+    [Fact]
+    public async Task ScopedRereadsOverlapWithinTheTurnLimitAndAreMergedInInputOrder()
+    {
+        var notices = Enumerable.Range(0, 3).Select(index => Notice($"notice-{index}")).ToList();
+        var initial = new AcademicExtractionResult { LookupRounds = 2 };
+        foreach (var notice in notices)
+            initial[notice.Source.MessageId] = [Candidate(notice.Source.MessageId, "原结果")];
+        var started = notices.Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+        var release = notices.Select(_ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).ToArray();
+
+        var operation = AcademicActivityClarificationRead.CompleteAsync(notices, initial, async selected =>
+        {
+            Assert.True(AcademicActivityClarificationRead.IsRunningParallelReread);
+            var scoped = Assert.Single(selected);
+            var id = scoped.Source.MessageId;
+            var index = int.Parse(id["notice-".Length..], System.Globalization.CultureInfo.InvariantCulture);
+            Assert.Equal($"已确认的 {id}", scoped.ActivityClarificationContext);
+            started[index].SetResult();
+            await release[index].Task;
+            return new AcademicExtractionResult
+            {
+                [id] = [Candidate(index == 2 ? "不匹配的活动" : id, $"补读 {id}")],
+                RawModelOutput = id,
+                Composition = new(1, 0, 0, 0, 0, 0)
+            };
+        }, (notice, _) => $"已确认的 {notice.Source.MessageId}", default, maximumConcurrentTurns: 2);
+
+        try
+        {
+            await Task.WhenAll(started[0].Task, started[1].Task).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(started[2].Task.IsCompleted);
+            release[1].SetResult();
+            await started[2].Task.WaitAsync(TimeSpan.FromSeconds(5));
+            release[2].SetResult();
+            Assert.All(notices, notice => Assert.Null(notice.ActivityClarificationContext));
+        }
+        finally
+        {
+            foreach (var signal in release) signal.TrySetResult();
+        }
+
+        var result = await operation;
+        Assert.Equal(["补读 notice-0", "补读 notice-1", "原结果"], result.Values.Select(items => Assert.Single(items).Title));
+        Assert.Equal("notice-1", AcademicExtractionResult.RawOutput(result));
+        Assert.Equal(2, AcademicExtractionResult.TotalLookupRounds(result));
+        Assert.Equal(3, AcademicExtractionResult.InputComposition(result)?.Calls);
+        Assert.Null(notices[2].ActivityClarificationContext);
+    }
+
     private static AcademicNotice Notice(string id, bool community = false) =>
         new(new(id, "group", "合成群", DateTimeOffset.UnixEpoch, IsCommunity: community), "原始通知", "发布人");
 

@@ -1,5 +1,9 @@
 using System.IO;
 using System.Security.Cryptography;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Platform.Windows.Storage;
@@ -141,6 +145,185 @@ public sealed class AcademicExactDuplicateTests
             InitialText), originals));
     }
 
+    [Fact]
+    public async Task WarmIndexReadsOnlyMatchingSourcesAndTracksItemChangesAndUndoRedo()
+    {
+        using var fixture = new Fixture();
+        var relevant = Source("relevant", 1);
+        var unrelated = Source("unrelated", 2);
+        var incoming = Source("incoming", 5);
+        fixture.Process(relevant, new(Title, AcademicItemKind.Notice, InitialText));
+        fixture.Process(unrelated, new("其他活动", AcademicItemKind.Notice, RevisedText));
+        var originals = new[] { Message(relevant, InitialText), Message(unrelated, RevisedText), Message(incoming, InitialText) }
+            .ToDictionary(message => message.MessageId, StringComparer.Ordinal);
+        var reads = new List<string>();
+
+        Task<IReadOnlyList<AcademicExactDuplicateMatch>> Search() => AcademicWorkflowController.FindExactDuplicatesAsync(
+            fixture.Capture(), [new(incoming, InitialText)], source =>
+            {
+                reads.Add(source.MessageId);
+                return originals.GetValueOrDefault(source.MessageId);
+            }, (message, text, token) => AcademicMessageFingerprint.CreateAsync(message, text,
+                (_, _) => ValueTask.FromResult<string?>(null), token), default);
+
+        Assert.Equal(relevant, Assert.Single(await Search()).EarlierSource);
+        Assert.Contains(unrelated.MessageId, reads);
+        reads.Clear();
+        Assert.Equal(relevant, Assert.Single(await Search()).EarlierSource);
+        Assert.DoesNotContain(unrelated.MessageId, reads);
+
+        var target = fixture.Store.Snapshot().Items.Single(item => item.Sources.Contains(relevant));
+        fixture.Store.RecordUserChange("delete", () => fixture.Store.DeleteUnrelatedItem(target.Id));
+        Assert.Empty(await Search());
+        Assert.Equal("delete", fixture.Store.Undo());
+        Assert.Equal(relevant, Assert.Single(await Search()).EarlierSource);
+        Assert.Equal("delete", fixture.Store.Redo());
+        Assert.Empty(await Search());
+
+        var added = Source("added-after-warmup", 3);
+        const string secondTitle = "新增的安排";
+        const string addedText = "新增的安排在原会场。";
+        originals[added.MessageId] = Message(added, addedText);
+        fixture.Process(added, new(secondTitle, AcademicItemKind.Notice, addedText));
+        originals[incoming.MessageId] = Message(incoming, addedText);
+        Assert.Equal(added, Assert.Single(await Search()).EarlierSource);
+
+        var edited = Source("edited-after-warmup", 4);
+        const string editedText = "新增的安排改到新会场。";
+        originals[edited.MessageId] = Message(edited, editedText);
+        fixture.Process(edited, new(secondTitle, AcademicItemKind.Notice, editedText, Change: AcademicChange.Update));
+        originals[incoming.MessageId] = Message(incoming, editedText);
+        Assert.Equal(edited, Assert.Single(await Search()).EarlierSource);
+    }
+
+    [Fact]
+    public async Task WarmIndexRechecksRemovedOriginalsAndSeesNewlyAvailableAttachmentProof()
+    {
+        using var fixture = new Fixture();
+        var relevant = Source("old-attachment", 1);
+        var incoming = Source("new-attachment", 4);
+        fixture.Process(relevant, new(Title, AcademicItemKind.Notice, InitialText));
+        var image = new MessageElement(1, MessageElementKind.Image, "图");
+        var originals = new[] { Message(relevant, InitialText, image), Message(incoming, InitialText, image) }
+            .ToDictionary(message => message.MessageId, StringComparer.Ordinal);
+        string? localProof = null;
+        Task<IReadOnlyList<AcademicExactDuplicateMatch>> Search() => AcademicWorkflowController.FindExactDuplicatesAsync(
+            fixture.Capture(), [new(incoming, InitialText)], source => originals.GetValueOrDefault(source.MessageId),
+            (message, text, token) => AcademicMessageFingerprint.CreateAsync(message, text,
+                (_, _) => ValueTask.FromResult(message.MessageId == incoming.MessageId ? "same-image-hash" : localProof), token), default);
+
+        Assert.Empty(await Search());
+        localProof = "same-image-hash";
+        Assert.Equal(relevant, Assert.Single(await Search()).EarlierSource);
+        originals.Remove(relevant.MessageId);
+        Assert.Empty(await Search());
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OfficialBatchWritesItemsClarificationsKnowledgeLedgerFragmentsAndRetryUpdatesTogether(bool badFragment)
+    {
+        using var fixture = new Fixture();
+        var accepted = Source("accepted", 1);
+        var failing = Source("retry-one", 2);
+        var nextFailure = Source("retry-two", 3);
+        var now = Start.AddMinutes(4);
+        var group = new HashSet<string> { Official };
+        fixture.ArchiveOriginal(Message(accepted, InitialText));
+        foreach (var source in new[] { accepted, failing, nextFailure }) Assert.True(fixture.Store.Enqueue(source));
+        var attempts = fixture.Store.BeginOfficialAttempts(fixture.Store.GetDueJobs(now, 10), now)
+            .ToDictionary(job => job.Source.MessageId);
+        var extraction = new AcademicExtractionResult
+        {
+            [accepted.MessageId] = [new(Title, AcademicItemKind.Notice, InitialText)]
+        };
+        extraction.Clarifications.Add(new("topic", "subject", "座谈会", "是否报名？", "需要本人确认", accepted, InitialText));
+        extraction.Knowledge.Add(new(accepted, AcademicKnowledgeKind.Place, false, "报告厅", "报告厅在二楼", InitialText, true));
+        extraction.NewFragments[accepted.MessageId] = (InitialText, badFragment ? new string('a', 81) : "缺少报名时间");
+        var notices = new[] { new AcademicNotice(accepted, InitialText), new(failing, "第一条"), new(nextFailure, "第二条") };
+        var run = AcademicProcessingLedgerBuilder.BuildSucceeded(AcademicProcessingRunMode.Official, now, now,
+            Official, accepted.GroupName, "test-model", notices, extraction);
+        var revision = fixture.Revision();
+        var saved = fixture.Store.ApplyOfficialBatch([(attempts[accepted.MessageId], extraction[accepted.MessageId])], now,
+            new Dictionary<string, IReadOnlyList<AcademicItem>>(), notices,
+            new([(attempts[failing.MessageId], "retry-one"), (attempts[nextFailure.MessageId], "retry-two")], extraction, group, run));
+
+        Assert.Equal(accepted, Assert.Single(saved));
+        Assert.Equal(revision + 1, fixture.Revision());
+        var reopened = fixture.Reopen();
+        Assert.Equal(accepted, Assert.Single(Assert.Single(reopened.Snapshot().Items).Sources));
+        Assert.Equal(accepted, Assert.Single(reopened.ReadClarifications(group)).Source);
+        Assert.Single(reopened.ReadKnowledgeCards(group));
+        Assert.Equal(run.Id, Assert.Single(reopened.ReadProcessingLedger()).Id);
+        Assert.Equal(badFragment ? 0 : 1, reopened.ReadOpenFragments(Official, now).Count);
+        Assert.Equal(new[] { "retry-one", "retry-two" }, reopened.GetDueJobs(now.AddMinutes(1), 10)
+            .OrderBy(job => job.Source.SentAtUtc).Select(job => job.RetryFeedback));
+    }
+
+    [Fact]
+    public void ClarificationConflictRollsBackWorkflowStateAndPendingJobRows()
+    {
+        using var fixture = new Fixture();
+        var archive = fixture.Archive;
+        var start = archive.ReadAcademicWorkflowState(Account);
+        var source = Source("rollback", 1);
+        archive.WriteAcademicClarificationState(Account, null, "[]");
+
+        Assert.Throws<InvalidOperationException>(() => archive.WriteAcademicWorkflowState(Account, start.State, "{}",
+            [new(source.MessageId, source.SentAtUtc.UtcTicks, null)], [], new(null, "[{}]")));
+
+        var final = archive.ReadAcademicWorkflowState(Account);
+        Assert.Equal(start.State, final.State);
+        Assert.Equal(start.Jobs, final.Jobs);
+        Assert.Equal("[]", archive.ReadAcademicClarificationState(Account));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void OptionalModelKnowledgeCannotBlockAnOfficialBatchAtEitherStorageLimit(bool byteLimit)
+    {
+        using var fixture = new Fixture();
+        var source = Source("capacity", 1);
+        var now = source.SentAtUtc;
+        var groups = new HashSet<string> { Official };
+        AcademicCandidate candidate = new(Title, AcademicItemKind.Notice, InitialText);
+        Assert.True(fixture.Store.Enqueue(source));
+
+        var count = byteLimit ? 1600 : AcademicWorkflowStore.MaximumKnowledgeCards;
+        int? targetBytes = null;
+        if (byteLimit)
+        {
+            using var control = new Fixture();
+            Assert.True(control.Store.Enqueue(source));
+            control.SeedKnowledge(count, targetBytes: null);
+            var before = Encoding.UTF8.GetByteCount(control.Archive.ReadAcademicWorkflowState(Account).State!);
+            control.Store.Apply(Assert.Single(control.Store.GetDueJobs(now, 1)), [candidate], now);
+            var after = Encoding.UTF8.GetByteCount(control.Archive.ReadAcademicWorkflowState(Account).State!);
+            targetBytes = EncryptedMessageArchive.MaximumAcademicWorkflowBytes - (after - before) - 128;
+        }
+        fixture.SeedKnowledge(count, targetBytes);
+        var originalIds = fixture.Store.ReadKnowledgeCards(groups).Select(card => card.Id).Order().ToArray();
+        Assert.Equal(count, originalIds.Length);
+
+        var extraction = new AcademicExtractionResult { [source.MessageId] = [candidate] };
+        extraction.Knowledge.Add(new(source, AcademicKnowledgeKind.Place, false, "new-place", "这是模型附带的知识。", InitialText, true));
+        var job = Assert.Single(fixture.Store.GetDueJobs(now, 1));
+        var revision = fixture.Revision();
+        Assert.Equal(source, Assert.Single(fixture.Store.ApplyOfficialBatch([(job, extraction[source.MessageId])], now,
+            new Dictionary<string, IReadOnlyList<AcademicItem>>(), [new(source, InitialText)], new([], extraction, groups, null))));
+
+        Assert.Equal(revision + 1, fixture.Revision());
+        var reopened = fixture.Reopen();
+        Assert.Equal(originalIds, reopened.ReadKnowledgeCards(groups).Select(card => card.Id).Order());
+        Assert.Equal(Title, Assert.Single(reopened.Snapshot().Items).Value.Title);
+        Assert.False(reopened.Enqueue(source));
+        if (!byteLimit)
+            Assert.Throws<InvalidOperationException>(() => reopened.SaveUserKnowledgeCard(null, AcademicKnowledgeKind.Place,
+                "用户手动添加", "manual", Official, groups, now));
+    }
+
     private static Task<IReadOnlyList<AcademicExactDuplicateMatch>> Match(AcademicExactDuplicateCatalog catalog, AcademicNotice notice,
         IReadOnlyDictionary<string, CanonicalMessage> originals) => AcademicWorkflowController.FindExactDuplicatesAsync(catalog, [notice],
             source => originals.GetValueOrDefault(source.MessageId), (message, text, token) =>
@@ -162,13 +345,15 @@ public sealed class AcademicExactDuplicateTests
     private static CanonicalMessage Message(AcademicSource source, string text, params MessageElement[] supplements) => new(
         MessageIdentity.Restore(source.MessageId, source.MessageId, source.GroupId, MessageIdentityKind.StableNative),
         source.GroupId, source.GroupName, "71004", "发布者", source.SentAtUtc, source.SentAtUtc, source.SentAtUtc,
-        [new MessageElement(0, MessageElementKind.Text, text), .. supplements]);
+        [new MessageElement(0, MessageElementKind.Text, text), .. supplements],
+        new ConversationRef(Account, ConversationKind.Group, source.GroupId));
 
     private sealed class Fixture : IDisposable
     {
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
         private readonly string _path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"academic-exact-duplicate-{Guid.NewGuid():N}.db");
         private EncryptedMessageArchive? _archive;
+        internal EncryptedMessageArchive Archive => _archive!;
         internal AcademicWorkflowStore Store { get; private set; } = null!;
 
         internal Fixture()
@@ -190,6 +375,51 @@ public sealed class AcademicExactDuplicateTests
         {
             Assert.True(Store.Enqueue(source));
             Store.Apply(Assert.Single(Store.GetDueJobs(source.SentAtUtc, 1)), [candidate], source.SentAtUtc);
+        }
+
+        internal long Revision()
+        {
+            using var state = JsonDocument.Parse(Archive.ReadAcademicWorkflowState(Account).State!);
+            return state.RootElement.GetProperty("Revision").GetInt64();
+        }
+
+        internal void SeedKnowledge(int count, int? targetBytes)
+        {
+            var previous = Archive.ReadAcademicWorkflowState(Account).State!;
+            var options = new JsonSerializerOptions { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+            var state = JsonNode.Parse(previous)!.AsObject();
+            var cards = Enumerable.Range(0, count).Select(i => new AcademicKnowledgeCard($"existing-{i:D4}",
+                AcademicKnowledgeKind.Place, "x", Official, AcademicKnowledgeOrigin.Manual,
+                AcademicKnowledgeStatus.UserWritten, Start, Start) { Key = $"place-{i:D4}" }).ToArray();
+            state["KnowledgeCards"] = JsonSerializer.SerializeToNode(cards, options);
+            if (targetBytes is { } desired)
+            {
+                var baseline = Encoding.UTF8.GetByteCount(state.ToJsonString(options));
+                var remaining = desired - baseline;
+                Assert.True(remaining > 0);
+                for (var i = 0; i < cards.Length; i++)
+                {
+                    var extra = remaining / (cards.Length - i);
+                    remaining -= extra;
+                    cards[i] = cards[i] with { Text = "x" + new string('\u5b57', extra / 3) + new string('a', extra % 3) };
+                    Assert.True(cards[i].IsValid);
+                }
+                state["KnowledgeCards"] = JsonSerializer.SerializeToNode(cards, options);
+            }
+            var payload = state.ToJsonString(options);
+            if (targetBytes is { } expected) Assert.Equal(expected, Encoding.UTF8.GetByteCount(payload));
+            Archive.WriteAcademicWorkflowState(Account, previous, payload, [], []);
+            Reopen();
+        }
+
+        internal void ArchiveOriginal(CanonicalMessage message)
+        {
+            var sent = message.ServerTimestampUtc;
+            var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(message.MessageId))).ToLowerInvariant();
+            Archive.Ingest([new(message, new MessageObservation("academic-index-" + message.MessageId, message.MessageId,
+                MessageSourceType.NapCatRealtime, "synthetic", message.MessageId, hash, "synthetic/v1", "synthetic/1",
+                new(sent.ToString("O", System.Globalization.CultureInfo.InvariantCulture), SourceTimestampKind.Iso8601,
+                    SourceTimeZoneStatus.ExplicitOffset, originalUtcOffsetMinutes: 0, fractionalSecondDigits: 7), [], sent))]);
         }
 
         internal AcademicExactDuplicateCatalog Capture() => Assert.IsType<AcademicExactDuplicateCatalog>(Store.CaptureExactDuplicateCatalog(

@@ -8,6 +8,7 @@ using System.Text.Json;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Contracts.Sources;
@@ -268,6 +269,136 @@ public sealed class AcademicCommunityHistoryIntegrationTests
     }
 
     [Fact]
+    public async Task WorkerDrainsDueRetriesWithoutWaitingForAnotherPollAndHonorsSourceBackoff()
+    {
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var rows = SeedScheduledRead(archive);
+        var store = new AcademicWorkflowStore(archive, "10001");
+        var now = DateTimeOffset.UtcNow;
+        var snapshot = store.Snapshot();
+        var sources = rows.Select(CommunitySource).ToArray();
+        Assert.True(store.RegisterCommunityWindow(snapshot.CommunityAuthorizationVersion, snapshot.CommunityThroughUtc!.Value,
+            now, sources, advanceCursor: true));
+        Assert.Equal(3, store.QueueCommunityManualRetry(rows[0].GroupId, rows[0].GroupDisplayName,
+            rows[..3].Select(row => (row.MessageId, row.ServerTimestampUtc)).ToArray(), now));
+        store.FailCommunityAttempt([sources[^1]], now, now.AddMinutes(20));
+
+        var client = new SplittingClient("output_limit", limit: 1);
+        await using (var controller = OpenController(archive, client))
+        {
+            var completed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            controller.Changed += () =>
+            {
+                if (client.Dispatches.Count == 3 && controller.GetScheduleSnapshot().CommunityStatusText?
+                    .StartsWith("已重新整理", StringComparison.Ordinal) == true)
+                    completed.TrySetResult();
+            };
+            controller.StartBackgroundWorkers();
+            await completed.Task.WaitAsync(TimeSpan.FromSeconds(8));
+        }
+
+        Assert.Equal(new[] { "甲", "乙", "丙" }, client.Dispatches);
+        var saved = new AcademicWorkflowStore(fixture.Open(), "10001");
+        Assert.Null(saved.ReadDueCommunityAttempt(now, new HashSet<string> { rows[0].GroupId }));
+        var postponed = Assert.IsType<AcademicCommunityAttempt>(saved.ReadSourceAttemptState(sources[^1]));
+        Assert.Equal(0, postponed.TotalAttempts);
+        Assert.Equal(now.AddMinutes(20), postponed.RetryAtUtc);
+        AssertLedger(saved, successes: 3);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ImageBudgetSuffixContinuesInTheSameScheduledOrResumedRun(bool resume)
+    {
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var now = DateTimeOffset.UtcNow;
+        var rows = new[] { "甲", "乙", "丙" }.Select((text, index) =>
+            Message("image-batch-" + index, text, now.AddMinutes(-5).AddSeconds(index), withImage: true)).ToArray();
+        archive.Ingest(rows.Reverse().Select(Envelope).ToArray());
+        var store = new AcademicWorkflowStore(archive, "10001");
+        var enabled = now.AddHours(-4);
+        store.Enable(["10009"], enabled);
+        var group = rows[0].GroupId;
+        store.SetCommunityScope([group], enabled);
+        var rules = AcademicReadingRule.Defaults();
+        var options = rules[^1].Options with { ReadImages = true };
+        rules[^1] = rules[^1] with { Reading = options };
+        store.SaveReadingRules(rules, new HashSet<string> { "10009" }, new HashSet<string> { group }, enabled);
+        var scope = store.Snapshot();
+        if (resume)
+            Assert.True(store.RegisterCommunityWindow(scope.CommunityAuthorizationVersion, scope.CommunityThroughUtc!.Value,
+                now, rows.Select(CommunitySource).ToArray(), advanceCursor: true));
+
+        var client = new SplittingClient("output_limit", limit: 2);
+        await using (var controller = OpenController(archive, client))
+        {
+            // Populate the same local read-ahead used after decoding an attachment. No QQ or OCR is needed.
+            var readAhead = (AcademicMediaReadAhead)ControllerField("_communityMediaReadAhead").GetValue(controller)!;
+            var contextVersion = (long)ControllerField("_quietWindowRevision").GetValue(controller)!;
+            readAhead.SetScopeVersion(contextVersion, scope.CommunityAuthorizationVersion);
+            var media = rows.Select(row => Assert.Single(AcademicNoticeContextSelector.MediaOf(row, CommunitySource(row)))).ToArray();
+            var ids = rows.Select(row => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(row.MessageId)))).ToArray();
+            var largeImage = new byte[3 * 1024 * 1024];
+            for (var index = 0; index < rows.Length; index++)
+            {
+                var id = ids[index];
+                var bytes = largeImage.AsMemory(0, index == 0 ? 1024 * 1024 : largeImage.Length);
+                var prepared = await readAhead.ReadAsync(media[index], 100, (_, _, _) => Task.FromResult(
+                    new AcademicMediaText("活动海报", null, [new HarnessImageAsset(id, $"attachment_{id}_1", "image/png", bytes, 1024)])),
+                    default);
+                foreach (var image in prepared.Images!) image.Dispose();
+            }
+            readAhead.KeepOnly(new(CommunitySource(rows[0]), "") { MediaReferences = media });
+
+            if (resume) Assert.True(await (Task<bool>)RunController(controller, "ProcessCommunityRetryAsync"));
+            else await RunController(controller, "ProcessCommunityAsync");
+
+            Assert.Equal(new[] { "甲乙", "丙" }, client.Dispatches);
+            Assert.Equal(ids[..2], client.Images[0]);
+            Assert.Equal(ids[2..], client.Images[1]);
+        }
+
+        var saved = new AcademicWorkflowStore(fixture.Open(), "10001");
+        Assert.All(rows, row => AssertAttempt(saved, row, succeeded: true, attempts: 1));
+        AssertLedger(saved, successes: 2);
+    }
+
+    [Fact]
+    public async Task UnprocessableManualHeadIsDeferredBeforeTheNextDueRetry()
+    {
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var rows = SeedScheduledRead(archive);
+        var at = rows[0].ServerTimestampUtc.AddSeconds(-1);
+        var large = Message("oversized", new string('长', 64_001), at);
+        var oversized = new CanonicalMessage(large.Identity, large.GroupId, large.GroupDisplayName, large.SenderId,
+            large.SenderDisplayName, at, at, at, [large.Elements[0], new(1, MessageElementKind.Text, large.Elements[0].Text)],
+            large.Conversation);
+        archive.Ingest([Envelope(oversized)]);
+        var store = new AcademicWorkflowStore(archive, "10001");
+        var now = DateTimeOffset.UtcNow;
+        Assert.Equal(2, store.QueueCommunityManualRetry(oversized.GroupId, oversized.GroupDisplayName,
+            [(oversized.MessageId, at), (rows[0].MessageId, rows[0].ServerTimestampUtc)], now));
+        var client = new SplittingClient("output_limit", limit: 1);
+        await using (var controller = OpenController(archive, client))
+        {
+            Assert.True(await (Task<bool>)RunController(controller, "ProcessCommunityRetryAsync"));
+            Assert.Empty(client.Dispatches);
+            Assert.True(await (Task<bool>)RunController(controller, "ProcessCommunityRetryAsync"));
+            Assert.False(await (Task<bool>)RunController(controller, "ProcessCommunityRetryAsync"));
+        }
+
+        Assert.Equal(new[] { "甲" }, client.Dispatches);
+        var saved = new AcademicWorkflowStore(fixture.Open(), "10001");
+        var head = Assert.IsType<AcademicCommunityAttempt>(saved.ReadSourceAttemptState(CommunitySource(oversized)));
+        Assert.Equal(0, head.TotalAttempts);
+        Assert.True(head.RetryAtUtc > now);
+    }
+
+    [Fact]
     public async Task ReopeningAfterTheFirstHalfKeepsItsResultsAndSplitsOnlyUnstartedMessages()
     {
         using var fixture = new ArchiveFixture();
@@ -406,6 +537,13 @@ public sealed class AcademicCommunityHistoryIntegrationTests
         (Task)typeof(AcademicWorkflowController).GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic)!
             .Invoke(controller, [token])!;
 
+    private static FieldInfo ControllerField(string name) =>
+        typeof(AcademicWorkflowController).GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+    private static AcademicSource CommunitySource(CanonicalMessage row) =>
+        LiveDesktopSession.ToAcademicSource(new(row.MessageId, row.GroupId, row.ServerTimestampUtc, row.SenderId),
+            row.GroupDisplayName) with { IsCommunity = true };
+
     private static void AssertAttempt(AcademicWorkflowStore store, CanonicalMessage row, bool succeeded, int attempts)
     {
         var source = new AcademicSource(row.MessageId, row.GroupId, row.GroupDisplayName, row.ServerTimestampUtc, IsCommunity: true);
@@ -430,16 +568,19 @@ public sealed class AcademicCommunityHistoryIntegrationTests
     {
         internal List<string> Dispatches { get; } = [];
         internal List<int> InputRowCounts { get; } = [];
+        internal List<string[]> Images { get; } = [];
 
         public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AiModel>>([]);
 
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
-            var anchors = request.Evidence.Where(item => !item.AcademicTranscriptOnly).Select(item => item.Text).ToArray();
+            var anchors = request.Evidence.Where(item => !item.AcademicTranscriptOnly && item.AcademicContextFor is null)
+                .Select(item => item.Text).ToArray();
             var key = string.Concat(anchors);
             Dispatches.Add(key);
             InputRowCounts.Add(request.Evidence.Count);
+            Images.Add(request.AcademicImages.Select(image => image.Id).ToArray());
             var rowCount = code == "input_too_large" ? request.Evidence.Count : anchors.Length;
             if (rowCount <= limit && key != rejectedSingleton)
                 return Task.FromResult(new AiCompletion("[]", AiCompletionStatus.Completed, "stop"));
@@ -530,12 +671,14 @@ public sealed class AcademicCommunityHistoryIntegrationTests
         Assert.Equal(cursor, store.Snapshot().CommunityThroughUtc);
     }
 
-    private static CanonicalMessage Message(string id, string text, DateTimeOffset at, string group = "10002", string? replyId = null)
+    private static CanonicalMessage Message(string id, string text, DateTimeOffset at, string group = "10002",
+        string? replyId = null, bool withImage = false)
     {
         var conversation = new ConversationRef("10001", ConversationKind.Group, group);
         var elements = new List<MessageElement> { new(0, MessageElementKind.Text, text) };
         if (replyId is not null) elements.Add(new(1, MessageElementKind.ReplyReference, "[回复]",
             new Dictionary<string, string> { ["message_id"] = replyId }));
+        if (withImage) elements.Add(new(elements.Count, MessageElementKind.Image, "[图片]"));
         return new(MessageIdentity.CreateStableNative(conversation.ScopeKey, "synthetic:" + id), conversation.ScopeKey,
             "合成社团群", "10008", "合成发言人", at, at, at, elements, conversation);
     }

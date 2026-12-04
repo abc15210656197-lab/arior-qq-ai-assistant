@@ -163,6 +163,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         {
             var availableGroups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
             var workflow = _store?.Snapshot(availableGroupIds: availableGroups);
+            if (workflow is not null && _store is { } currentStore)
+                workflow = currentStore.ProjectRepeatedAnnouncements(workflow, availableGroups);
             var scopeChanged = workflow?.EnabledAtUtc is not null &&
                 !workflow.GroupIds.Where(group => !_ignoredReadingGroups.Contains(group))
                     .ToHashSet(StringComparer.Ordinal).SetEquals(_groups.Select(item => item.Id));
@@ -399,10 +401,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         {
             try
             {
-                // Automatic routing may depend on corroborating items. An explicit folder already determines the origin.
-                var workflow = store.Snapshot(availableGroupIds: availableGroups);
-                var profile = PersonalMemoryPolicy.ForRelevance(_workspaceMemory.Text);
-                unrelatedReason = ClassifyVisibleItems(store, workflow, profile, availableGroups, itemId).GetValueOrDefault(itemId);
+                unrelatedReason = store.ReadItemUnrelatedReason(item, availableGroups);
             }
             catch (InvalidDataException) { /* The drawer also falls back to the recorded disposition. */ }
         }
@@ -440,19 +439,19 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     public Task PlaceHeldItemAsync(string itemId, DateOnly date, TimeOnly? time) => ChangeAsync(store =>
     {
-        RequireVisibleDispositionItem(GetSnapshot(), itemId);
+        _ = store.ReadVisibleDispositionItem(itemId, VisibleAcademicGroups());
         store.RecordUserChange("排入周历", () => store.PlaceHeldItem(itemId, date, time));
     });
 
     public Task RescheduleWeekItemAsync(string itemId, DateOnly date, TimeOnly? time) => ChangeAsync(store =>
     {
-        RequireVisibleDispositionItem(GetSnapshot(), itemId);
+        _ = store.ReadVisibleDispositionItem(itemId, VisibleAcademicGroups());
         store.RecordUserChange("调整周历时间", () => store.RescheduleWeekItem(itemId, date, time));
     });
 
     public Task DeleteWeekItemAsync(string itemId) => ChangeAsync(store =>
     {
-        RequireVisibleDispositionItem(GetSnapshot(), itemId);
+        _ = store.ReadVisibleDispositionItem(itemId, VisibleAcademicGroups());
         store.RecordUserChange("删除周历事项", () => store.DeleteWeekItem(itemId));
     });
 
@@ -460,6 +459,15 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     {
         if (snapshot.Workflow?.Items.Any(item => item.Id == itemId && item.Timetable is null) != true)
             throw new InvalidOperationException("这条事项已变化，请刷新后再操作。");
+    }
+
+    private HashSet<string> VisibleAcademicGroups() =>
+        _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+
+    private static string? ReadItemUnrelatedReason(AcademicWorkflowStore store, AcademicItem? item, IReadOnlySet<string> groups)
+    {
+        try { return store.ReadItemUnrelatedReason(item, groups); }
+        catch (InvalidDataException) { return null; }
     }
 
     public Task ResolveReviewAsync(string itemId, bool accept) => ChangeAsync(store =>
@@ -476,9 +484,15 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         var count = 0;
         return ChangeAsync(store =>
         {
-            var visibleGroups = _groups.Concat(_communityGroups).Select(group => group.Id)
-                .ToHashSet(StringComparer.Ordinal);
-            var unrelatedIds = GetSnapshot().UnrelatedItems?.Keys.ToHashSet(StringComparer.Ordinal);
+            var visibleGroups = VisibleAcademicGroups();
+            HashSet<string>? unrelatedIds = null;
+            try
+            {
+                var workflow = store.Snapshot(includeTimetableItems: false, availableGroupIds: visibleGroups);
+                var profile = PersonalMemoryPolicy.ForRelevance(_workspaceMemory.Text);
+                unrelatedIds = ClassifyVisibleItems(store, workflow, profile, visibleGroups).Keys.ToHashSet(StringComparer.Ordinal);
+            }
+            catch (InvalidDataException) { }
             store.RecordUserChange("批量忽略旧待确认", () =>
                 count = store.DismissReviewsBefore(cutoffExclusiveUtc, visibleGroups, unrelatedIds));
         }, cancelCurrent: true, completionNotice: () => count == 0
@@ -508,9 +522,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     public Task DeleteUnrelatedItemAsync(string itemId) => ChangeAsync(store =>
     {
-        var snapshot = GetSnapshot();
-        var item = snapshot.Workflow?.Items.FirstOrDefault(entry => entry.Id == itemId);
-        if (item?.GetDisposition(snapshot.UnrelatedItems?.ContainsKey(itemId) == true) != AcademicItemDisposition.Unrelated)
+        var groups = VisibleAcademicGroups();
+        var item = store.TryReadVisibleDispositionItem(itemId, groups);
+        if (item?.GetDisposition(ReadItemUnrelatedReason(store, item, groups) is not null) != AcademicItemDisposition.Unrelated)
             throw new InvalidOperationException("此事项已不在与我无关中，请刷新后再试。");
         store.RecordUserChange("删除与我无关事项", () => store.DeleteUnrelatedItem(itemId));
     });
@@ -532,8 +546,12 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     }
 
     public Task KeepItemAsync(string itemId) => ChangeAsync(store =>
-        store.KeepProfileItem(itemId, GetSnapshot().UnrelatedItems?.GetValueOrDefault(itemId)?.StartsWith(
-            AcademicNoticeRelevance.LearnedReasonPrefix, StringComparison.Ordinal) == true));
+    {
+        var groups = VisibleAcademicGroups();
+        var item = store.TryReadVisibleDispositionItem(itemId, groups);
+        var reason = ReadItemUnrelatedReason(store, item, groups);
+        store.KeepProfileItem(itemId, reason?.StartsWith(AcademicNoticeRelevance.LearnedReasonPrefix, StringComparison.Ordinal) == true);
+    });
 
     internal Task ImportProfileAsync(AcademicProfile staged, string expectedAccount) => ChangeAsync(store =>
     {
@@ -1043,7 +1061,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         () => part is [var longNotice] && longNotice.Text.Length > maximumAnchorCharacters
                             ? ExtractNoticeSegmentsAsync(longNotice, segments => Extract(segments, acceptPartial: false), token)
                             : Extract(part, acceptPartial: true),
-                        beforeFirstDispatch: BeginAttempt), token);
+                        beforeFirstDispatch: BeginAttempt), token, maximumConcurrentTurns: model.Extractor.MaximumConcurrentAuxiliaryTurns);
 
                 void BeginAttempt()
                 {
@@ -1115,21 +1133,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             // Notices whose answers failed verification even after the repair re-read were not read: they go back to
             // the queue like a failed batch, while the verified answers of the rest are applied.
             var failedNotices = AcademicExtractionResult.FailedNotices(extracted);
-            if (failedNotices.Count > 0)
-            {
-                lock (_gate)
-                {
-                    token.ThrowIfCancellationRequested();
-                    foreach (var job in selected.Where(job => failedNotices.ContainsKey(job.Source.MessageId)))
-                        store.FinishOfficialAttempts([job], DateTimeOffset.UtcNow, retryFeedback:
-                            AcademicNoticeExtractor.RepairFeedbackFor(failedNotices[job.Source.MessageId]));
-                }
-            }
+            var failures = selected.Where(job => failedNotices.ContainsKey(job.Source.MessageId))
+                .Select(job => (Job: job, RetryFeedback: (string?)AcademicNoticeExtractor.RepairFeedbackFor(failedNotices[job.Source.MessageId])))
+                .ToArray();
             Apply(store, selected.Where(job => !failedNotices.ContainsKey(job.Source.MessageId))
                     .Select(job => (job, extracted[job.Source.MessageId])).ToArray(),
-                token, modelItems, notices.Where(notice => !failedNotices.ContainsKey(notice.Source.MessageId)).ToArray(),
+                failures, token, modelItems, notices.Where(notice => !failedNotices.ContainsKey(notice.Source.MessageId)).ToArray(),
                 extracted, batchStartedUtc, model.ModelId, ledgerNotices: notices, triggerReason: triggerReason, reasoningEffort: model.ReasoningEffort);
-            SaveFragments(store, extracted, selected.Where(job => !job.IsPreview).Select(job => job.Source).ToArray(), token);
             return true;
         }
         finally
@@ -1244,7 +1254,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         AcademicNotice notice, Func<IReadOnlyList<AcademicNotice>, Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>>> extract,
         CancellationToken token)
     {
-        var result = new AcademicExtractionResult { [notice.Source.MessageId] = [] };
+        var segments = new List<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>>();
         const int chunkLength = AcademicNoticeExtractor.MaximumBatchCharacters / 2;
         for (var start = 0; start < notice.Text.Length;)
         {
@@ -1252,14 +1262,15 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var length = Math.Min(chunkLength, notice.Text.Length - start);
             if (start + length < notice.Text.Length && char.IsHighSurrogate(notice.Text[start + length - 1])) length--;
             var segment = await extract([notice with { Text = notice.Text.Substring(start, length) }]).ConfigureAwait(false);
-            result.AddNoticeSegment(notice.Source.MessageId, segment);
+            segments.Add(segment);
             start += length;
         }
-        return result;
+        return AcademicExtractionResult.CombineNoticeSegments(notice.Source.MessageId, segments);
     }
 
     private void Apply(AcademicWorkflowStore store,
-        IReadOnlyList<(AcademicJob Job, IReadOnlyList<AcademicCandidate> Candidates)> results, CancellationToken token,
+        IReadOnlyList<(AcademicJob Job, IReadOnlyList<AcademicCandidate> Candidates)> results,
+        IReadOnlyList<(AcademicJob Job, string? RetryFeedback)> failedAttempts, CancellationToken token,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicItem>> modelItems,
         IReadOnlyList<AcademicNotice> learningNotices,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extractionResult,
@@ -1273,29 +1284,24 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         lock (_gate)
         {
             token.ThrowIfCancellationRequested();
-            summarizedAccount = ReferenceEquals(store, _store) ? _account : null;
+            if (_disposed || !ReferenceEquals(store, _store)) return;
+            summarizedAccount = _account;
             var now = DateTimeOffset.UtcNow;
-            var acceptedSources = store.ApplyBatch(results, now,
-                modelContextItems: modelItems, learningNotices: learningNotices);
-            SaveClarificationResults(store, extractionResult, acceptedSources);
+            AcademicProcessingRunRecord? run = null;
             if (ledgerNotices.Count > 0)
             {
-                var first = ledgerNotices[0].Source;
-                var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
-                var run = AcademicProcessingLedgerBuilder.BuildSucceeded(
-                    AcademicProcessingRunMode.Official,
-                    batchStartedUtc == default ? now : batchStartedUtc,
-                    now,
-                    first.GroupId,
-                    first.GroupName,
-                    modelId,
-                    ledgerNotices,
-                    extractionResult,
-                    ruleTexts,
-                    triggerReason,
-                    reasoningEffort);
-                try { store.RecordProcessingRun(run); } catch { /* Ledger must never fail extraction commit. */ }
+                try
+                {
+                    var first = ledgerNotices[0].Source;
+                    var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
+                    run = AcademicProcessingLedgerBuilder.BuildSucceeded(AcademicProcessingRunMode.Official,
+                        batchStartedUtc == default ? now : batchStartedUtc, now, first.GroupId, first.GroupName,
+                        modelId, ledgerNotices, extractionResult, ruleTexts, triggerReason, reasoningEffort);
+                }
+                catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException) { }
             }
+            store.ApplyOfficialBatch(results, now, modelItems, learningNotices,
+                new(failedAttempts, extractionResult, LearningGroups(store), run));
             SignalLearning();
         }
         // These notices have now been read by the model (or settled as outside the scope).
@@ -1324,31 +1330,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         }
         catch { /* Best-effort diagnostic ledger. */ }
         if (recorded) Changed?.Invoke();
-    }
-
-    /// <summary>
-    /// Keeps the fragments the model left on messages of this batch and closes those it completed. Fragments are a
-    /// convenience: a storage error here must not undo the batch that was already applied.
-    /// </summary>
-    private void SaveFragments(AcademicWorkflowStore store, IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted,
-        IReadOnlyList<AcademicSource> sources, CancellationToken token)
-    {
-        var left = AcademicExtractionResult.LeftFragments(extracted);
-        var completed = AcademicExtractionResult.CompletedFragments(extracted);
-        if (left.Count == 0 && completed.Count == 0) return;
-        var bySource = sources.ToDictionary(source => source.MessageId, StringComparer.Ordinal);
-        try
-        {
-            lock (_gate)
-            {
-                token.ThrowIfCancellationRequested();
-                if (!ReferenceEquals(store, _store)) return;
-                store.CloseFragments(completed.Where(pair => bySource.ContainsKey(pair.Key)).SelectMany(pair => pair.Value));
-                store.RecordFragments(left.Where(pair => bySource.ContainsKey(pair.Key))
-                    .Select(pair => (bySource[pair.Key], pair.Value.Quote, pair.Value.Missing)).ToArray(), DateTimeOffset.UtcNow);
-            }
-        }
-        catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException) { }
     }
 
     public Task CloseFragmentAsync(string fragmentId) =>

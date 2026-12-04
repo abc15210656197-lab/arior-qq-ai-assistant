@@ -10,10 +10,10 @@ public sealed partial class AcademicWorkflowStore
 
     // A single post can describe several independent activities. An old question with only a source
     // is transferable to another post only if that source identifies exactly one saved item.
-    private string? ClarificationActivityItemId(AcademicSource source, IReadOnlySet<string> authorizedGroups, string? quote = null)
+    private string? ClarificationActivityItemId(AcademicSource source, IReadOnlySet<string> authorizedGroups, string? quote = null, AcademicItem[]? items = null)
     {
         if (!authorizedGroups.Contains(source.GroupId)) return null;
-        var matching = _state.Items.Where(item => item.Sources.Any(origin => SameClarificationSource(origin, source)))
+        var matching = (items ?? _state.Items).Where(item => item.Sources.Any(origin => SameClarificationSource(origin, source)))
             .ToArray();
         if (matching.Length > 1 && !string.IsNullOrWhiteSpace(quote))
             matching = matching.Where(item => CandidateScheduleEvidence(item.Value)
@@ -26,11 +26,12 @@ public sealed partial class AcademicWorkflowStore
             (evidence.Contains(words, StringComparison.Ordinal) || words.Contains(evidence, StringComparison.Ordinal));
     }
 
-    private string? ClarificationActivityItemId(AcademicClarificationQuestion question, IReadOnlySet<string> authorizedGroups)
+    private string? ClarificationActivityItemId(AcademicClarificationQuestion question, IReadOnlySet<string> authorizedGroups,
+        AcademicItem[]? items = null)
     {
         if (!authorizedGroups.Contains(question.Source.GroupId)) return null;
-        if (question.ActivityItemId is not { } id) return ClarificationActivityItemId(question.Source, authorizedGroups, question.Quote);
-        return _state.Items.Any(item => item.Id == id && IsSavedComparisonItem(item, authorizedGroups)) ? id : null;
+        if (question.ActivityItemId is not { } id) return ClarificationActivityItemId(question.Source, authorizedGroups, question.Quote, items);
+        return (items ?? _state.Items).Any(item => item.Id == id && IsSavedComparisonItem(item, authorizedGroups)) ? id : null;
     }
 
     internal string? BuildActivityClarificationContext(AcademicNotice notice, IReadOnlySet<string> authorizedGroups,

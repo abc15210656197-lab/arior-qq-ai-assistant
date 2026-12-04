@@ -34,7 +34,7 @@ internal sealed partial class AcademicWorkflowController
             if (!catalog.Allows(notice.Source) || read(notice.Source) is not { } archived ||
                 AcademicMessageFingerprint.NormalizedText(archived) is not { } text ||
                 await fingerprint(archived, text, token).ConfigureAwait(false) is not { } identity) continue;
-            if (!incoming.TryGetValue(text, out var group)) incoming.Add(text, group = []);
+            if (!incoming.TryGetValue(identity.TextSha256, out var group)) incoming.Add(identity.TextSha256, group = []);
             var quote = archived.VisibleText.Trim();
             if (quote.Length > 4_000) quote = quote[..(char.IsHighSurrogate(quote[3_999]) ? 3_999 : 4_000)];
             group.Add((notice, identity, quote));
@@ -43,17 +43,14 @@ internal sealed partial class AcademicWorkflowController
 
         var matches = new Dictionary<AcademicSource, (AcademicItem Item, AcademicExactDuplicateMatch Match)>();
         var ambiguous = new HashSet<AcademicSource>();
-        var earlierSources = catalog.EligibleItems.SelectMany(item => AcademicWorkflowStore.ExactDuplicateSources(item)
-            .Where(catalog.Allows).Select(source => (Item: item, Source: source)))
-            .GroupBy(entry => (entry.Source.GroupId, entry.Source.MessageId, entry.Source.SentAtUtc, entry.Source.IsCommunity));
         var newest = batch.Max(notice => notice.Source.SentAtUtc);
-        foreach (var group in earlierSources)
+        foreach (var group in catalog.Index.Find(catalog, incoming.Keys, newest, read, token))
         {
             token.ThrowIfCancellationRequested();
-            var source = group.First().Source;
-            if (source.SentAtUtc >= newest || read(source) is not { } archived ||
-                AcademicMessageFingerprint.NormalizedText(archived) is not { } text ||
-                !incoming.TryGetValue(text, out var possible)) continue;
+            var source = group[0].Source;
+            // An index hit is a candidate only. Verify the complete, currently available original and its attachments.
+            if (read(source) is not { } archived || AcademicMessageFingerprint.NormalizedText(archived) is not { } text ||
+                !incoming.TryGetValue(AcademicMessageFingerprint.Hash(text), out var possible)) continue;
             var eligible = possible.Where(entry => !ambiguous.Contains(entry.Notice.Source) &&
                 source.SentAtUtc < entry.Notice.Source.SentAtUtc).ToArray();
             if (eligible.Length == 0 || await fingerprint(archived, text, token).ConfigureAwait(false) is not { } identity) continue;

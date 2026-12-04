@@ -1,3 +1,5 @@
+using QqAiAssistant.Contracts.Messages;
+
 namespace QqAiAssistant.App.Services.LocalAi;
 
 /// <summary>Pure, provider-neutral closed request validation. No credentials or I/O.</summary>
@@ -6,7 +8,8 @@ internal static class AiRequestPolicy
     internal static int CountEvidenceCharacters(AiEvidence item) => checked(item.Text.Length +
         (item.SourceLabel?.Length ?? 0) + (item.ReadOnlyOverlapPrefix?.Length ?? 0) +
         (item.AcademicLearningContext?.Length ?? 0) + (item.AcademicSender?.Length ?? 0) +
-        (item.AcademicBackgroundGroupId?.Length ?? 0) + item.ReplyToMessageIds.Sum(id => id.Length));
+        (item.AcademicBackgroundGroupId?.Length ?? 0) + item.ReplyToMessageIds.Sum(id => id.Length) +
+        item.AcademicQqMentions.Sum(mention => 40 + mention.TargetId.Length + (mention.DisplayName?.Length ?? 0)));
 
     internal static AiRequest ValidateAndCapture(AiRequest request, Func<string, bool> modelAllowed,
         Func<string, LocalAiException> error)
@@ -101,7 +104,20 @@ internal static class AiRequestPolicy
                 throw error("input_too_large");
             var replies = item.ReplyToMessageIds.ToArray();
             if (replies.Any(id => !IsSourceId(id))) throw error("invalid_input");
-            evidence[index] = item with { ReplyToMessageIds = Array.AsReadOnly(replies) };
+            if (item.AcademicQqMentions is null || item.AcademicQqMentions.Count > AcademicExtractionWire.MaximumMentionsPerMessage ||
+                item.AcademicQqMentions.Count > 0 && !request.IsAcademicExtraction) throw error("invalid_input");
+            var mentions = item.AcademicQqMentions.ToArray();
+            if (mentions.Any(mention => mention is null ||
+                (mention.TargetId == QqMention.All ? mention.DisplayName is not null :
+                    mention.TargetId is not { Length: > 0 and <= 20 } || mention.TargetId[0] == '0' ||
+                    !mention.TargetId.All(char.IsAsciiDigit)) ||
+                mention.DisplayName is { } label && (label.Length is 0 or > AcademicExtractionWire.MaximumMentionNameLength ||
+                    label.Any(char.IsControl) || string.IsNullOrWhiteSpace(label) || label != label.Trim()) ||
+                mention.DisplayName is null && mention.IsCurrentGroupCard)) throw error("invalid_input");
+            evidence[index] = item with
+            {
+                ReplyToMessageIds = Array.AsReadOnly(replies), AcademicQqMentions = Array.AsReadOnly(mentions)
+            };
             total = checked(total + CountEvidenceCharacters(evidence[index]));
             if (total > LocalAiClient.MaximumTotalEvidenceCharacters) throw error("input_too_large");
         }

@@ -2,18 +2,33 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 public sealed partial class AcademicWorkflowStore
 {
+    private AcademicItem[]? _exactDuplicateItems;
+    private AcademicItem[] _exactDuplicateSaved = [], _exactDuplicatePreview = [];
+    private long _exactDuplicateItemRevision;
+    private readonly AcademicExactDuplicateIndex _exactDuplicateSavedIndex = new();
+    private readonly AcademicExactDuplicateIndex _exactDuplicatePreviewIndex = new();
+
     internal AcademicExactDuplicateCatalog? CaptureExactDuplicateCatalog(IReadOnlySet<string> availableOfficial,
         IReadOnlySet<string> availableCommunity, bool preview)
     {
         lock (_sync)
         {
             if (!CanSendToCurrentRecipient || _state.EnabledAtUtc is not { } enabled) return null;
-            return new(_state.Items, _state.Items.Where(item => item.Timetable is null && item.Sources.Count > 0 &&
-                !item.RemovedFromUnrelated &&
-                (item.Status == AcademicItemStatus.Preview) == preview).ToArray(),
+            if (!ReferenceEquals(_exactDuplicateItems, _state.Items))
+            {
+                _exactDuplicateItems = _state.Items;
+                _exactDuplicateItemRevision = _state.Revision;
+                var eligible = _state.Items.Where(item => item.Timetable is null && item.Sources.Count > 0 &&
+                    !item.RemovedFromUnrelated).ToLookup(item => item.Status == AcademicItemStatus.Preview);
+                _exactDuplicateSaved = eligible[false].ToArray();
+                _exactDuplicatePreview = eligible[true].ToArray();
+            }
+            return new(_state.Items, preview ? _exactDuplicatePreview : _exactDuplicateSaved,
                 _state.GroupIds.Where(availableOfficial.Contains).ToHashSet(StringComparer.Ordinal),
                 _state.CommunityGroupIds.Where(availableCommunity.Contains).ToHashSet(StringComparer.Ordinal),
-                enabled.AddDays(-7), _state.AuthorizationVersion, _state.CommunityAuthorizationVersion);
+                enabled.AddDays(-7), _state.AuthorizationVersion, _state.CommunityAuthorizationVersion,
+                _exactDuplicateItemRevision, _archive.MessageRemovalRevision,
+                preview ? _exactDuplicatePreviewIndex : _exactDuplicateSavedIndex);
         }
     }
 
@@ -74,6 +89,7 @@ public sealed partial class AcademicWorkflowStore
 
     private bool IsCurrentExactDuplicateCatalog(AcademicExactDuplicateCatalog catalog) =>
         CanSendToCurrentRecipient && ReferenceEquals(catalog.CapturedItems, _state.Items) &&
+        catalog.ArchiveRemovalRevision == _archive.MessageRemovalRevision &&
         catalog.OfficialAuthorization == _state.AuthorizationVersion &&
         catalog.CommunityAuthorization == _state.CommunityAuthorizationVersion;
 

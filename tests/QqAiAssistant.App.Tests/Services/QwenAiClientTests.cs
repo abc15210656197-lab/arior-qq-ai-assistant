@@ -4,6 +4,7 @@ using System.Net.Http;
 using System.Text;
 using System.Text.Json;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Tests.Services;
@@ -116,6 +117,32 @@ public sealed class QwenAiClientTests
     }
 
     [Fact]
+    public async Task PlanningSkipsImageEncodingAndDispatchStillRejectsAnOversizedWireBody()
+    {
+        // Each triplet becomes four plus signs in Base64, and each plus sign is escaped as six JSON bytes.
+        var imageBytes = new byte[(LocalAiClient.MaximumRequestBytes / 24 + 1) * 3];
+        for (var i = 0; i < imageBytes.Length; i += 3)
+        {
+            imageBytes[i] = 0xfb;
+            imageBytes[i + 1] = 0xef;
+            imageBytes[i + 2] = 0xbe;
+        }
+        var id = new string('a', 64);
+        using var image = new HarnessImageAsset(id, "attachment_" + id + "_1", "image/png", imageBytes, 1024)
+            { AcademicEvidenceAlias = "m1" };
+        var handler = new QueueHandler();
+        using var client = Client(handler);
+        var request = new AiRequest(QwenAiDefaults.ModelId, "从原文提取事项", [new AiEvidence("m1", "周五交作业")])
+            { IsAcademicExtraction = true, AcademicImages = [image] };
+
+        Assert.InRange(client.GetInputUtf8ByteUpperBound(request), 1, client.GetInputUtf8ByteLimit(request));
+        var failure = await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(request));
+        Assert.Equal("input_too_large", failure.Code);
+        Assert.True(failure.RejectedBeforeDispatch);
+        Assert.Empty(handler.Requests);
+    }
+
+    [Fact]
     public async Task FlashUsesTheSameApprovedWorkspaceCredentialWithLowThinkingByDefault()
     {
         var handler = new QueueHandler(Completion("合成 Flash 回答")); using var client = Client(handler);
@@ -128,6 +155,69 @@ public sealed class QwenAiClientTests
         Assert.True(body.RootElement.GetProperty("enable_thinking").GetBoolean());
         Assert.Equal(4096, body.RootElement.GetProperty("thinking_budget").GetInt32());
         Assert.False(body.RootElement.TryGetProperty("reasoning_effort", out _));
+    }
+
+    [Theory]
+    [InlineData((int)AcademicReviewModel.LowerEffort, "low", 4096, 0)]
+    [InlineData((int)AcademicReviewModel.LowerEffort, "medium", 16384, 4096)]
+    [InlineData((int)AcademicReviewModel.SameAsSummary, "medium", 16384, 16384)]
+    [InlineData((int)AcademicReviewModel.Separate, "medium", 16384, 16384)]
+    public async Task BackgroundQwenAppliesTheReviewEffortToScheduleAndKnowledgeRequests(
+        int reviewModel, string extractionEffort, int extractionBudget, int reviewBudget)
+    {
+        const string dateNotice = "音乐会中场表演报名，请联系总监，周天，22号前回复。";
+        const string knowledgeNotice = "以后作业都交到老地方。";
+        const string model = QwenAiDefaults.FlashModelId;
+        var handler = new QueueHandler(Completion("""
+            [{"source":"m1","disposition":"actionable","decision_reason":"报名截止。","items":[{
+              "title":"音乐会中场表演报名","kind":"task","change":"create",
+              "evidence":"音乐会中场表演报名，请联系总监，周天，22号前回复。",
+              "date_role":"deadline","date":"2026-11-22","date_quote":"周天，22号"
+            }]},{"source":"m2","disposition":"background","decision_reason":"说明交作业的地方。","items":[],"knowledge":[{
+              "kind":"person","scope":"group","key":"小王","text":"助教小王负责收作业","evidence":"以后作业都交到老地方"
+            }]}]
+            """), Completion("""[{"id":"r1","consistent":true,"reason":""}]"""),
+                Completion("""[{"id":"k1","consistent":true}]"""));
+        using var client = Client(handler);
+        var background = new BackgroundLocalAiClient(client, _ => Task.CompletedTask);
+        var extractor = new AcademicNoticeExtractor(background, null, reviewSchedules: true);
+        var checks = AcademicRuleChecks.Default with
+        {
+            ReviewModel = (AcademicReviewModel)reviewModel,
+            ReviewModelId = (AcademicReviewModel)reviewModel == AcademicReviewModel.Separate ? "gpt-6-astra" : null
+        };
+        var options = AcademicWorkflowController.WithApiCompatibleReview(AcademicAdvancedOptions.Default.WithChecks(checks));
+        using var scope = AcademicNoticeExtractor.UseBatchOptions(options);
+        var sent = new DateTimeOffset(2026, 11, 18, 2, 0, 0, TimeSpan.Zero);
+        var result = await extractor.ExtractAsync(
+            [new(new("date", "fixture", "课程群", sent), dateNotice),
+             new(new("knowledge", "fixture", "课程群", sent), knowledgeNotice)],
+            modelId: model, reasoningEffort: extractionEffort, verifyWithAi: false);
+
+        Assert.Equal(new DateOnly(2026, 11, 22), Assert.Single(result["date"]).Date);
+        Assert.Equal("小王", Assert.Single(AcademicExtractionResult.ProposedKnowledge(result)).Key);
+        Assert.Equal(3, handler.Requests.Count);
+        AssertWire(handler.Requests[0], extractionBudget, dateNotice);
+        AssertWire(handler.Requests[1], reviewBudget, dateNotice);
+        AssertWire(handler.Requests[2], reviewBudget, knowledgeNotice);
+
+        static void AssertWire(CapturedRequest request, int budget, string original)
+        {
+            using var body = JsonDocument.Parse(request.Body);
+            var root = body.RootElement;
+            Assert.Equal(model, root.GetProperty("model").GetString());
+            Assert.Equal(budget > 0, root.GetProperty("enable_thinking").GetBoolean());
+            if (budget > 0) Assert.Equal(budget, root.GetProperty("thinking_budget").GetInt32());
+            else Assert.False(root.TryGetProperty("thinking_budget", out _));
+            Assert.Contains(original, root.GetProperty("messages")[1].GetProperty("content").GetString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void AGenericApiModelKeepsItsOnlyVerifiedReasoningOption()
+    {
+        var options = AcademicAdvancedOptions.Default with { ReviewModel = AcademicReviewModel.LowerEffort };
+        Assert.Equal(("deepseek-chat", "none"), AcademicNoticeExtractor.ReviewModelFor(options, "deepseek-chat", "none"));
     }
 
     [Fact]

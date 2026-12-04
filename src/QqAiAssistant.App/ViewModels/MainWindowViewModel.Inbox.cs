@@ -27,9 +27,11 @@ public sealed partial class MainWindowViewModel
     private bool _suspendSelectionUpdates;
     private GroupOptionViewModel? _activeConversation;
     private CancellationTokenSource? _inboxPageCancellation;
+    private CancellationTokenSource? _inboxMentionCancellation;
+    private IReadOnlyList<InboxMessageViewModel>? _pendingInboxMentionRows;
+    private readonly HashSet<InboxMessageViewModel> _requestedInboxMentionRows = [];
     private string? _inboxOlderCursor;
     private string? _inboxListConversationId;
-    private bool _inboxOlderPagesLoaded;
     private bool _inboxLoading;
     private bool _inboxRefreshPending;
     private bool _isInboxMessageContext;
@@ -101,6 +103,9 @@ public sealed partial class MainWindowViewModel
     public string InboxMonitorBatchPosition => _inboxMonitorBatch is { } batch
         ? $"本批原消息 {batch.AnchorIndex + 1} / {batch.AvailableIds.Length}" : string.Empty;
     internal long InboxPageVersion => _inboxPageVersion;
+    internal InboxMessageViewModel? InboxContextMentionAnchor => _inboxMonitorBatch is { } batch
+        ? InboxTimelineMessages.FirstOrDefault(row => row.MessageId == batch.AvailableIds[batch.AnchorIndex])
+        : InboxTimelineMessages.FirstOrDefault(row => row.IsReferenceTarget);
     public string ConversationCatalogSummary => _liveSession is IConversationDesktopSession &&
         Groups.All(item => !item.HasVerifiedConversation)
         ? $"已缓存 {Groups.Count} 个归档群 · 尚未连接完整通讯录"
@@ -251,13 +256,13 @@ public sealed partial class MainWindowViewModel
             for (var index = 0; index < prependCount; index++)
                 InboxTimelineMessages.Insert(index, chronological[index]);
         }
-        else if (kind == InboxTimelineChangeKind.AppendNewer && InboxTimelineMessages.Count > 0 &&
-            chronological.Length > InboxTimelineMessages.Count &&
-            ReferenceEquals(chronological[0], InboxTimelineMessages[0]) &&
-            ReferenceEquals(chronological[InboxTimelineMessages.Count - 1], InboxTimelineMessages[^1]))
+        else if (kind == InboxTimelineChangeKind.AppendNewer)
         {
-            for (var index = InboxTimelineMessages.Count; index < chronological.Length; index++)
-                InboxTimelineMessages.Add(chronological[index]);
+            // A verified merge keeps every existing row in order, including when
+            // a newly archived message falls between two already visible messages.
+            for (var index = 0; index < chronological.Length; index++)
+                if (index == InboxTimelineMessages.Count || !ReferenceEquals(InboxTimelineMessages[index], chronological[index]))
+                    InboxTimelineMessages.Insert(index, chronological[index]);
         }
         else
         {
@@ -419,7 +424,6 @@ public sealed partial class MainWindowViewModel
                 SetActiveInboxConversation(conversation);
                 IsInboxMode = true;
                 IsInboxMessageContext = false;
-                _inboxOlderPagesLoaded = false;
                 SetWorkspaceNotice(readFailed ? "原消息暂时无法读取，已切换到该会话。" :
                     "本机未找到这条原消息，已打开该会话的最近消息。", isError: false);
                 await LoadInboxPageAsync(older: false);
@@ -440,7 +444,6 @@ public sealed partial class MainWindowViewModel
             // the accepted context page, before its rows can request previews.
             context.ActivateImagePreviews?.Invoke();
             _inboxListConversationId = conversation.GroupId;
-            _inboxOlderPagesLoaded = false;
             _inboxOlderCursor = context.Page.OlderCursor;
             InboxMessageViewModel? target = null;
             foreach (var message in context.Page.Messages.Where(item => item.GroupId == scopeKey)
@@ -623,9 +626,8 @@ public sealed partial class MainWindowViewModel
         _inboxLoading = false;
         LoadOlderInboxCommand?.NotifyCanExecuteChanged();
         RefreshInboxCommand?.NotifyCanExecuteChanged();
-        // A refresh keeps older pages the reader already loaded when the newest page can be
-        // merged without a hidden gap; otherwise it restarts from the newest page.
-        var mergeNewest = !older && !IsInboxMessageContext && _inboxOlderPagesLoaded && InboxMessages.Count != 0 && IsInboxForeground &&
+        // Keep the displayed rows whenever the newest page can be merged without a hidden gap.
+        var mergeNewest = !older && !IsInboxMessageContext && InboxMessages.Count != 0 && IsInboxForeground &&
             ActiveConversation?.GroupId is { } listed && listed == _inboxListConversationId;
         if (!older)
         {
@@ -673,7 +675,6 @@ public sealed partial class MainWindowViewModel
                 foreach (var message in ordered.Where(item => existing.Add(item.MessageId)))
                     InboxMessages.Add(CreateInboxRow(message));
                 _inboxOlderCursor = page.OlderCursor;
-                _inboxOlderPagesLoaded = true;
                 SyncInboxTimeline(InboxTimelineChangeKind.PrependOlder);
             }
             else
@@ -681,9 +682,8 @@ public sealed partial class MainWindowViewModel
                 CanonicalMessage[]? merged = null;
                 if (mergeNewest && session is IInboxWindowCountSession counter && NewMessagesReachingHead(ordered) is { } added)
                 {
-                    // Counted after the page read. Messages are only ever added, so an exact count proves the
-                    // shown window plus this page is every archived message from the oldest shown one on:
-                    // more new messages than a page, or a backfill inside the window, restart instead.
+                    // Check for newly archived rows beyond the overlap with this page.
+                    // A missing oldest anchor or an unexplained count restarts the page.
                     var windowCount = await counter.CountInboxWindowAsync(active.GroupId, InboxMessages[^1].MessageId, token);
                     token.ThrowIfCancellationRequested();
                     if (_disposed || version != _inboxPageVersion || ActiveConversation?.GroupId != active.GroupId) return;
@@ -692,7 +692,9 @@ public sealed partial class MainWindowViewModel
                 if (merged is not null)
                 {
                     InsertNewestFirst(merged);
-                    SyncInboxTimeline(merged.Length > 0 ? InboxTimelineChangeKind.AppendNewer : InboxTimelineChangeKind.Reset);
+                    if (ordered[^1].MessageId == InboxMessages[^1].MessageId)
+                        _inboxOlderCursor = page.OlderCursor;
+                    if (merged.Length > 0) SyncInboxTimeline(InboxTimelineChangeKind.AppendNewer);
                 }
                 else
                 {
@@ -701,7 +703,6 @@ public sealed partial class MainWindowViewModel
                     foreach (var message in ordered.Where(item => seen.Add(item.MessageId)))
                         InboxMessages.Add(CreateInboxRow(message));
                     _inboxOlderCursor = page.OlderCursor;
-                    _inboxOlderPagesLoaded = false;
                     SyncInboxTimeline(InboxTimelineChangeKind.Reset);
                 }
                 _inboxListConversationId = active.GroupId;
@@ -746,7 +747,6 @@ public sealed partial class MainWindowViewModel
         InboxMessages.Clear();
         InboxTimelineMessages.Clear();
         _inboxOlderCursor = null;
-        _inboxOlderPagesLoaded = false;
         _inboxListConversationId = null;
         NotifyInboxChromeState();
     }
@@ -758,15 +758,78 @@ public sealed partial class MainWindowViewModel
         _inboxContextReadPending = false;
         _inboxBatchReadPending = false;
         cancellation?.Cancel();
+
+        var mentions = _inboxMentionCancellation;
+        _inboxMentionCancellation = null;
+        _pendingInboxMentionRows = null;
+        _requestedInboxMentionRows.Clear();
+        mentions?.Cancel();
     }
 
-    /// <summary>The page's messages not shown yet, or null when the page no longer reaches the shown head.</summary>
+    internal void ResolveVisibleInboxMentions(IReadOnlyList<InboxMessageViewModel> rows)
+    {
+        if (_disposed || !IsInboxMode || !IsInboxForeground || _liveSession is not LiveDesktopSession session ||
+            ActiveConversation is not { Kind: ConversationKind.Group } group) return;
+        _pendingInboxMentionRows = rows;
+        if (_inboxMentionCancellation is null)
+            _ = ResolvePendingInboxMentionsAsync(session, group.GroupId, _inboxPageVersion);
+    }
+
+    private async Task ResolvePendingInboxMentionsAsync(LiveDesktopSession session, string scopeKey, long version)
+    {
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        _inboxMentionCancellation = cancellation;
+        var token = cancellation.Token;
+        try
+        {
+            while (_pendingInboxMentionRows is { } visibleRows)
+            {
+                _pendingInboxMentionRows = null;
+                var rows = visibleRows.Where(row => row.HasUnresolvedMentions && InboxTimelineMessages.Contains(row) &&
+                    _requestedInboxMentionRows.Add(row)).ToArray();
+                if (rows.Length == 0) continue;
+                var originals = rows.Select(row => row.Message).ToArray();
+                var resolved = await session.ResolveInboxMentionNamesAsync(scopeKey, originals, token);
+                if (token.IsCancellationRequested || _disposed || version != _inboxPageVersion ||
+                    !IsInboxMode || !IsInboxForeground || ActiveConversation?.GroupId != scopeKey) return;
+
+                var changed = new Dictionary<string, InboxMessageViewModel>(StringComparer.Ordinal);
+                for (var index = 0; index < rows.Length; index++)
+                    if (InboxTimelineMessages.Contains(rows[index]) && rows[index].ApplyMentionDisplayNames(originals[index], resolved[index]))
+                        changed[rows[index].MessageId] = rows[index];
+                if (changed.Count != 0)
+                    foreach (var row in InboxTimelineMessages)
+                        if (row.ReplyQuote is { ReferencedMessageId: { } id } quote && changed.TryGetValue(id, out var target))
+                            quote.ApplyResolved(target);
+            }
+        }
+        catch (Exception) { /* This optional lookup leaves the archived QQ numbers available. */ }
+        finally
+        {
+            if (ReferenceEquals(_inboxMentionCancellation, cancellation))
+                _inboxMentionCancellation = null;
+        }
+    }
+
+    /// <summary>New page rows when the overlap starts at the shown head and stays contiguous.</summary>
     private CanonicalMessage[]? NewMessagesReachingHead(IReadOnlyList<CanonicalMessage> newestFirst)
     {
-        var head = InboxMessages[0].MessageId;
-        if (!newestFirst.Any(item => item.MessageId == head)) return null;
         var existing = InboxMessages.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
-        return newestFirst.Where(item => existing.Add(item.MessageId)).ToArray();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var added = new List<CanonicalMessage>();
+        var shownIndex = 0;
+        foreach (var message in newestFirst)
+        {
+            if (!seen.Add(message.MessageId)) continue;
+            if (!existing.Contains(message.MessageId))
+            {
+                added.Add(message);
+                continue;
+            }
+            if (InboxMessages[shownIndex].MessageId != message.MessageId) return null;
+            shownIndex++;
+        }
+        return shownIndex == 0 ? null : added.ToArray();
     }
 
     private void InsertNewestFirst(IEnumerable<CanonicalMessage> messages)
@@ -793,7 +856,10 @@ public enum InboxTextRunKind
     Badge
 }
 
-public sealed record InboxTextRun(InboxTextRunKind Kind, string Text, Uri? Uri = null);
+public sealed record InboxTextRun(InboxTextRunKind Kind, string Text, Uri? Uri = null)
+{
+    public bool IsCurrentGroupCard { get; init; }
+}
 
 public sealed class InboxReplyQuoteViewModel : ObservableObject
 {
@@ -869,13 +935,13 @@ public sealed class InboxMessageViewModel : ObservableObject
         "#4C7055"  // Botanical Green
     ];
 
-    private readonly CanonicalMessage _message;
+    private CanonicalMessage _message;
     private readonly IReadOnlyList<InboxAttachmentOption> _attachmentOptions;
     private readonly IReadOnlyList<InboxAttachmentOption> _imageAttachments;
     private readonly IReadOnlyList<InboxFileCardViewModel> _fileAttachments;
     private readonly IReadOnlyList<InboxLinkCardViewModel> _linkCards;
     private readonly IReadOnlyList<InboxSpecialCardViewModel> _specialCards;
-    private readonly IReadOnlyList<InboxTextRun> _bodyRuns;
+    private IReadOnlyList<InboxTextRun> _bodyRuns;
     private bool _showDateDivider;
     private bool _isMonitorBatchTarget;
     private string _dateDividerText = string.Empty;
@@ -943,10 +1009,9 @@ public sealed class InboxMessageViewModel : ObservableObject
 
                 case MessageElementKind.Mention:
                 {
-                    var mentionText = SourceTextEncoding.GetVisibleText(element);
                     if (runs.Count > 0 && !runs[^1].Text.EndsWith(' ') && !runs[^1].Text.EndsWith('\n'))
                         runs.Add(new InboxTextRun(InboxTextRunKind.Text, " "));
-                    runs.Add(new InboxTextRun(InboxTextRunKind.Mention, mentionText));
+                    runs.Add(MentionRun(element));
                     break;
                 }
 
@@ -1046,6 +1111,9 @@ public sealed class InboxMessageViewModel : ObservableObject
         ReplyQuote = replyQuote;
     }
 
+    internal CanonicalMessage Message => _message;
+    internal bool HasUnresolvedMentions => IsGroupMessage && _message.Elements.Any(element =>
+        element.QqMentionDisplayName is null && QqMention.TryGetTargetId(element, out var target) && target != QqMention.All);
     public string MessageId => _message.MessageId;
     public string SenderId => _message.SenderId;
     public string SenderDisplayName => _message.SenderDisplayName;
@@ -1066,7 +1134,7 @@ public sealed class InboxMessageViewModel : ObservableObject
     public string FullTimestampText { get; }
     public string Header { get; }
     public string OriginalText => _message.VisibleText;
-    public string CopyableText => _message.VisibleText;
+    public string CopyableText => string.Concat(_message.Elements.Select(QqMention.DisplayText));
     public bool HasBodyText => _message.Elements.Any(item => item.Kind != MessageElementKind.Image);
     public IReadOnlyList<InboxAttachmentOption> AttachmentOptions => _attachmentOptions;
     public IReadOnlyList<InboxAttachmentOption> ImageAttachments => _imageAttachments;
@@ -1101,6 +1169,26 @@ public sealed class InboxMessageViewModel : ObservableObject
             loadedById.TryGetValue(ReplyQuote.ReferencedMessageId, out target);
         ReplyQuote.ApplyResolved(target);
     }
+
+    internal bool ApplyMentionDisplayNames(CanonicalMessage original, CanonicalMessage resolved)
+    {
+        if (ReferenceEquals(original, resolved) || !ReferenceEquals(_message, original) ||
+            resolved.MessageId != original.MessageId || resolved.GroupId != original.GroupId) return false;
+
+        var mentions = resolved.Elements.Where(element => element.Kind == MessageElementKind.Mention).Select(MentionRun).ToArray();
+        if (mentions.Length != _bodyRuns.Count(run => run.Kind == InboxTextRunKind.Mention)) return false;
+        var index = 0;
+        _bodyRuns = _bodyRuns.Select(run => run.Kind == InboxTextRunKind.Mention ? mentions[index++] : run).ToArray();
+        _message = resolved;
+        OnPropertyChanged(nameof(BodyRuns));
+        OnPropertyChanged(nameof(CopyableText));
+        return true;
+    }
+
+    private static InboxTextRun MentionRun(MessageElement element) => new(InboxTextRunKind.Mention, QqMention.DisplayText(element))
+    {
+        IsCurrentGroupCard = element.IsCurrentQqMentionDisplayName
+    };
 
     internal string BuildQuoteSnippet()
     {

@@ -63,9 +63,11 @@ internal sealed partial class AcademicWorkflowController
             await _backgroundWorkersReady.Task.WaitAsync(stop).ConfigureAwait(false);
             while (!stop.IsCancellationRequested)
             {
-                if (!await ProcessCommunityRetryAsync(stop).ConfigureAwait(false)) _communityMediaReadAhead.Clear();
-                await ProcessCommunityAsync(stop).ConfigureAwait(false);
-                await _communityWake.WaitAsync(TimeSpan.FromSeconds(15), stop).ConfigureAwait(false);
+                var retried = await ProcessCommunityRetryAsync(stop).ConfigureAwait(false);
+                if (!retried) _communityMediaReadAhead.Clear();
+                var hasDueRetry = await ProcessCommunityAsync(stop).ConfigureAwait(false);
+                if (!retried && !hasDueRetry)
+                    await _communityWake.WaitAsync(TimeSpan.FromSeconds(15), stop).ConfigureAwait(false);
             }
         }
         catch (OperationCanceledException) when (stop.IsCancellationRequested) { }
@@ -136,24 +138,31 @@ internal sealed partial class AcademicWorkflowController
                 out _, authorizedFromUtc: authorizedFrom, readStandaloneImages: source => ReadingOptionsFor(source).ReadImages);
             var matched = messages.Where(notice => targetIds.Contains(notice.Source.MessageId))
                 .OrderBy(notice => notice.Source.SentAtUtc).ThenBy(notice => notice.Source.MessageId, StringComparer.Ordinal).ToArray();
-            if (matched.Length == 0)
+            var retryNotice = matched.FirstOrDefault(notice => notice.Source.MessageId == retry.Source.MessageId &&
+                notice.Source.SentAtUtc == retry.Source.SentAtUtc);
+            if (retryNotice is null)
             {
                 const string missing = "未在本机归档中找到原消息，本次手动重试已结束。";
                 if (!retry.ManualQueued)
                     store.FailCommunityAttempt([retry.Source], DateTimeOffset.UtcNow);
-                else if (store.CloseMissingCommunityManualRetry(retry))
+                else
+                {
+                    if (!store.CloseMissingCommunityManualRetry(retry)) return false;
                     RecordBatchFailureSafe(store, AcademicProcessingRunMode.Community, batchStartedUtc, group.Id,
                         group.Name, null, [new AcademicNotice(retry.Source, string.Empty)], new InvalidOperationException(missing),
                         triggerReason: triggerReason);
+                }
                 lock (_gate) _communityStatus = retry.ManualQueued ? $"{group.Name}：{missing}" :
                     $"未在本机归档中找到 {group.Name} 该批次的原消息。";
                 return true;
             }
+            if (retryNotice.Text.Length > AcademicNoticeExtractor.MaximumCommunityBatchCharacters)
+                throw new System.IO.InvalidDataException("原消息超过单批整理上限。");
             var overlapLimit = ReadingOptionsFor(matched[0].Source).CommunityOverlapMessages;
             var retryReading = AcademicCommunityReadBatch.Plan(messages, authorizedFrom,
                 messages.Where(item => !targetIds.Contains(item.Source.MessageId)).Select(item => item.Source.MessageId).ToHashSet(StringComparer.Ordinal),
-                _ => overlapLimit).FirstOrDefault();
-            if (retryReading is not null) matched = retryReading.Anchors.ToArray();
+                _ => overlapLimit).First();
+            matched = retryReading.Anchors.ToArray();
             if (!retry.ManualQueued)
             {
                 var exact = await SettleCommunityExactDuplicatesAsync(store, account, authorizationVersion, matched, token);
@@ -177,12 +186,6 @@ internal sealed partial class AcademicWorkflowController
                 }
                 Changed?.Invoke();
             }
-            var firstAnchorTime = matched[0].Source.SentAtUtc;
-            var transcript = retryReading?.Transcript ?? messages
-                .Where(notice => !targetIds.Contains(notice.Source.MessageId) && notice.Source.SentAtUtc <= firstAnchorTime)
-                .OrderBy(notice => notice.Source.SentAtUtc).ThenBy(notice => notice.Source.MessageId, StringComparer.Ordinal)
-                .TakeLast(overlapLimit == AcademicReadingOptions.Unlimited ? 200 : overlapLimit)
-                .ToArray();
             var memory = ReadWorkspaceMemory(_readWorkspaceMemory);
             await RefreshServiceIdentityAsync(store, token);
             model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
@@ -201,10 +204,14 @@ internal sealed partial class AcademicWorkflowController
                         preparedBatch[index] = preparedBatch[index] with
                             { ReadsWebLinks = ReadingOptionsFor(preparedBatch[index].Source).ReadWebLinks };
                     await AttachMediaAsync(account, authorizedFrom, preparedBatch, token, _communityMediaReadAhead).ConfigureAwait(false);
-                    matched = matched.Take(preparedBatch.Count).ToArray();
+                    var originalTranscript = retryReading.Transcript.Concat(matched).ToArray();
+                    if (retryReading.UnpreparedSuffix(matched, preparedBatch.Count) is { } deferred)
+                    {
+                        pendingBatches.Push(deferred);
+                        matched = matched.Take(preparedBatch.Count).ToArray();
+                    }
                     if (retry.ReplacesEarlierResults && preparedBatch.Any(notice => string.IsNullOrWhiteSpace(notice.Text)))
                         throw new System.IO.InvalidDataException("未读到原消息中的可用材料，原事项已保留。");
-                    var originalTranscript = transcript.Concat(preparedBatch).ToArray();
                     var candidates = await ExtractCommunityReadingAsync(model, account, store, preparedBatch, originalTranscript,
                         memory.Text, dynamicMemory,
                         () => UpdateRetryBatch($"模型正在重新通读本批 {preparedBatch.Count:N0} 条消息"), () =>
@@ -226,7 +233,7 @@ internal sealed partial class AcademicWorkflowController
                     {
                         token.ThrowIfCancellationRequested();
                         if (!ReferenceEquals(store, _store) || !store.TryApplyCommunityRetryBatch(
-                            authorizationVersion, group.Id, readEnd, batchResults, preparedBatch, retry.ReplacesEarlierResults)) return true;
+                            authorizationVersion, group.Id, readEnd, batchResults, preparedBatch, retry.ReplacesEarlierResults)) return false;
                         SaveClarificationResults(store, candidates, matched.Select(notice => notice.Source).ToArray());
                         var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
                         var ledgerRun = AcademicProcessingLedgerBuilder.BuildSucceeded(
@@ -256,19 +263,24 @@ internal sealed partial class AcademicWorkflowController
                 }
                 if (!pendingBatches.TryPop(out retryReading)) break;
                 matched = retryReading.Anchors.ToArray();
-                transcript = retryReading.Transcript;
             }
         }
-        catch (OperationCanceledException) when (token.IsCancellationRequested && !stop.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested && !stop.IsCancellationRequested) { return false; }
         catch (Exception error) when (!token.IsCancellationRequested && !stop.IsCancellationRequested)
         {
             try
             {
                 // A preparation failure delays this source without consuming an unstarted model attempt.
                 var held = await ObserveServiceQuotaAsync(store, error, token, dispatchedAccount);
+                var failedAt = DateTimeOffset.UtcNow;
+                var retryAt = held ? null : (error as LocalAiException)?.RetryAtUtc;
+                // A queued manual retry normally remains immediately due until it dispatches.
+                if (!held && retry.ManualQueued && previousAttempts.Length == 0 &&
+                    (retryAt is null || retryAt <= failedAt))
+                    retryAt = failedAt.Add(CommunityRetryPause(1));
                 store.FailCommunityAttempt(previousAttempts.Length > 0 ? preparedBatch.Select(item => item.Source).ToArray() :
                     [preparedBatch.FirstOrDefault()?.Source ?? retry.Source],
-                    DateTimeOffset.UtcNow, held ? null : (error as LocalAiException)?.RetryAtUtc, waitingForAccount: held);
+                    failedAt, retryAt, waitingForAccount: held);
             }
             catch
             {
@@ -307,7 +319,7 @@ internal sealed partial class AcademicWorkflowController
         return true;
     }
 
-    private async Task ProcessCommunityAsync(CancellationToken stop)
+    private async Task<bool> ProcessCommunityAsync(CancellationToken stop)
     {
         CancellationTokenSource? operation = null;
         DateTimeOffset? nextScheduledStart = null;
@@ -327,19 +339,19 @@ internal sealed partial class AcademicWorkflowController
             lock (_gate)
             {
                 if (_disposed || _groupBackgroundRun is not null || _itemRecheckRun is not null || stop.IsCancellationRequested || end < _communityRetryAfter ||
-                    _store is not { } current || _account is not { } active) return;
-                if (current.ReadAcademicServiceHoldUtc(end) is not null) return;
+                    _store is not { } current || _account is not { } active) return false;
+                if (current.ReadAcademicServiceHoldUtc(end) is not null) return false;
                 var schedule = current.ReadCommunitySchedule(end);
                 if (schedule.Cursor is not { } cursor || end <= cursor ||
                     CommunityReadStart(cursor, end, _communityRefreshRequested ? 0 : schedule.IntervalMinutes,
-                        schedule.LastStarted) is not { } dueStart) return;
+                        schedule.LastStarted) is not { } dueStart) return false;
                 var snapshot = current.Snapshot(includeTimetableItems: false);
                 authorizedGroups = snapshot.CommunityGroupIds.ToHashSet(StringComparer.Ordinal);
                 groups = _communityGroups.Where(group => authorizedGroups.Contains(group.Id)).ToArray();
                 if (groups.Length == 0)
                 {
                     _communityRefreshRequested = false;
-                    return;
+                    return false;
                 }
                 store = current;
                 account = active;
@@ -349,7 +361,7 @@ internal sealed partial class AcademicWorkflowController
                 contextStart = CommunityTranscriptStart(start, end, authorizedFrom);
                 authorizationVersion = snapshot.CommunityAuthorizationVersion;
                 _communityMediaReadAhead.SetScopeVersion(_quietWindowRevision, authorizationVersion);
-                if (!current.TryMarkCommunityStarted(authorizationVersion, cursor, end)) return;
+                if (!current.TryMarkCommunityStarted(authorizationVersion, cursor, end)) return false;
                 nextScheduledStart = end.AddMinutes(schedule.IntervalMinutes);
                 wasManualCommunityRefresh = _communityRefreshRequested;
                 _communityRefreshRequested = false;
@@ -369,7 +381,7 @@ internal sealed partial class AcademicWorkflowController
             {
                 token.ThrowIfCancellationRequested();
                 if (!ReferenceEquals(store, _store) || !store.RegisterCommunityWindow(authorizationVersion, start, end,
-                        notices.Select(item => item.Source).ToArray(), advanceCursor: skippedGroups == 0)) return;
+                        notices.Select(item => item.Source).ToArray(), advanceCursor: skippedGroups == 0)) return false;
             }
             var succeededIds = store.ReadCommunityCompletedOrWaiting(DateTimeOffset.UtcNow).ToHashSet(StringComparer.Ordinal);
             var settled = await SettleCommunityExactDuplicatesAsync(store, account, authorizationVersion,
@@ -420,9 +432,12 @@ internal sealed partial class AcademicWorkflowController
                         preparedBatch[index] = preparedBatch[index] with
                             { ReadsWebLinks = ReadingOptionsFor(preparedBatch[index].Source).ReadWebLinks };
                     await AttachMediaAsync(account, authorizedFrom, preparedBatch, token, _communityMediaReadAhead).ConfigureAwait(false);
-                    // Only the first visual-budget part is started here. Every other source was durably
-                    // registered above and remains uncharged for the next pass, even if this part fails.
-                    batch = batch.Take(preparedBatch.Count).ToArray();
+                    if (reading.UnpreparedSuffix(batch, preparedBatch.Count) is { } deferred)
+                    {
+                        pendingBatches.Push(deferred);
+                        totalBatches++;
+                        batch = batch.Take(preparedBatch.Count).ToArray();
+                    }
                     var originalTranscript = reading.Transcript.Concat(reading.Anchors).ToArray();
                     var candidates = await ExtractCommunityReadingAsync(model, account, store, preparedBatch, originalTranscript,
                         memory.Text, dynamicMemory,
@@ -445,7 +460,7 @@ internal sealed partial class AcademicWorkflowController
                     {
                         token.ThrowIfCancellationRequested();
                         if (!ReferenceEquals(store, _store) || !store.TryApplyCommunityRetryBatch(
-                            authorizationVersion, batch[0].Source.GroupId, end, batchResults, preparedBatch)) return;
+                            authorizationVersion, batch[0].Source.GroupId, end, batchResults, preparedBatch)) return false;
                         SaveClarificationResults(store, candidates,
                             batch.Select(notice => notice.Source).ToArray());
                         if (preparedBatch.Count > 0)
@@ -515,6 +530,7 @@ internal sealed partial class AcademicWorkflowController
             }
 
             var windowSummarized = false;
+            var hasDueRetry = false;
             lock (_gate)
             {
                 token.ThrowIfCancellationRequested();
@@ -532,6 +548,9 @@ internal sealed partial class AcademicWorkflowController
                 {
                     var unfinished = store.ReadUnfinishedCommunityCount(end);
                     windowSummarized = unfinished == 0;
+                    var now = DateTimeOffset.UtcNow;
+                    hasDueRetry = unfinished > 0 && now >= _communityRetryAfter &&
+                        store.ReadDueCommunityAttempt(now, groups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal)) is not null;
                     _communityFailures = 0;
                     SignalLearning();
                     _communityStatus = CommunityProgressText(unfinished == 0 ? "本轮定时整理已完成" : "本轮消息已保存", notices.Length, totalBatches,
@@ -544,6 +563,7 @@ internal sealed partial class AcademicWorkflowController
             }
             // Every authorized group was read for the whole window, so all of them are summarized up to its end.
             if (windowSummarized) _session.MarkConversationsSummarized(account, groups.Select(group => (group.Id, end)));
+            return hasDueRetry;
 
             void ReportProgress()
             {
@@ -572,6 +592,7 @@ internal sealed partial class AcademicWorkflowController
                 }
             }
             if (operation is null && !stop.IsCancellationRequested) Changed?.Invoke();
+            return false;
         }
         finally
         {
@@ -623,7 +644,6 @@ internal sealed partial class AcademicWorkflowController
         IReadOnlyList<AcademicNotice> originalTranscript, string? workspaceMemory, string? dynamicMemory,
         Action reportReading, Action beginAttempt, CancellationToken token)
     {
-        var bound = new Dictionary<string, List<AcademicNotice>>(StringComparer.Ordinal);
         var verification = VerificationOptionsFor(preparedBatch[0].Source);
         using var checks = UseChecksOf(model, preparedBatch[0].Source);
         reportReading();
@@ -633,17 +653,13 @@ internal sealed partial class AcademicWorkflowController
                     part => model.Extractor.ExtractCommunityChronologicalAsync(part,
                         part.All(item => item.Context is null) ? originalTranscript : SupplementCommunityTranscript(part, originalTranscript),
                         token, workspaceMemory, dynamicMemory, model.ModelId, model.ReasoningEffort,
-                        (id, sources) =>
-                        {
-                            if (!bound.TryGetValue(id, out var all)) bound[id] = all = [];
-                            all.AddRange(sources);
-                        },
                         verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi),
-                    token, includeRelatedGroups: false), token), beforeFirstDispatch: beginAttempt).ConfigureAwait(false);
+                    token, includeRelatedGroups: false, maximumConcurrentTurns: model.Extractor.MaximumConcurrentAuxiliaryTurns),
+                token), beforeFirstDispatch: beginAttempt).ConfigureAwait(false);
         for (var index = 0; index < preparedBatch.Count; index++)
         {
             var notice = preparedBatch[index];
-            if (bound.TryGetValue(notice.Source.MessageId, out var sources))
+            if (AcademicExtractionResult.BoundContext(candidates, notice.Source.MessageId) is { } sources)
                 preparedBatch[index] = notice with { Context = sources.Concat(notice.Context ?? [])
                     .OrderBy(item => item.IsBackgroundOnlyContext)
                     .DistinctBy(item => (item.Source.MessageId, item.LinkedMaterial)).ToArray() };

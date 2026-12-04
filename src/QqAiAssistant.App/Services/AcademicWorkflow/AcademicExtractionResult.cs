@@ -13,6 +13,9 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     internal List<AcademicKnowledgeProposal> Knowledge { get; } = [];
     /// <summary>The model's per-notice lookup request (the lookup object, or the older lookup_terms as a search).</summary>
     internal Dictionary<string, AcademicLookupRequest> Lookups { get; } = new(StringComparer.Ordinal);
+    internal Dictionary<string, IReadOnlyList<AcademicNotice>> BoundEvidence { get; } = new(StringComparer.Ordinal);
+    internal delegate Task FinalizeNotices(AcademicExtractionResult result, IReadOnlySet<string> messageIds, CancellationToken token);
+    internal Dictionary<string, FinalizeNotices> PendingFinalizations { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, string> BackgroundQuotes { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, string> DecisionReasons { get; } = new(StringComparer.Ordinal);
     internal Dictionary<string, string> RejectedRuleIds { get; } = new(StringComparer.Ordinal);
@@ -72,6 +75,8 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         this[messageId] = [];
         BackgroundQuotes.Remove(messageId);
         Lookups.Remove(messageId);
+        BoundEvidence.Remove(messageId);
+        PendingFinalizations.Remove(messageId);
         DecisionReasons.Remove(messageId);
         RejectedRuleIds.Remove(messageId);
         CardTextNotes.Remove(messageId);
@@ -112,6 +117,7 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
             this[messageId] = repaired[messageId];
             CopyEntry(BackgroundQuotes, repaired.BackgroundQuotes, messageId);
             CopyEntry(Lookups, repaired.Lookups, messageId);
+            CopyEntry(BoundEvidence, repaired.BoundEvidence, messageId);
             CopyEntry(DecisionReasons, repaired.DecisionReasons, messageId);
             CopyEntry(RejectedRuleIds, repaired.RejectedRuleIds, messageId);
             CopyEntry(NewFragments, repaired.NewFragments, messageId);
@@ -130,6 +136,10 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
 
     internal static AcademicLookupRequest? RequestedLookup(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
         result is AcademicExtractionResult extraction ? extraction.Lookups.GetValueOrDefault(id) : null;
+
+    internal static IReadOnlyList<AcademicNotice>? BoundContext(
+        IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
+        result is AcademicExtractionResult extraction ? extraction.BoundEvidence.GetValueOrDefault(id) : null;
 
     internal static string? BackgroundEvidence(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result, string id) =>
         result is AcademicExtractionResult extraction && result.GetValueOrDefault(id) is { Count: 0 }
@@ -165,6 +175,111 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
     internal static IReadOnlyList<AcademicKnowledgeProposal> ProposedKnowledge(
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> result) =>
         result is AcademicExtractionResult extraction ? extraction.Knowledge.Where(proposal => proposal.Accepted).ToArray() : [];
+
+    internal AcademicExtractionResult CaptureNotice(string messageId)
+    {
+        var copy = new AcademicExtractionResult { RawModelOutput = RawModelOutput };
+        copy.RestoreNotice(messageId, this);
+        return copy;
+    }
+
+    // Restore the notice's evidence and decisions without rolling back the processing run's usage or counters.
+    internal void RestoreNotice(string messageId, AcademicExtractionResult source)
+    {
+        Forget(messageId);
+        CopyNoticeFields(source, messageId, source[messageId]);
+        Clarifications.AddRange(source.Clarifications.Where(item => item.Source.MessageId == messageId));
+        ClarificationResolutions.AddRange(source.ClarificationResolutions.Where(item => item.Source.MessageId == messageId));
+        Knowledge.AddRange(source.Knowledge.Where(item => item.Source.MessageId == messageId));
+        if (Count == 1) RawModelOutput = source.RawModelOutput;
+    }
+
+    internal async Task FinishDeferredAsync(CancellationToken token, AcademicExtractionResult? work = null)
+    {
+        token.ThrowIfCancellationRequested();
+        foreach (var pending in PendingFinalizations.GroupBy(pair => pair.Value, pair => pair.Key).ToArray())
+        {
+            token.ThrowIfCancellationRequested();
+            var ids = pending.ToHashSet(StringComparer.Ordinal);
+            var completed = await FinalizeSelectionAsync(ids, pending.Key, token, includeEarlierUsage: work is null)
+                .ConfigureAwait(false);
+            work?.AddFinalizationUsage(completed);
+            foreach (var id in ids) PendingFinalizations.Remove(id);
+        }
+    }
+
+    internal async Task<AcademicExtractionResult> FinalizeSelectionAsync(IReadOnlySet<string> ids, FinalizeNotices finalize,
+        CancellationToken token, bool includeEarlierUsage = true)
+    {
+        var selected = new AcademicExtractionResult();
+        foreach (var id in ids) selected[id] = this[id];
+        selected.Knowledge.AddRange(Knowledge.Where(proposal => ids.Contains(proposal.Source.MessageId)));
+        try { await finalize(selected, ids, token).ConfigureAwait(false); }
+        catch (Exception error)
+        {
+            if (includeEarlierUsage) AcademicNoticeExtractor.IncludeEarlierReplyUsage(error, TokenUsage);
+            throw;
+        }
+        token.ThrowIfCancellationRequested();
+        foreach (var id in ids)
+        {
+            if (selected.Failures.TryGetValue(id, out var failure))
+            {
+                Forget(id);
+                Failures[id] = failure;
+            }
+            else this[id] = selected[id];
+            if (selected.CardTextNotes.TryGetValue(id, out var note)) CardTextNotes[id] = note;
+        }
+        Knowledge.RemoveAll(proposal => ids.Contains(proposal.Source.MessageId));
+        Knowledge.AddRange(selected.Knowledge);
+        AddFinalizationUsage(selected);
+        return selected;
+    }
+
+    private void AddFinalizationUsage(AcademicExtractionResult completed)
+    {
+        TokenUsage = AcademicRunTokenUsage.Sum(TokenUsage, completed.TokenUsage);
+        Composition = AcademicRequestComposition.Sum(Composition, completed.Composition);
+        ReviewRequestCount += completed.ReviewRequestCount;
+    }
+
+    internal static AcademicExtractionResult CombineNoticeSegments(string messageId,
+        IReadOnlyList<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> segments)
+    {
+        var result = Combine();
+        if (!result.Failures.ContainsKey(messageId) && segments.OfType<AcademicExtractionResult>()
+            .Any(segment => segment.PendingFinalizations.ContainsKey(messageId)))
+        {
+            result.PendingFinalizations[messageId] = async (target, _, token) =>
+            {
+                try
+                {
+                    foreach (var segment in segments.OfType<AcademicExtractionResult>())
+                        await segment.FinishDeferredAsync(token, target).ConfigureAwait(false);
+                }
+                catch (Exception error)
+                {
+                    // The combined result already accounts for every original segment request.
+                    AcademicNoticeExtractor.IncludeEarlierReplyUsage(error, target.TokenUsage);
+                    throw;
+                }
+                var finalized = Combine();
+                target[messageId] = finalized[messageId];
+                target.Knowledge.Clear();
+                target.Knowledge.AddRange(finalized.Knowledge);
+                if (finalized.Failures.TryGetValue(messageId, out var failure)) target.Failures[messageId] = failure;
+            };
+        }
+        return result;
+
+        AcademicExtractionResult Combine()
+        {
+            var combined = new AcademicExtractionResult { [messageId] = [] };
+            foreach (var segment in segments) combined.AddNoticeSegment(messageId, segment);
+            return combined;
+        }
+    }
 
     internal void AddNoticeSegment(string messageId, IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> segment)
     {
@@ -236,33 +351,49 @@ internal sealed class AcademicExtractionResult : Dictionary<string, IReadOnlyLis
         merged.ClarificationResolutions.AddRange(Resolutions(first).Where(resolution =>
             first.ContainsKey(resolution.Source.MessageId) && !second.ContainsKey(resolution.Source.MessageId)));
         merged.ClarificationResolutions.AddRange(Resolutions(second).Where(resolution => second.ContainsKey(resolution.Source.MessageId)));
-        merged.Knowledge.AddRange(ProposedKnowledge(first).Where(proposal =>
+        merged.Knowledge.AddRange(SelectedKnowledge(first).Where(proposal =>
             first.ContainsKey(proposal.Source.MessageId) && !second.ContainsKey(proposal.Source.MessageId)));
-        merged.Knowledge.AddRange(ProposedKnowledge(second).Where(proposal => second.ContainsKey(proposal.Source.MessageId)));
+        merged.Knowledge.AddRange(SelectedKnowledge(second).Where(proposal => second.ContainsKey(proposal.Source.MessageId)));
         return merged;
+
+        static IEnumerable<AcademicKnowledgeProposal> SelectedKnowledge(
+            IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> source) =>
+            source is AcademicExtractionResult extraction
+                ? extraction.Knowledge.Where(proposal => proposal.Accepted ||
+                    extraction.PendingFinalizations.ContainsKey(proposal.Source.MessageId))
+                : [];
 
         void Copy(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> source)
         {
             foreach (var (messageId, candidates) in source)
-            {
-                merged[messageId] = candidates;
-                if (BackgroundEvidence(source, messageId) is { } quote) merged.BackgroundQuotes[messageId] = quote;
-                else merged.BackgroundQuotes.Remove(messageId);
-                if (RequestedLookup(source, messageId) is { } lookup) merged.Lookups[messageId] = lookup;
-                else merged.Lookups.Remove(messageId);
-                if (DecisionReason(source, messageId) is { } reason) merged.DecisionReasons[messageId] = reason;
-                else merged.DecisionReasons.Remove(messageId);
-                if (RejectedRuleId(source, messageId) is { } ruleId) merged.RejectedRuleIds[messageId] = ruleId;
-                else merged.RejectedRuleIds.Remove(messageId);
-                if (CardTextNote(source, messageId) is { } note) merged.CardTextNotes[messageId] = note;
-                else merged.CardTextNotes.Remove(messageId);
-                if (FailedNotices(source).TryGetValue(messageId, out var failure)) merged.Failures[messageId] = failure;
-                else merged.Failures.Remove(messageId);
-                if (LeftFragments(source).TryGetValue(messageId, out var fragment)) merged.NewFragments[messageId] = fragment;
-                else merged.NewFragments.Remove(messageId);
-                if (CompletedFragments(source).TryGetValue(messageId, out var completed)) merged.ResolvedFragments[messageId] = completed;
-                else merged.ResolvedFragments.Remove(messageId);
-            }
+                merged.CopyNoticeFields(source, messageId, candidates);
         }
+    }
+
+    private void CopyNoticeFields(IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> source, string messageId,
+        IReadOnlyList<AcademicCandidate> candidates)
+    {
+        this[messageId] = candidates;
+        if (BackgroundEvidence(source, messageId) is { } quote) BackgroundQuotes[messageId] = quote;
+        else BackgroundQuotes.Remove(messageId);
+        if (RequestedLookup(source, messageId) is { } lookup) Lookups[messageId] = lookup;
+        else Lookups.Remove(messageId);
+        if (BoundContext(source, messageId) is { } bound) BoundEvidence[messageId] = bound;
+        else BoundEvidence.Remove(messageId);
+        if (source is AcademicExtractionResult extraction && extraction.PendingFinalizations.TryGetValue(messageId, out var finalize))
+            PendingFinalizations[messageId] = finalize;
+        else PendingFinalizations.Remove(messageId);
+        if (DecisionReason(source, messageId) is { } reason) DecisionReasons[messageId] = reason;
+        else DecisionReasons.Remove(messageId);
+        if (RejectedRuleId(source, messageId) is { } ruleId) RejectedRuleIds[messageId] = ruleId;
+        else RejectedRuleIds.Remove(messageId);
+        if (CardTextNote(source, messageId) is { } note) CardTextNotes[messageId] = note;
+        else CardTextNotes.Remove(messageId);
+        if (FailedNotices(source).TryGetValue(messageId, out var failure)) Failures[messageId] = failure;
+        else Failures.Remove(messageId);
+        if (LeftFragments(source).TryGetValue(messageId, out var fragment)) NewFragments[messageId] = fragment;
+        else NewFragments.Remove(messageId);
+        if (CompletedFragments(source).TryGetValue(messageId, out var completed)) ResolvedFragments[messageId] = completed;
+        else ResolvedFragments.Remove(messageId);
     }
 }

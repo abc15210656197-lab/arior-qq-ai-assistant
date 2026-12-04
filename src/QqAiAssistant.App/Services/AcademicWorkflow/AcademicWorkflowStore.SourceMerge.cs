@@ -13,7 +13,8 @@ public sealed partial class AcademicWorkflowStore
             item.Sources.Count != 0 && item.Sources.All(source => authorized.Contains(source.GroupId))) &&
         CandidateScheduleEvidence(item.Value).All(evidence => authorized.Contains(evidence.Source.GroupId));
 
-    private bool TryMergeModelMatchedSource(List<AcademicItem> items, AcademicItem incoming, DateTimeOffset now)
+    private bool TryMergeModelMatchedSource(List<AcademicItem> items, AcademicItem incoming, DateTimeOffset now,
+        Action<AcademicRepostProof>? recordRepost = null)
     {
         if (TryAttachDeclinedRegistrationSource(items, incoming, now)) return true;
         if (TryAttachConfirmedCalendarCancellation(items, incoming)) return true;
@@ -27,6 +28,13 @@ public sealed partial class AcademicWorkflowStore
         var authorized = LearningGroups(_state);
         if (!authorized.Contains(source.GroupId) || ProjectAuthorizedItem(stored, authorized) is not { } visible ||
             !IsSavedComparisonItem(visible, authorized)) return TryIntegrateRescheduledUserTime(items, incoming, now);
+        if (visible.Sources.Count == stored.Sources.Count &&
+            RecordRepeatedAnnouncement(stored, next, source, authorized, now) is { } repeated)
+        {
+            items[index] = repeated.Item;
+            recordRepost?.Invoke(repeated.Proof);
+            return true;
+        }
         // A task can refer to an existing signup without claiming its primary deadline or venue.
         var signupFollowUp = previous is { Kind: AcademicItemKind.Task, Registration: not null } &&
             next is { Kind: AcademicItemKind.Task, Registration: null, DateRole: not AcademicDateRole.Deadline,

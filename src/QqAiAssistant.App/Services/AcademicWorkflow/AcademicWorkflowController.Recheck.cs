@@ -125,7 +125,8 @@ internal sealed partial class AcademicWorkflowController
             var verification = VerificationOptionsFor(batch.Source);
             using var checks = UseChecksOf(model, batch.Source);
             var extracted = await ExtractWithContextExpansionAsync(account, store, notices,
-                part => ExtractSavedNoticesAsync(part, token, memory.Text, dynamicMemory, model, verification), token).ConfigureAwait(false);
+                part => ExtractSavedNoticesAsync(part, token, memory.Text, dynamicMemory, model, verification), token,
+                maximumConcurrentTurns: model.Extractor.MaximumConcurrentAuxiliaryTurns).ConfigureAwait(false);
             var (selectedBatch, match) = MatchSingleItemRecheck(batch, itemId, extracted.GetValueOrDefault(batch.Source.MessageId) ?? []);
             lock (_gate)
             {

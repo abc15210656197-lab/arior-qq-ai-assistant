@@ -84,6 +84,109 @@ public sealed class AcademicContextExpansionTests
         }
     }
 
+    [Theory]
+    [InlineData("official", true)]
+    [InlineData("community", true)]
+    [InlineData("chronological", true)]
+    [InlineData("official", false)]
+    public async Task TheRetainedLookupVersionSettlesItsKnowledgeOnce(string mode, bool limitReread)
+    {
+        const string original = "老地方，就是仙二201。以后作业都交到老地方。";
+        const string earlier = "这份名单是往年的。";
+        const string draft = """
+            [{"source":"m1","disposition":"background","decision_reason":"说明交作业的地方。","items":[],
+              "lookup":{"complete":false,"missing":["reference"],"direction":"earlier"},
+              "knowledge":[{"kind":"person","scope":"group","key":"小王","text":"助教小王负责收作业","evidence":"以后作业都交到老地方"}]}]
+            """;
+        const string verdict = """[{"id":"k1","consistent":true}]""";
+        var reread = draft.Replace("助教小王负责收作业", "组长小王负责收作业", StringComparison.Ordinal);
+        var client = new Client([draft, reread, verdict], limitReread ? 2 : 0);
+        var extractor = new AcademicNoticeExtractor(client, null, reviewSchedules: true);
+        var notice = Notice(mode != "official") with { Text = original };
+        var notices = new List<AcademicNotice> { notice };
+
+        var result = await AcademicContextExpansion.RunAsync(notices, part => mode switch
+        {
+            "official" => extractor.ExtractAsync(part, verifyWithAi: false),
+            "community" => extractor.ExtractCommunityAsync(part, verifyWithAi: false),
+            _ => extractor.ExtractCommunityChronologicalAsync(part, [], default, null, null,
+                LocalAiDefaults.PreferredModelId, LocalAiDefaults.ReasoningEffort, (_, _) => { }, verifyWithAi: false)
+        }, (anchor, _, _) =>
+        {
+            Assert.Single(client.Requests);
+            return Task.FromResult<AcademicNotice?>(anchor with { Context = [History() with { Text = earlier }] });
+        }, default);
+
+        Assert.Equal(3, client.Requests.Count);
+        Assert.False(client.Requests[1].IsKnowledgeReading);
+        var review = client.Requests[2];
+        Assert.StartsWith(AcademicKnowledgeReview.Instruction, review.Question, StringComparison.Ordinal);
+        Assert.Contains(original, review.Question, StringComparison.Ordinal);
+        Assert.DoesNotContain(earlier, review.Question, StringComparison.Ordinal);
+        var retained = Assert.Single(AcademicExtractionResult.ProposedKnowledge(result));
+        Assert.Equal(limitReread ? "助教小王负责收作业" : "组长小王负责收作业", retained.Text);
+        Assert.Equal(notice.Source, retained.Source);
+        Assert.Empty(Assert.IsType<AcademicExtractionResult>(result).PendingFinalizations);
+        Assert.Equal(1, AcademicExtractionResult.TotalReviewRequests(result));
+    }
+
+    [Theory]
+    [InlineData("official")]
+    [InlineData("community")]
+    [InlineData("chronological")]
+    public async Task FinalLookupAndIntermediateReviewFailuresRestoreAndReviewTheOriginalVersion(string mode)
+    {
+        const string original = "老地方，就是仙二201。以后作业都交到老地方。";
+        const string firstDraft = """
+            [{"source":"m1","disposition":"background","decision_reason":"原消息说明交作业地点。","items":[],
+              "lookup":{"complete":false,"missing":["reference"],"direction":"earlier"},
+              "knowledge":[{"kind":"person","scope":"group","key":"小王","text":"助教小王负责收作业","evidence":"以后作业都交到老地方"}]}]
+            """;
+        var secondDraft = firstDraft.Replace("原消息说明交作业地点。", "补查后的说明。", StringComparison.Ordinal)
+            .Replace("助教小王负责收作业", "组长小王负责收作业", StringComparison.Ordinal);
+        var client = new Client([firstDraft, secondDraft, "", "invalid review", """[{"id":"k1","consistent":true}]"""],
+            limitedRequest: 3, reportUsage: true);
+        var extractor = new AcademicNoticeExtractor(client, null, reviewSchedules: true);
+        var notice = Notice(mode != "official") with { Text = original };
+        var notices = new List<AcademicNotice> { notice };
+        var counters = new AcademicLookupCounters();
+        var originalBinding = History();
+
+        var result = await AcademicContextExpansion.RunAsync(notices, Extract, (anchor, request, _) =>
+        {
+            Assert.Equal(request.Round, client.Requests.Count);
+            var context = History() with { Source = History().Source with { MessageId = $"history-{request.Round}" } };
+            return Task.FromResult<AcademicNotice?>(anchor with { Context = (anchor.Context ?? []).Append(context).ToArray() });
+        }, default, limits: _ => new(2, 8), counters: counters);
+
+        Assert.Equal(2, counters.Rounds);
+        Assert.Equal(5, client.Requests.Count);
+        Assert.All(client.Requests.Take(3), request => Assert.False(request.IsKnowledgeReading));
+        Assert.Contains("组长小王", client.Requests[3].Question, StringComparison.Ordinal);
+        Assert.Contains("助教小王", client.Requests[4].Question, StringComparison.Ordinal);
+        Assert.Same(notice, Assert.Single(notices));
+        Assert.Equal("原消息说明交作业地点。", AcademicExtractionResult.DecisionReason(result, notice.Source.MessageId));
+        Assert.Equal("助教小王负责收作业", Assert.Single(AcademicExtractionResult.ProposedKnowledge(result)).Text);
+        if (mode == "chronological")
+            Assert.Same(originalBinding, Assert.Single(AcademicExtractionResult.BoundContext(result, notice.Source.MessageId)!));
+        Assert.Empty(AcademicExtractionResult.FailedNotices(result));
+        Assert.Empty(Assert.IsType<AcademicExtractionResult>(result).PendingFinalizations);
+        var usage = Assert.IsType<AcademicRunTokenUsage>(AcademicExtractionResult.Usage(result));
+        Assert.Equal(5, usage.Requests);
+        Assert.Equal(10L, usage.InputTokens);
+        Assert.Equal(5L, usage.OutputTokens);
+
+        async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> Extract(IReadOnlyList<AcademicNotice> part)
+        {
+            if (mode == "official") return await extractor.ExtractAsync(part, acceptPartialResults: true, verifyWithAi: false);
+            if (mode == "community") return await extractor.ExtractCommunityAsync(part, verifyWithAi: false);
+            var extracted = Assert.IsType<AcademicExtractionResult>(await extractor.ExtractCommunityChronologicalAsync(part, [],
+                default, null, null, LocalAiDefaults.PreferredModelId, LocalAiDefaults.ReasoningEffort, verifyWithAi: false));
+            extracted.BoundEvidence[notice.Source.MessageId] = Assert.Single(part).Context ?? [originalBinding];
+            return extracted;
+        }
+    }
+
     [Fact]
     public async Task ConflictingSupplementKeepsTheNewModelProposalForUserReview()
     {
@@ -344,15 +447,22 @@ public sealed class AcademicContextExpansionTests
         else Assert.Null(candidate.ScheduleEvidence);
     }
 
-    private sealed class Client(IReadOnlyList<string> replies) : ILocalAiClient
+    private sealed class Client(IReadOnlyList<string> replies, int limitedRequest = 0, bool reportUsage = false) : ILocalAiClient
     {
         internal List<AiRequest> Requests { get; } = [];
         public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
             Requests.Add(request);
+            var usage = reportUsage ? new AiTokenUsage(2, 1, 3) : null;
+            if (Requests.Count == limitedRequest)
+            {
+                var error = new LocalAiException("rate_limited", "synthetic reread limit");
+                AcademicNoticeExtractor.IncludeEarlierReplyUsage(error, AcademicRunTokenUsage.From(usage));
+                throw error;
+            }
             if (Requests.Count > replies.Count) throw new LocalAiException("timeout", "synthetic supplement failure");
-            return Task.FromResult(new AiCompletion(replies[Requests.Count - 1], AiCompletionStatus.Completed, "stop"));
+            return Task.FromResult(new AiCompletion(replies[Requests.Count - 1], AiCompletionStatus.Completed, "stop") { Usage = usage });
         }
     }
 }

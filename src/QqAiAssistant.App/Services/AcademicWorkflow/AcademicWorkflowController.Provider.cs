@@ -97,30 +97,34 @@ internal sealed partial class AcademicWorkflowController
             return new(_client, _extractor, settings.SummaryModelId, settings.SummaryReasoningEffort, "OpenAI Codex")
                 { Advanced = settings.Advanced };
         }
-        // The review model choice lists the Codex models; with 阿里云千问 the review keeps the summary model.
-        var qwenOptions = settings.Advanced with { ReviewModel = AcademicReviewModel.SameAsSummary, ReviewModelId = null };
+        var qwenOptions = WithApiCompatibleReview(settings.Advanced);
         return new(selection.Client, new(selection.Client, _materialReader, reviewSchedules: true) { Options = qwenOptions },
-            selection.ModelId, selection.ReasoningEffort, "阿里云千问") { Advanced = settings.Advanced, KeepsReviewModel = true };
+            selection.ModelId, selection.ReasoningEffort, "阿里云千问") { Advanced = settings.Advanced, UsesApiProvider = true };
     }
 
     /// <summary>
     /// Extractions started from here follow the checks of the rule group that reads <paramref name="source"/> until the
     /// result is disposed. A group without its own checks keeps the account-wide values saved before checks moved to
-    /// rule groups; with 阿里云千问 the review keeps the summary model whatever the group chose.
+    /// rule groups. API reviews support the group's effort choice on the summary model.
     /// </summary>
     private IDisposable UseChecksOf(AcademicSummaryModel model, AcademicSource source)
     {
         var checks = ReadingOptionsFor(source).Checks ?? AcademicRuleChecks.From(model.Advanced);
-        if (model.KeepsReviewModel) checks = checks with { ReviewModel = AcademicReviewModel.SameAsSummary, ReviewModelId = null };
-        return AcademicNoticeExtractor.UseBatchOptions(model.Advanced.WithChecks(checks));
+        var options = model.Advanced.WithChecks(checks);
+        return AcademicNoticeExtractor.UseBatchOptions(model.UsesApiProvider ? WithApiCompatibleReview(options) : options);
     }
+
+    // The separate review picker lists Codex models, which cannot be sent to the API connection.
+    internal static AcademicAdvancedOptions WithApiCompatibleReview(AcademicAdvancedOptions options) =>
+        options.ReviewModel == AcademicReviewModel.Separate
+            ? options with { ReviewModel = AcademicReviewModel.SameAsSummary, ReviewModelId = null }
+            : options;
 
     private sealed record AcademicSummaryModel(ILocalAiClient Client, AcademicNoticeExtractor Extractor,
         string ModelId, string ReasoningEffort, string ProviderLabel)
     {
         /// <summary>The account-wide advanced options this cycle read.</summary>
         internal AcademicAdvancedOptions Advanced { get; init; } = AcademicAdvancedOptions.Default;
-        /// <summary>Whether the review keeps the summary model whatever a rule group chose (阿里云千问).</summary>
-        internal bool KeepsReviewModel { get; init; }
+        internal bool UsesApiProvider { get; init; }
     }
 }

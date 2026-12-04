@@ -60,6 +60,7 @@ public sealed partial class AcademicWorkflowStore
                 FollowUp = new(r.FollowUp.Previous is { } previous && Allowed(previous.Source) ? previous : null,
                     r.FollowUp.Current, null, null),
                 ExactDuplicateOf = r.ExactDuplicateOf is { } match && Allowed(match) ? match : null,
+                RepostProof = r.ExactDuplicateOf is { } originalSource && Allowed(originalSource) ? r.RepostProof : AcademicRepostProof.None,
                 IsDuplicateMatchRestricted = r.IsExactDuplicate && (r.ExactDuplicateOf is null || !Allowed(r.ExactDuplicateOf))
             }).ToArray();
         return new(item.Id, safe, item.Status, sources, item.IsCompleted, item.IsManual,

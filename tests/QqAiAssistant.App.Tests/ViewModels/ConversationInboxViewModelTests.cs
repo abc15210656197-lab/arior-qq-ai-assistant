@@ -222,6 +222,41 @@ public sealed class ConversationInboxViewModelTests
     }
 
     [Fact]
+    public async Task LatestPageRefreshAddsRowsToBothListsWithoutRecreatingTheFirstPage()
+    {
+        var session = new InboxSession();
+        var identity = session.Catalog[3].Conversation!.Identity;
+        var archive = Enumerable.Range(1, 4).Select(minute => Message(identity, $"m{minute}", Start.AddMinutes(minute))).ToList();
+        session.Page = PagedArchive(archive, pageSize: 3);
+        session.WindowCount = WindowCount(archive);
+        using var vm = Create(session);
+        session.EmitCatalog(WithArchivedCount(session, archive.Count));
+        vm.ActiveConversation = vm.Groups[3];
+        await vm.InboxRefreshTask;
+        var originalRows = vm.InboxMessages.ToArray();
+        var inboxChanges = new List<System.Collections.Specialized.NotifyCollectionChangedAction>();
+        var timelineChanges = new List<System.Collections.Specialized.NotifyCollectionChangedAction>();
+        vm.InboxMessages.CollectionChanged += (_, args) => inboxChanges.Add(args.Action);
+        vm.InboxTimelineMessages.CollectionChanged += (_, args) => timelineChanges.Add(args.Action);
+
+        archive.Add(Message(identity, "m5", Start.AddMinutes(5)));
+        session.EmitCatalog(WithArchivedCount(session, archive.Count));
+        await vm.InboxRefreshTask;
+
+        Assert.Equal(new[] { "m5", "m4", "m3", "m2" }, NativeIds(vm, identity));
+        Assert.Equal(originalRows, vm.InboxMessages.Skip(1));
+        Assert.Equal(originalRows.Reverse(), vm.InboxTimelineMessages.Take(3));
+        Assert.Equal(System.Collections.Specialized.NotifyCollectionChangedAction.Add, Assert.Single(inboxChanges));
+        Assert.Equal(System.Collections.Specialized.NotifyCollectionChangedAction.Add, Assert.Single(timelineChanges));
+        Assert.True(vm.LoadOlderInboxCommand.CanExecute(null));
+
+        vm.RefreshInboxCommand.Execute(null);
+        await vm.InboxRefreshTask;
+        Assert.Single(inboxChanges);
+        Assert.Single(timelineChanges);
+    }
+
+    [Fact]
     public async Task NewMessageRefreshKeepsLoadedOlderPagesAndTheirCursor()
     {
         var session = new InboxSession();

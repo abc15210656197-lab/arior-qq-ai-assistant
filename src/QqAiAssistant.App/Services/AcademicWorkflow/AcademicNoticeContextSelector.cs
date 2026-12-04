@@ -172,6 +172,7 @@ internal static class AcademicNoticeContextSelector
         return new(source, PlainText(message), message.SenderDisplayName, IsExplicitReplyContext: explicitReply)
         {
             ArchiveReplyIds = LiveDesktopSession.AcademicReplyIds(message).ToArray(),
+            QqMentions = MentionsOf(message),
             LinkedUrls = AcademicNoticeMaterialReader.ArchivedUrls(message),
             IsMaterialOnlyMessage = AcademicNoticeMaterialReader.IsOnlyMaterial(message),
             MediaReferences = MediaOf(message, source)
@@ -255,6 +256,12 @@ internal static class AcademicNoticeContextSelector
         }
         return builder.ToString();
     }
+
+    internal static IReadOnlyList<AcademicQqMention> MentionsOf(CanonicalMessage? message) => message is null ? [] :
+        message.Elements.Where(element => element.Kind == MessageElementKind.Mention)
+            .Select(element => QqMention.TryGetTargetId(element, out var target)
+                ? new AcademicQqMention(target, element.QqMentionDisplayName, element.IsCurrentQqMentionDisplayName) : null)
+            .OfType<AcademicQqMention>().ToArray();
 
     internal static string PlainText(CanonicalMessage? message)
     {

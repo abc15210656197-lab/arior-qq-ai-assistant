@@ -105,12 +105,14 @@ public sealed partial class LiveDesktopSession
             .Take(maximum).ToArray();
     }
 
-    internal CanonicalMessage? ReadAcademicSource(string accountId, AcademicSource source)
+    internal CanonicalMessage? ReadAcademicSource(string accountId, AcademicSource source, DateTimeOffset? mentionHistoryFromUtc = null)
     {
         if (!string.Equals(_archive.BoundAccountId, accountId, StringComparison.Ordinal)) return null;
         var scope = new QueryScope([source.GroupId], source.SentAtUtc, source.SentAtUtc.AddTicks(1));
         var message = _archive.ReadScopedMessage(scope, source.MessageId);
-        return message?.Conversation?.Kind == ConversationKind.Private ? null : message;
+        if (message is null || message.Conversation?.Kind == ConversationKind.Private) return null;
+        return mentionHistoryFromUtc is { } from && from <= message.ServerTimestampUtc
+            ? _archive.ResolveAcademicMentionDisplayNames(accountId, message, from) : message;
     }
 
     internal CanonicalMessage? ReadAcademicSourceForBoundAccount(AcademicSource source)

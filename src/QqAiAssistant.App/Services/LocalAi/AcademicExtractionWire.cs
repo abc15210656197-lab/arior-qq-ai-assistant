@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using QqAiAssistant.App.Services.AcademicWorkflow;
+using QqAiAssistant.Contracts.Messages;
 
 namespace QqAiAssistant.App.Services.LocalAi;
 
@@ -16,14 +17,28 @@ internal static class AcademicExtractionWire
         只返回合法 JSON 数组，每个待核对 id 给出一条复核意见。引用时在对应字段填本轮原文裸编号，quote 保留原文。数组外不写 Markdown 或说明。
         """;
 
-    internal static string InstructionsFor(AiRequest request) =>
-        request.IsAcademicScheduleReview ? ScheduleReviewInstructions : Instructions;
+    private const string MentionInstructions = "\nqq_mentions_by_message 按原文编号记录 QQ 的结构化 @ 目标。" +
+        "结合正文判断点名对象和要求。display_name 是同群归档显示名或查询时的群名片，不能据此推断真实身份、职务或学号。" +
+        "有显示名时可在概述中用它称呼被点名的人。只有 target_qq 时可称“被 @ 的成员”，target=all 表示全体成员。" +
+        "若 audience 只根据 @ 目标填写，逐个使用显示名、被 @ 的成员或全体成员，多项用顿号连接。" +
+        "这些是来源元数据，逐字引文仍只从 text 取，不把补充的显示名写进原文引文。";
+
+    internal static string InstructionsFor(AiRequest request)
+    {
+        var instructions = request.IsAcademicScheduleReview ? ScheduleReviewInstructions : Instructions;
+        return request.Evidence.Any(HasMentionMetadata) ? instructions + MentionInstructions : instructions;
+    }
+
+    private static bool HasMentionMetadata(AiEvidence evidence) => evidence.AcademicRelatedGroupName is null &&
+        evidence.AcademicLinkedMaterial is null && evidence.AcademicQqMentions.Count != 0;
 
     internal const int MaximumExistingItemsPerNotice = 12;
     internal const int MaximumSavedItemComparisons = 2000;
     internal const int MaximumExpandedSavedItemsPerNotice = 16;
     internal const int MaximumExpandedSavedItemsTotal = 128;
     internal const int MaximumSenderLength = 40;
+    internal const int MaximumMentionsPerMessage = 128;
+    internal const int MaximumMentionNameLength = 256;
 
     /// <summary>
     /// A group or sender name as it may be sent: no control characters (it cannot forge a line or a
@@ -362,6 +377,17 @@ internal static class AcademicExtractionWire
                 source_label = evidence.SourceLabel
             });
         }
+
+        var mentionRows = request.Evidence.Where(HasMentionMetadata).ToDictionary(row => row.MessageId,
+            row => row.AcademicQqMentions.Select(mention => new
+            {
+                target = mention.TargetId == QqMention.All ? QqMention.All : "member",
+                target_qq = mention.DisplayName is null && mention.TargetId != QqMention.All ? mention.TargetId : null,
+                display_name = mention.DisplayName,
+                display_name_source = mention.DisplayName is null ? null :
+                    mention.IsCurrentGroupCard ? "current_group_card" : "archived_group_sender_name"
+            }).ToArray(), StringComparer.Ordinal);
+        if (mentionRows.Count != 0) payload["qq_mentions_by_message"] = mentionRows;
 
         var targets = request.Evidence.Where(row => row.AcademicRecheckTarget is not null && EvidenceKind(row) == "notice")
             .ToDictionary(row => row.MessageId, row =>
