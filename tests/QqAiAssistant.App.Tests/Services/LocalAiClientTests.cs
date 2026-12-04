@@ -155,15 +155,34 @@ public sealed class LocalAiClientTests
     }
 
     [Fact]
-    public async Task FailedRefreshRevokesPreviouslyListedModels()
+    public async Task FailedRefreshPreservesPreviouslyListedModels()
     {
-        var handler = new QueueHandler(Json(ModelList), Json("""{"data":[]}"""));
+        var handler = new QueueHandler(Json(ModelList), Json("""{"data":[]}"""), Completion("仍可提问"));
         using var client = Client(handler);
         await client.GetModelsAsync();
         await Assert.ThrowsAsync<LocalAiException>(() => client.GetModelsAsync());
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => client.CompleteAsync(Request()));
-        Assert.Equal("model_not_listed", error.Code);
-        Assert.Equal(2, handler.Requests.Count);
+        Assert.Equal("仍可提问", (await client.CompleteAsync(Request())).Answer);
+        Assert.Equal(3, handler.Requests.Count);
+    }
+
+    [Fact]
+    public async Task PendingAndCancelledRefreshKeepTheLastSuccessfulAllowlist()
+    {
+        using var refreshCancellation = new CancellationTokenSource();
+        using var client = Client(new PendingRefreshHandler());
+        await client.GetModelsAsync();
+        var refresh = client.GetModelsAsync(refreshCancellation.Token);
+        try
+        {
+            Assert.False(refresh.IsCompleted);
+            Assert.Equal("仍可提问", (await client.CompleteAsync(Request())).Answer);
+        }
+        finally
+        {
+            refreshCancellation.Cancel();
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refresh);
+        Assert.Equal("仍可提问", (await client.CompleteAsync(Request())).Answer);
     }
 
     [Theory]
@@ -489,6 +508,19 @@ public sealed class LocalAiClientTests
         {
             await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
             throw new InvalidOperationException("Unreachable.");
+        }
+    }
+
+    private sealed class PendingRefreshHandler : HttpMessageHandler
+    {
+        private int _modelRequests;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.Method == HttpMethod.Post) return Completion("仍可提问");
+            if (Interlocked.Increment(ref _modelRequests) == 1) return Json(ModelList);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("Expected the pending refresh to be cancelled.");
         }
     }
 

@@ -30,7 +30,11 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
         if (options.Password.Length < 32 || options.ExecutableSha256.Length != 64 ||
             !options.ExecutableSha256.All(char.IsAsciiHexDigit) || options.AllowedModels.Count is < 1 or > 256)
             throw new ArgumentException("Invalid private engine options.");
-        _http = new(new SocketsHttpHandler { UseProxy = false, AllowAutoRedirect = false, UseCookies = false })
+        _http = new(new SocketsHttpHandler
+        {
+            UseProxy = false, AllowAutoRedirect = false, UseCookies = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
+        })
         { Timeout = Timeout.InfiniteTimeSpan };
         _http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
             Convert.ToBase64String(Encoding.UTF8.GetBytes("opencode:" + options.Password)));
@@ -46,9 +50,7 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
             if (restoredCheckpoint.Length > 128 * 1024 * 1024) throw Failure("checkpoint_size");
             CliProxyRuntimePolicy.AssertManagedPath(_options.ExecutablePath);
             CliProxyRuntimePolicy.AssertManagedPath(_options.ProfileDirectory);
-            await using (var executable = File.OpenRead(_options.ExecutablePath))
-                if (!Convert.ToHexString(await SHA256.HashDataAsync(executable, token).ConfigureAwait(false))
-                    .Equals(_options.ExecutableSha256, StringComparison.OrdinalIgnoreCase)) throw Failure("engine_integrity");
+            await VerifyExecutableAsync(_options.ExecutablePath, _options.ExecutableSha256, token).ConfigureAwait(false);
             var profile = _options.ProfileDirectory;
             foreach (var name in new[] { "work", "temp", "config", "data", "cache", "state", "home" })
             {
@@ -93,7 +95,7 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
                 startup.CancelAfter(TimeSpan.FromSeconds(45));
                 await owned.StandardInput.BaseStream.WriteAsync(restoredCheckpoint, startup.Token).ConfigureAwait(false);
                 owned.StandardInput.Close();
-                var ready = await ReadLineBoundedAsync(owned.StandardOutput, 4096, startup.Token).ConfigureAwait(false);
+                var ready = await new BoundedLineReader(owned.StandardOutput).ReadAsync(4096, startup.Token).ConfigureAwait(false);
                 using var json = JsonDocument.Parse(ready ?? throw Failure("engine_start"));
                 var root = json.RootElement;
                 if (root.GetProperty("type").GetString() != "qqai.ready" || root.GetProperty("hostname").GetString() != "127.0.0.1" ||
@@ -104,6 +106,20 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
             catch { StopOwnedProcess(); throw Failure("engine_start"); }
         }
         finally { _start.Release(); }
+    }
+
+    internal static async Task VerifyExecutableAsync(string path, string expectedSha256, CancellationToken token)
+    {
+        await using var executable = new FileStream(path, new FileStreamOptions
+        {
+            Access = FileAccess.Read,
+            Share = FileShare.Read,
+            Mode = FileMode.Open,
+            Options = FileOptions.Asynchronous | FileOptions.SequentialScan
+        });
+        if (!Convert.ToHexString(await SHA256.HashDataAsync(executable, token).ConfigureAwait(false))
+            .Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
+            throw Failure("engine_integrity");
     }
 
     public async Task<string> CreateSessionAsync(string title, CancellationToken token = default)
@@ -135,7 +151,8 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
             }, token).ConfigureAwait(false)) { }
             progress?.Report(new("waiting", "正在读取材料并等待模型"));
             using var polling = CancellationTokenSource.CreateLinkedTokenSource(token);
-            var eventTask = PumpEventsAsync(events, sessionId, progress, polling.Token);
+            using var wake = new SemaphoreSlim(0, 1);
+            var eventTask = PumpEventsAsync(new BoundedLineReader(events), sessionId, progress, wake, polling.Token);
             try
             {
                 while (true)
@@ -146,7 +163,10 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
                     using var response = await JsonAsync(HttpMethod.Get, "session/" + sessionId + "/message", null, token).ConfigureAwait(false);
                     using var status = await JsonAsync(HttpMethod.Get, "session/status", null, token).ConfigureAwait(false);
                     if (!IsBusy(status.RootElement, sessionId) && ReadCompleted(response.RootElement, previousIds) is { } answer) return answer;
-                    await Task.Delay(300, token).ConfigureAwait(false);
+                    // Events wake the poll immediately. Keep a fallback for early or missing events.
+                    var nextPoll = wake.WaitAsync(TimeSpan.FromSeconds(1), polling.Token);
+                    var ready = await Task.WhenAny(nextPoll, eventTask).ConfigureAwait(false);
+                    await ready.ConfigureAwait(false);
                 }
             }
             finally
@@ -243,14 +263,12 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
             var summary = info.TryGetProperty("summary", out var isSummary) && isSummary.ValueKind == JsonValueKind.True;
             if (summary != summaryOnly) continue;
             if (info.TryGetProperty("error", out var error) && error.ValueKind != JsonValueKind.Null) throw Failure("engine_model");
-            if (!info.TryGetProperty("finish", out var finish) || finish.ValueKind != JsonValueKind.String ||
-                finish.GetString() is "tool-calls" or "unknown" or null) continue;
-            if (!info.TryGetProperty("time", out var time) || !time.TryGetProperty("completed", out _)) continue;
+            if (CompletedFinish(info) is not { } finish) continue;
             var text = string.Concat(item.GetProperty("parts").EnumerateArray().Where(part =>
                 part.GetProperty("type").GetString() == "text" && (!part.TryGetProperty("synthetic", out var synthetic) || !synthetic.GetBoolean()))
                 .Select(part => part.GetProperty("text").GetString()));
             if (text.Length > LocalAi.LocalAiClient.MaximumResponseBytes) throw Failure("engine_response_size");
-            return new(text, finish.GetString()!);
+            return new(text, finish);
         }
         return null;
     }
@@ -261,7 +279,14 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
     private static bool IsBusy(JsonElement statuses, string sessionId) => statuses.ValueKind == JsonValueKind.Object &&
         statuses.TryGetProperty(sessionId, out var status) && status.TryGetProperty("type", out var type) && type.GetString() is "busy" or "retry";
 
-    private static async Task PumpEventsAsync(StreamReader reader, string sessionId, IProgress<HarnessEngineProgress>? progress, CancellationToken token)
+    private static string? CompletedFinish(JsonElement info) =>
+        info.TryGetProperty("finish", out var finish) && finish.ValueKind == JsonValueKind.String &&
+        finish.GetString() is { } reason and not ("tool-calls" or "unknown") &&
+        info.TryGetProperty("time", out var time) && time.TryGetProperty("completed", out _)
+            ? reason : null;
+
+    internal static async Task PumpEventsAsync(BoundedLineReader reader, string sessionId,
+        IProgress<HarnessEngineProgress>? progress, SemaphoreSlim wake, CancellationToken token)
     {
         var text = new StringBuilder();
         var partTypes = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -270,7 +295,7 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
         long total = 0;
         while (true)
         {
-            var line = await ReadLineBoundedAsync(reader, 4 * 1024 * 1024, token).ConfigureAwait(false);
+            var line = await reader.ReadAsync(4 * 1024 * 1024, token).ConfigureAwait(false);
             if (line is null) throw Failure("engine_events_closed");
             total += line.Length;
             if (total > 32 * 1024 * 1024) throw Failure("engine_response_size");
@@ -279,15 +304,27 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
             var root = json.RootElement;
             if (root.TryGetProperty("payload", out var payload)) root = payload;
             if (!root.TryGetProperty("type", out var type) || !root.TryGetProperty("properties", out var properties)) continue;
-            if (type.GetString() == "message.updated" && properties.TryGetProperty("info", out var messageInfo) &&
-                messageInfo.GetProperty("sessionID").GetString() == sessionId &&
-                messageInfo.TryGetProperty("summary", out var summary) && summary.ValueKind == JsonValueKind.True)
-                summaries.Add(messageInfo.GetProperty("id").GetString()!);
-            if (type.GetString() == "message.part.updated" && properties.TryGetProperty("part", out var knownPart) &&
+            var eventType = type.GetString();
+            if (eventType == "message.updated" && properties.TryGetProperty("info", out var messageInfo) &&
+                messageInfo.GetProperty("sessionID").GetString() == sessionId)
+            {
+                if (messageInfo.TryGetProperty("summary", out var summary) && summary.ValueKind == JsonValueKind.True)
+                    summaries.Add(messageInfo.GetProperty("id").GetString()!);
+                if (messageInfo.TryGetProperty("role", out var role) && role.GetString() == "assistant" &&
+                    CompletedFinish(messageInfo) is not null && wake.CurrentCount == 0)
+                    wake.Release();
+            }
+            if (eventType is "session.idle" or "session.status" &&
+                properties.TryGetProperty("sessionID", out var idleSession) && idleSession.GetString() == sessionId &&
+                (eventType == "session.idle" || properties.TryGetProperty("status", out var status) &&
+                    status.TryGetProperty("type", out var statusType) && statusType.GetString() == "idle") &&
+                wake.CurrentCount == 0)
+                wake.Release();
+            if (eventType == "message.part.updated" && properties.TryGetProperty("part", out var knownPart) &&
                 knownPart.GetProperty("sessionID").GetString() == sessionId)
                 partTypes[knownPart.GetProperty("id").GetString()!] = knownPart.GetProperty("type").GetString()!;
-            if (type.GetString() == "session.error" && properties.TryGetProperty("sessionID", out var failed) && failed.GetString() == sessionId) throw Failure("engine_model");
-            if (type.GetString() == "message.part.delta" && properties.GetProperty("sessionID").GetString() == sessionId &&
+            if (eventType == "session.error" && properties.TryGetProperty("sessionID", out var failed) && failed.GetString() == sessionId) throw Failure("engine_model");
+            if (eventType == "message.part.delta" && properties.GetProperty("sessionID").GetString() == sessionId &&
                 properties.GetProperty("field").GetString() == "text" &&
                 partTypes.GetValueOrDefault(properties.GetProperty("partID").GetString() ?? string.Empty) == "text" &&
                 !summaries.Contains(properties.GetProperty("messageID").GetString() ?? string.Empty))
@@ -298,7 +335,7 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
                 if (text.Length > LocalAi.LocalAiClient.MaximumResponseBytes) throw Failure("engine_response_size");
                 progress?.Report(new("streaming", text.ToString()));
             }
-            else if (type.GetString() == "message.part.updated" && properties.TryGetProperty("part", out var part) &&
+            else if (eventType == "message.part.updated" && properties.TryGetProperty("part", out var part) &&
                 part.GetProperty("sessionID").GetString() == sessionId && part.GetProperty("type").GetString() == "tool")
             {
                 var tool = part.GetProperty("tool").GetString();
@@ -312,16 +349,44 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
         }
     }
 
-    private static async Task<string?> ReadLineBoundedAsync(StreamReader reader, int maximumCharacters, CancellationToken token)
+    internal sealed class BoundedLineReader(StreamReader reader)
     {
-        var result = new StringBuilder(); var buffer = new char[1];
-        while (await reader.ReadAsync(buffer.AsMemory(), token).ConfigureAwait(false) != 0)
+        private readonly char[] _buffer = new char[4096];
+        private int _start;
+        private int _end;
+
+        public async Task<string?> ReadAsync(int maximumCharacters, CancellationToken token)
         {
-            if (buffer[0] == '\n') return result.ToString().TrimEnd('\r');
-            if (result.Length == maximumCharacters) throw Failure("engine_response_size");
-            result.Append(buffer[0]);
+            StringBuilder? result = null;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                if (_start == _end)
+                {
+                    _end = await reader.ReadAsync(_buffer.AsMemory(), token).ConfigureAwait(false);
+                    _start = 0;
+                    if (_end == 0) return result?.ToString();
+                }
+                var newline = _buffer.AsSpan(_start, _end - _start).IndexOf('\n');
+                var count = newline < 0 ? _end - _start : newline;
+                if ((result?.Length ?? 0) + count > maximumCharacters) throw Failure("engine_response_size");
+                if (newline >= 0 && result is null)
+                {
+                    var line = new string(_buffer, _start, count);
+                    _start += count + 1;
+                    return line.TrimEnd('\r');
+                }
+
+                result ??= new StringBuilder();
+                result.Append(_buffer, _start, count);
+                _start += count;
+                if (newline >= 0)
+                {
+                    _start++;
+                    return result.ToString().TrimEnd('\r');
+                }
+            }
         }
-        return result.Length == 0 ? null : result.ToString();
     }
     private static async Task<byte[]> ReadBoundedAsync(HttpContent content, int maximum, CancellationToken token)
     {

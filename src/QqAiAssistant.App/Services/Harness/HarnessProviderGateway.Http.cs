@@ -15,18 +15,8 @@ public sealed partial class HarnessProviderGateway
 
     internal static async Task<Incoming> ReadRequestAsync(Stream input, CancellationToken token)
     {
-        using var header = new MemoryStream();
-        var one = new byte[1];
-        var end = 0;
-        while (true)
-        {
-            if (await input.ReadAsync(one, token).ConfigureAwait(false) == 0) throw new GatewayFailure("harness_invalid_http", 400);
-            header.WriteByte(one[0]);
-            if (header.Length > MaximumHeaderBytes) throw new GatewayFailure("harness_invalid_http", 431);
-            end = (end << 8) | one[0];
-            if (end == 0x0d0a0d0a) break;
-        }
-        var bytes = header.ToArray();
+        var reader = new BufferedRequestReader(input);
+        var bytes = await reader.ReadThroughAsync(MaximumHeaderBytes, header: true, token).ConfigureAwait(false);
         if (bytes.Any(b => b > 127 || b == 0)) throw new GatewayFailure("harness_invalid_http", 400);
         var lines = Encoding.ASCII.GetString(bytes).Split("\r\n", StringSplitOptions.None);
         var first = lines[0].Split(' ');
@@ -48,20 +38,22 @@ public sealed partial class HarnessProviderGateway
         var chunked = headers.TryGetValue("transfer-encoding", out var transfer);
         if (hasLength && chunked || chunked && transfer != "chunked") throw new GatewayFailure("harness_invalid_http", 400);
         byte[] body;
-        if (chunked) body = await ReadChunksAsync(input, token).ConfigureAwait(false);
+        if (chunked) body = await ReadChunksAsync(reader, token).ConfigureAwait(false);
         else
         {
             if (hasLength && (!int.TryParse(lengthText, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed < 0 ||
                 parsed > HarnessProviderRequestPolicy.MaximumRequestBytes)) throw new GatewayFailure("harness_request_too_large", 413);
             var length = hasLength ? int.Parse(lengthText!, CultureInfo.InvariantCulture) : 0;
             body = new byte[length];
-            await input.ReadExactlyAsync(body, token).ConfigureAwait(false);
+            await reader.ReadExactlyAsync(body, token).ConfigureAwait(false);
         }
-        if (first[0] == "GET" && body.Length != 0) throw new GatewayFailure("harness_invalid_http", 400);
+        // This connection serves one request. The disconnect monitor reads directly from the stream.
+        if (reader.HasBufferedData || first[0] == "GET" && body.Length != 0)
+            throw new GatewayFailure("harness_invalid_http", 400);
         return new(first[0], first[1], headers, body);
     }
 
-    private static async Task<byte[]> ReadChunksAsync(Stream input, CancellationToken token)
+    private static async Task<byte[]> ReadChunksAsync(BufferedRequestReader input, CancellationToken token)
     {
         using var body = new MemoryStream();
         var buffer = new byte[8192];
@@ -88,21 +80,68 @@ public sealed partial class HarnessProviderGateway
             if (ending[0] != '\r' || ending[1] != '\n') throw new GatewayFailure("harness_invalid_http", 400);
         }
     }
-    private static async Task<string> ReadAsciiLineAsync(Stream input, int maximum, CancellationToken token)
+    private static async Task<string> ReadAsciiLineAsync(BufferedRequestReader input, int maximum, CancellationToken token)
     {
-        using var line = new MemoryStream();
-        var one = new byte[1];
-        while (true)
+        var bytes = await input.ReadThroughAsync(maximum + 2, header: false, token).ConfigureAwait(false);
+        if (bytes.Length < 2 || bytes[^2] != '\r' || bytes.Any(value => value > 127))
+            throw new GatewayFailure("harness_invalid_http", 400);
+        return Encoding.ASCII.GetString(bytes, 0, bytes.Length - 2);
+    }
+
+    // A single reader owns over-read bytes from the header through the final chunk.
+    private sealed class BufferedRequestReader(Stream input)
+    {
+        private readonly byte[] _buffer = new byte[8192];
+        private int _start;
+        private int _end;
+
+        public bool HasBufferedData => _start < _end;
+
+        public async Task<byte[]> ReadThroughAsync(int maximum, bool header, CancellationToken token)
         {
-            if (await input.ReadAsync(one, token).ConfigureAwait(false) == 0) throw new GatewayFailure("harness_invalid_http", 400);
-            if (one[0] == '\n')
+            using var output = new MemoryStream();
+            while (true)
             {
-                var bytes = line.ToArray();
-                if (bytes.Length == 0 || bytes[^1] != '\r') throw new GatewayFailure("harness_invalid_http", 400);
-                return Encoding.ASCII.GetString(bytes, 0, bytes.Length - 1);
+                token.ThrowIfCancellationRequested();
+                if (_start == _end)
+                {
+                    _end = await input.ReadAsync(_buffer, token).ConfigureAwait(false);
+                    _start = 0;
+                    if (_end == 0) throw new GatewayFailure("harness_invalid_http", 400);
+                }
+
+                var newline = _buffer.AsSpan(_start, _end - _start).IndexOf((byte)'\n');
+                var count = newline < 0 ? _end - _start : newline + 1;
+                var length = output.Length + count;
+                if (length > maximum || !header && newline < 0 && length == maximum)
+                    throw new GatewayFailure("harness_invalid_http", header ? 431 : 400);
+
+                output.Write(_buffer, _start, count);
+                _start += count;
+                if (newline >= 0 && (!header || length >= 4 &&
+                    output.GetBuffer().AsSpan((int)length - 4, 4).SequenceEqual("\r\n\r\n"u8)))
+                    return output.ToArray();
             }
-            if (one[0] > 127 || line.Length > maximum) throw new GatewayFailure("harness_invalid_http", 400);
-            line.WriteByte(one[0]);
+        }
+
+        public ValueTask<int> ReadAsync(Memory<byte> destination, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (_start == _end) return input.ReadAsync(destination, token);
+            var count = Math.Min(destination.Length, _end - _start);
+            _buffer.AsMemory(_start, count).CopyTo(destination);
+            _start += count;
+            return ValueTask.FromResult(count);
+        }
+
+        public async Task ReadExactlyAsync(Memory<byte> destination, CancellationToken token)
+        {
+            while (!destination.IsEmpty)
+            {
+                var read = await ReadAsync(destination, token).ConfigureAwait(false);
+                if (read == 0) throw new EndOfStreamException();
+                destination = destination[read..];
+            }
         }
     }
     private static async Task<byte[]> ReadBoundedAsync(Stream input, int maximum, CancellationToken token)

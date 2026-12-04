@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Platform.Windows.Storage;
@@ -96,6 +97,9 @@ public sealed partial class FullReadAiService
     private sealed record ReviewBatch(AiRequest Original, FullReadFindingBatch Draft, bool WholeRange, bool CanReviewText,
         bool OwnsCachedSession);
 
+    private sealed record ManualReviewBatchResult(FullReadFindingBatch Batch, int AllocatedAdditions,
+        int Added, int Replaced, int Excluded, long ElapsedMs);
+
     private FullReadReviewSnapshot? CreateReviewSnapshot(FullReadPlan plan, AiQuestionBudgetSettings? settings, FullReadAiResult initial,
         IReadOnlyList<ReviewBatch> batches, IReadOnlySet<string> readMedia)
     {
@@ -167,7 +171,15 @@ public sealed partial class FullReadAiService
             budget.MarkInterrupted();
             throw new AiQuestionBudgetCanceledException(budget.Snapshot, exception, token);
         }
-        catch (AiQuestionBudgetException) { throw; }
+        catch (AiQuestionBudgetException exception) when (budget is not null)
+        {
+            budget.MarkInterrupted();
+            var status = budget.Snapshot;
+            if (status == exception.BudgetStatus) throw;
+            throw new AiQuestionBudgetException(exception.Code,
+                exception.Message.Replace(exception.BudgetStatus.Summary, "", StringComparison.Ordinal).TrimEnd() +
+                " " + status.Summary, status, exception);
+        }
         catch (Exception exception) when (budget is not null)
         {
             budget.MarkInterrupted();
@@ -181,105 +193,70 @@ public sealed partial class FullReadAiService
             var usage = new AiTokenUsageAccumulator();
             var requests = 0;
             var reviewRequests = 0;
+            var stateGate = new Lock();
+            TaskCompletionSource? reservationSettled = null;
             var reviewStart = Stopwatch.StartNew();
-            var findingNumber = batches.Sum(batch => batch.Draft.Findings.Count);
+            var originalFindingCount = batches.Sum(batch => batch.Draft.Findings.Count);
+            var maxConcurrency = session is null && _beforeModelRequest is null &&
+                service._client is IConcurrentLocalAiClient concurrent
+                ? Math.Clamp(concurrent.MaxConcurrentTurns, 1, 4) : 1;
+            var results = new ManualReviewBatchResult[batches.Count];
+            try
+            {
+                if (maxConcurrency > 1 && batches.Count > 1)
+                {
+                    await Parallel.ForEachAsync(Enumerable.Range(0, batches.Count),
+                        new ParallelOptions { MaxDegreeOfParallelism = maxConcurrency, CancellationToken = token },
+                        ReviewBatchAsync).ConfigureAwait(false);
+                }
+                else
+                {
+                    for (var index = 0; index < batches.Count; index++)
+                        await ReviewBatchAsync(index, token).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                foreach (var batch in batches)
+                    if (batch.OwnsCachedSession)
+                        await CodexCliAppServerPool.Shared.CloseSessionAsync(batch.Original.AppendSession?.SessionKey).ConfigureAwait(false);
+            }
+
             var findings = new List<FullReadFinding>();
             var sections = new List<FullReadFindingSection>();
             var added = 0;
             var replaced = 0;
             var excluded = 0;
-
-            foreach (var batch in batches)
+            var allocatedAdditions = 0;
+            long totalReviewMs = 0;
+            foreach (var result in results)
             {
-                EnsureCurrent(plan, token);
-                if (!batch.CanReviewText)
+                var reviewed = result.Batch;
+                if (allocatedAdditions != 0 && result.Added != 0)
                 {
-                    findings.AddRange(batch.Draft.Findings);
-                    sections.AddRange(batch.Draft.Sections);
-                    continue;
-                }
-
-                var originalIds = batch.Draft.Findings.Select(finding => finding.Id).ToHashSet(StringComparer.Ordinal);
-                var batchFindings = new List<FullReadFinding>();
-                var batchSections = new List<FullReadFindingSection>();
-                var pending = new Stack<FullReadFindingBatch>();
-                pending.Push(batch.Draft);
-                var useCachedPrefix = true;
-                try
-                {
-                    while (pending.TryPop(out var draft))
+                    // Each worker allocates from the same start. Shift only its additions into
+                    // original batch order, including gaps left by deduplication.
+                    var ids = new Dictionary<string, string>(StringComparer.Ordinal);
+                    foreach (var finding in reviewed.Findings)
                     {
-                        EnsureCurrent(plan, token);
-                        if (draft.Findings.Count > LocalAiClient.MaximumEvidenceCount)
-                        {
-                            SplitDraft(draft, pending);
-                            continue;
-                        }
-
-                        var review = FullReadFindings.PrepareEvidenceReview(draft, batch.Original.Evidence);
-                        var question = FullReadPrompt.EvidenceReviewQuestion(plan.Background, plan.Question, batch.WholeRange);
-                        if (draft.Findings.Count < batch.Draft.Findings.Count)
-                            question += "\n本次待复核初稿只是本段初稿的一部分。只修订或排除本次列出的条目，不能把未列出的初稿视为已排除。";
-                        var request = ApplyBudget(batch.Original with
-                        {
-                            Question = question,
-                            FullReadResponse = FullReadResponseKind.EvidenceReview,
-                            ReviewFindings = review.Items,
-                            QuoteRepairTargets = [],
-                            AppendSession = useCachedPrefix ? batch.Original.AppendSession : null
-                        }, budget);
-                        // The cached prefix can include earlier turns. Try a fresh request before
-                        // deciding that the originals and this draft do not fit together.
-                        var fits = service.Fits(request);
-                        if (request.AppendSession is not null && !fits)
-                        {
-                            request = request with { AppendSession = null };
-                            fits = service.Fits(request);
-                        }
-                        if (!fits)
-                        {
-                            SplitDraft(draft, pending);
-                            continue;
-                        }
-
-                        AiCompletion response;
-                        try
-                        {
-                            response = await CompleteAsync(request, 0, 0, token).ConfigureAwait(false);
-                        }
-                        catch (LocalAiException exception) when (
-                            exception.Code is "full_read_input_too_large" or "full_read_output_limit" &&
-                            budget?.Snapshot.HasUncertainUsage != true)
-                        {
-                            if (exception.Code == "full_read_input_too_large" && request.AppendSession is { HasPriorTurns: true })
-                            {
-                                // A live CLI session can fill up across several review turns.
-                                // Retry its current group with the originals in a fresh context.
-                                useCachedPrefix = false;
-                                pending.Push(draft);
-                            }
-                            else SplitDraft(draft, pending);
-                            continue;
-                        }
-
-                        var reviewed = FullReadFindings.ApplyEvidenceReview(review, response.Answer,
-                            batch.Original.Evidence, ref findingNumber, rejectDuplicateCitations);
-                        batchFindings.AddRange(reviewed.Batch.Findings);
-                        batchSections.AddRange(reviewed.Batch.Sections);
-                        replaced += reviewed.Replaced;
-                        excluded += reviewed.Excluded;
+                        var number = int.Parse(finding.Id.AsSpan(1), CultureInfo.InvariantCulture);
+                        if (number > originalFindingCount)
+                            ids.Add(finding.Id, "f" + checked(number + allocatedAdditions).ToString("D6", CultureInfo.InvariantCulture));
                     }
+                    reviewed = new(reviewed.Findings.Select(finding => ids.TryGetValue(finding.Id, out var id)
+                            ? finding with { Id = id } : finding).ToArray(),
+                        reviewed.Sections.Select(section => section with
+                        {
+                            FindingIds = section.FindingIds.Select(id => ids.GetValueOrDefault(id, id)).ToArray()
+                        }).ToArray());
                 }
-                finally
-                {
-                    if (batch.OwnsCachedSession)
-                        await CodexCliAppServerPool.Shared.CloseSessionAsync(batch.Original.AppendSession?.SessionKey).ConfigureAwait(false);
-                }
-
-                var kept = KeepDistinctAdditions(batchFindings, originalIds);
-                findings.AddRange(kept);
-                sections.AddRange(FullReadFindings.NormalizeSections(kept, batchSections));
-                added += kept.Count(finding => !originalIds.Contains(finding.Id));
+                findings.AddRange(reviewed.Findings);
+                sections.AddRange(reviewed.Sections);
+                allocatedAdditions += result.AllocatedAdditions;
+                added += result.Added;
+                replaced += result.Replaced;
+                excluded += result.Excluded;
+                totalReviewMs += result.ElapsedMs;
             }
 
             reviewStart.Stop();
@@ -299,7 +276,7 @@ public sealed partial class FullReadAiService
             {
                 if (FullReadFindings.ShouldBuildOverview(initial.OriginalReadParts, findings.Count))
                     arrangement = await service.ArrangeAsync(original.ModelId, plan, findings, sections, initial.OriginalReadParts,
-                        original.ReasoningEffort, 1, CompleteAsync, null, token,
+                        original.ReasoningEffort, maxConcurrency, CompleteAsync, null, token,
                         () => budget?.HasVerifiedCompletionWithUnknownUsage == true ||
                             session?.BudgetStatus.HasCompletedReplyWithUnknownUsage == true).ConfigureAwait(false);
                 var normalized = FullReadFindings.NormalizeSections(findings, arrangement.Sections);
@@ -347,52 +324,211 @@ public sealed partial class FullReadAiService
                     ReadPhaseMs = elapsed.ElapsedMilliseconds,
                     ReviewRequests = reviewRequests,
                     CriticalReviewMs = reviewStart.ElapsedMilliseconds,
-                    TotalReviewMs = reviewStart.ElapsedMilliseconds,
+                    TotalReviewMs = totalReviewMs,
                     ArrangementRequests = arrangement.Requests,
                     ArrangementMs = arrangement.ElapsedMs
                 }
             };
 
-            async Task<AiCompletion> CompleteAsync(AiRequest request, int batchIndex, int batchCount, CancellationToken cancellationToken)
+            async ValueTask ReviewBatchAsync(int index, CancellationToken localToken)
+            {
+                EnsureCurrent(plan, localToken);
+                var batch = batches[index];
+                if (!batch.CanReviewText)
+                {
+                    results[index] = new(batch.Draft, 0, 0, 0, 0, 0);
+                    return;
+                }
+
+                var started = Stopwatch.GetTimestamp();
+                var findingNumber = originalFindingCount;
+                var originalIds = batch.Draft.Findings.Select(finding => finding.Id).ToHashSet(StringComparer.Ordinal);
+                var batchFindings = new List<FullReadFinding>();
+                var batchSections = new List<FullReadFindingSection>();
+                var replacedInBatch = 0;
+                var excludedInBatch = 0;
+                var pending = new Stack<FullReadFindingBatch>();
+                pending.Push(batch.Draft);
+                var useCachedPrefix = true;
+                while (pending.TryPop(out var draft))
+                {
+                    EnsureCurrent(plan, localToken);
+                    if (draft.Findings.Count > LocalAiClient.MaximumEvidenceCount)
+                    {
+                        SplitDraft(draft, pending);
+                        continue;
+                    }
+
+                    var review = FullReadFindings.PrepareEvidenceReview(draft, batch.Original.Evidence);
+                    var question = FullReadPrompt.EvidenceReviewQuestion(plan.Background, plan.Question, batch.WholeRange);
+                    if (draft.Findings.Count < batch.Draft.Findings.Count)
+                        question += "\n本次待复核初稿只是本段初稿的一部分。只修订或排除本次列出的条目，不能把未列出的初稿视为已排除。";
+                    var request = ApplyBudget(batch.Original with
+                    {
+                        Question = question,
+                        FullReadResponse = FullReadResponseKind.EvidenceReview,
+                        ReviewFindings = review.Items,
+                        QuoteRepairTargets = [],
+                        AppendSession = useCachedPrefix ? batch.Original.AppendSession : null
+                    }, budget);
+                    // The cached prefix can include earlier turns. Try a fresh request before
+                    // deciding that the originals and this draft do not fit together.
+                    var fits = service.Fits(request);
+                    if (request.AppendSession is not null && !fits)
+                    {
+                        request = request with { AppendSession = null };
+                        fits = service.Fits(request);
+                    }
+                    if (!fits)
+                    {
+                        SplitDraft(draft, pending);
+                        continue;
+                    }
+
+                    AiCompletion response;
+                    try
+                    {
+                        response = await CompleteAsync(request, 0, 0, localToken).ConfigureAwait(false);
+                    }
+                    catch (LocalAiException exception) when (
+                        exception.Code is "full_read_input_too_large" or "full_read_output_limit" &&
+                        budget?.Snapshot.HasUncertainUsage != true)
+                    {
+                        if (exception.Code == "full_read_input_too_large" && request.AppendSession is { HasPriorTurns: true })
+                        {
+                            // A live CLI session can fill up across several review turns.
+                            // Retry its current group with the originals in a fresh context.
+                            useCachedPrefix = false;
+                            pending.Push(draft);
+                        }
+                        else SplitDraft(draft, pending);
+                        continue;
+                    }
+
+                    var reviewed = FullReadFindings.ApplyEvidenceReview(review, response.Answer,
+                        batch.Original.Evidence, ref findingNumber, rejectDuplicateCitations);
+                    batchFindings.AddRange(reviewed.Batch.Findings);
+                    batchSections.AddRange(reviewed.Batch.Sections);
+                    replacedInBatch += reviewed.Replaced;
+                    excludedInBatch += reviewed.Excluded;
+                }
+
+                var kept = KeepDistinctAdditions(batchFindings, originalIds);
+                results[index] = new(new(kept, FullReadFindings.NormalizeSections(kept, batchSections)),
+                    findingNumber - originalFindingCount, kept.Count(finding => !originalIds.Contains(finding.Id)),
+                    replacedInBatch, excludedInBatch, (long)Stopwatch.GetElapsedTime(started).TotalMilliseconds);
+            }
+
+            async Task<AiCompletion> CompleteAsync(AiRequest request, int _, int __, CancellationToken cancellationToken)
             {
                 EnsureCurrent(plan, cancellationToken);
                 request = ApplyBudget(request, budget);
                 if (!service.Fits(request)) throw Error("input_too_large");
-                if (requests >= MaximumModelRequests) throw Error("resource_limit");
                 if (session is null && _beforeModelRequest is not null)
                     await _beforeModelRequest(cancellationToken).ConfigureAwait(false);
-                EnsureCurrent(plan, cancellationToken);
-                var reservation = budget?.ReserveHandle(request);
-                requests++;
-                if (request.IsEvidenceReview) reviewRequests++;
+
+                var reservation = await ReserveAsync(request, cancellationToken).ConfigureAwait(false);
+                var dispatched = false;
                 AiCompletion? completion;
                 try
                 {
+                    if (service._client is IReportsFullReadBatchDispatch)
+                        request = request with { OnFullReadBatchDispatched = OnDispatch };
+                    else
+                        OnDispatch();
                     completion = await service._client.CompleteAsync(request, cancellationToken).ConfigureAwait(false);
                 }
                 catch (LocalAiException exception)
                 {
-                    if (exception.RejectedBeforeDispatch)
-                    {
-                        if (reservation is { } undispatched) budget?.ReleaseUndispatched(undispatched);
-                        requests--;
-                        if (request.IsEvidenceReview) reviewRequests--;
-                    }
-                    else if (reservation is { } failed) budget?.MarkInterrupted(failed);
+                    SettleFailure(exception.RejectedBeforeDispatch);
                     EnsureCurrent(plan, cancellationToken);
                     if (exception.Code.StartsWith("full_read_", StringComparison.Ordinal)) throw;
                     throw Error(ClientFailure(exception.Code));
                 }
                 catch
                 {
-                    if (reservation is { } interrupted) budget?.MarkInterrupted(interrupted);
+                    SettleFailure();
                     throw;
                 }
+
+                lock (stateGate)
+                {
+                    // A response can arrive after a sibling fails or the question is cancelled.
+                    // Record any returned usage before checking whether its answer can be used.
+                    usage.Add(completion?.Usage);
+                    if (reservation is { } completed)
+                    {
+                        try
+                        {
+                            budget!.CompleteResponse(completed, completion, mayDeliverWithoutUsage: completion?.DroppedCitations == 0);
+                        }
+                        finally { NotifyReservationSettled(); }
+                    }
+                }
                 EnsureCurrent(plan, cancellationToken);
-                usage.Add(completion?.Usage);
-                if (reservation is { } completed)
-                    budget!.CompleteResponse(completed, completion, mayDeliverWithoutUsage: completion?.DroppedCitations == 0);
                 return EnsureCompleted(completion);
+
+                void OnDispatch()
+                {
+                    lock (stateGate)
+                    {
+                        EnsureCurrent(plan, cancellationToken);
+                        budget?.EnsureCanDispatch();
+                        dispatched = true;
+                    }
+                }
+
+                void SettleFailure(bool rejectedBeforeDispatch = false)
+                {
+                    lock (stateGate)
+                    {
+                        if (!dispatched || rejectedBeforeDispatch)
+                        {
+                            if (reservation is { } undispatched) budget!.ReleaseUndispatched(undispatched);
+                            requests--;
+                            if (request.IsEvidenceReview) reviewRequests--;
+                        }
+                        else if (reservation is { } interrupted) budget!.MarkInterrupted(interrupted);
+                        if (reservation is not null) NotifyReservationSettled();
+                    }
+                }
+            }
+
+            async ValueTask<long?> ReserveAsync(AiRequest request, CancellationToken cancellationToken)
+            {
+                while (true)
+                {
+                    Task changed;
+                    lock (stateGate)
+                    {
+                        EnsureCurrent(plan, cancellationToken);
+                        if (requests >= MaximumModelRequests) throw Error("resource_limit");
+                        try
+                        {
+                            var reservation = budget?.ReserveHandle(request);
+                            requests++;
+                            if (request.IsEvidenceReview) reviewRequests++;
+                            return reservation;
+                        }
+                        catch (AiQuestionBudgetException exception) when (
+                            exception.Code == "full_read_token_budget_exceeded" &&
+                            exception.BudgetStatus is { PendingReservationTokens: > 0 } status &&
+                            status.LastRequestedReservationTokens <= status.TokenLimit - status.ActualTotalTokens)
+                        {
+                            // An in-flight reservation can temporarily fill the allowance.
+                            // Wait for its actual usage before deciding the next batch cannot fit.
+                            reservationSettled ??= new(TaskCreationOptions.RunContinuationsAsynchronously);
+                            changed = reservationSettled.Task;
+                        }
+                    }
+                    await changed.WaitAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+
+            void NotifyReservationSettled()
+            {
+                reservationSettled?.TrySetResult();
+                reservationSettled = null;
             }
         }
     }

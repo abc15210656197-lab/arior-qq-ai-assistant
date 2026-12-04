@@ -1,4 +1,6 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Threading.Channels;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
@@ -98,6 +100,225 @@ public sealed class FullReadEvidenceReviewServiceTests
 
         Assert.Same(await first, await second);
         Assert.Single(client.Requests, item => item.IsEvidenceReview);
+    }
+
+    [Fact]
+    public async Task ParallelReviewAndArrangementRespectTheLimitAndKeepOriginalFindingNumbers()
+    {
+        var fixture = Create(messageCount: 6);
+        var startedReviews = Channel.CreateUnbounded<(AiRequest Request, TaskCompletionSource Reply)>();
+        var arranging = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseArrangement = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var arrangementRequests = new ConcurrentQueue<AiRequest>();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var reviewing = false;
+        var client = new ConcurrentClient(async (request, token) =>
+        {
+            request.OnFullReadBatchDispatched?.Invoke();
+            if (!reviewing) return SplitOriginal(request, findingsPerBatch: 2);
+            if (request.IsEvidenceReview)
+            {
+                var reply = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                Assert.True(startedReviews.Writer.TryWrite((request, reply)));
+                await reply.Task.WaitAsync(token);
+                return Completed(AddLocalFinding(request));
+            }
+
+            arrangementRequests.Enqueue(request);
+            if (arrangementRequests.Count >= 2) arranging.TrySetResult();
+            await releaseArrangement.Task.WaitAsync(token);
+            return Arrange(request);
+        })
+        {
+            Size = request => request.FullReadResponse == FullReadResponseKind.Arrangement && request.Evidence.Count > 4
+                ? 2_000 : 100
+        };
+        var initial = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model,
+            "总结", budgetSettings: new AiQuestionBudgetSettings(), reasoningEffort: "high");
+        Assert.Equal(6, initial.OriginalReadParts);
+
+        client.MaxConcurrentTurns = 9;
+        reviewing = true;
+        var review = initial.ReviewSnapshot!.ReviewAsync(cancellation.Token);
+        var active = new List<(AiRequest Request, TaskCompletionSource Reply)>();
+        for (var index = 0; index < 4; index++)
+            active.Add(await startedReviews.Reader.ReadAsync(cancellation.Token));
+        Assert.False(startedReviews.Reader.TryRead(out _));
+        var lastToFinish = active.OrderBy(batch => batch.Request.ReviewFindings[0].Key, StringComparer.Ordinal).First();
+        foreach (var batch in active.Where(batch => batch != lastToFinish)) batch.Reply.SetResult();
+        for (var index = 0; index < 2; index++)
+            (await startedReviews.Reader.ReadAsync(cancellation.Token)).Reply.SetResult();
+        lastToFinish.Reply.SetResult();
+        await arranging.Task.WaitAsync(cancellation.Token);
+        releaseArrangement.SetResult();
+        var result = await review;
+
+        Assert.Equal(6, result.ReviewRequestCount);
+        Assert.Equal(6, result.ReviewAddedFindings);
+        Assert.Equal(6 + arrangementRequests.Count, result.RequestCount);
+        Assert.Equal(result.RequestCount, result.BudgetStatus!.UsageReportedRequests);
+        Assert.Equal(15 * result.RequestCount, result.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(0, result.BudgetStatus.PendingReservationTokens);
+        Assert.All(arrangementRequests, request => Assert.Equal("low", request.ReasoningEffort));
+        var findings = result.AnswerDraft!.Findings;
+        for (var index = 1; index <= 6; index++)
+        {
+            var addition = Assert.Single(findings, item => item.Text == $"补充：第{index}条独立原文。");
+            Assert.Equal($"f{index + 12:D6}", addition.Id);
+            Assert.Single(result.AnswerDraft.Sections, section => section.FindingIds.Contains(addition.Id));
+        }
+    }
+
+    [Fact]
+    public async Task ParallelReviewWaitsForActiveReservationsBeforeDeclaringTheBudgetExhausted()
+    {
+        var fixture = Create();
+        var firstSent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondSized = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sizes = new ConcurrentDictionary<string, int>();
+        var sent = 0;
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var client = new ConcurrentClient(async (request, token) =>
+        {
+            request.OnFullReadBatchDispatched?.Invoke();
+            if (!request.IsEvidenceReview) return SplitOriginal(request);
+            if (Interlocked.Increment(ref sent) == 1)
+            {
+                firstSent.SetResult();
+                await releaseFirst.Task.WaitAsync(token);
+            }
+            return Completed(Review(request));
+        })
+        {
+            Size = request =>
+            {
+                if (request.IsEvidenceReview)
+                {
+                    sizes.AddOrUpdate(request.ReviewFindings[0].Key, 1, (_, count) => count + 1);
+                    if (sizes.Count == 2 && sizes.Values.All(count => count >= 3)) secondSized.TrySetResult();
+                }
+                return 100;
+            }
+        };
+        var initial = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model,
+            "总结", budgetSettings: new AiQuestionBudgetSettings(10_000, 1));
+        client.MaxConcurrentTurns = 2;
+
+        var review = initial.ReviewSnapshot!.ReviewAsync(cancellation.Token);
+        await firstSent.Task.WaitAsync(cancellation.Token);
+        await secondSized.Task.WaitAsync(cancellation.Token);
+        Assert.Equal(1, Volatile.Read(ref sent));
+        releaseFirst.SetResult();
+        var result = await review;
+
+        Assert.Equal(2, result.ReviewRequestCount);
+        Assert.Equal(2, result.BudgetStatus!.StartedRequests);
+        Assert.Equal(30, result.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(0, result.BudgetStatus.PendingReservationTokens);
+    }
+
+    [Fact]
+    public async Task ParallelReviewRechecksUnknownUsageAtTheTransportAndReleasesUndispatchedReservations()
+    {
+        var fixture = Create(messageCount: 3);
+        var secondInTransport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdSizing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var resumeThird = new ManualResetEventSlim();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var client = new ConcurrentClient(async (request, token) =>
+        {
+            if (!request.IsEvidenceReview)
+            {
+                request.OnFullReadBatchDispatched?.Invoke();
+                return SplitOriginal(request);
+            }
+
+            if (request.ReviewFindings[0].Key == "f000001")
+            {
+                request.OnFullReadBatchDispatched!.Invoke();
+                await secondInTransport.Task.WaitAsync(token);
+                return Completed(Review(request)) with { Usage = null };
+            }
+
+            Assert.Equal("f000002", request.ReviewFindings[0].Key);
+            secondInTransport.SetResult();
+            await thirdSizing.Task.WaitAsync(token);
+            try
+            {
+                request.OnFullReadBatchDispatched!.Invoke();
+                throw new InvalidOperationException("A request passed the dispatch gate with an unknown prior charge.");
+            }
+            finally { resumeThird.Set(); }
+        })
+        {
+            Size = request =>
+            {
+                if (request.IsEvidenceReview && request.ReviewFindings[0].Key == "f000003")
+                {
+                    thirdSizing.TrySetResult();
+                    resumeThird.Wait(cancellation.Token);
+                }
+                return 100;
+            }
+        };
+        var initial = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model,
+            "总结", budgetSettings: new AiQuestionBudgetSettings());
+        client.MaxConcurrentTurns = 2;
+
+        var failure = await Assert.ThrowsAsync<AiQuestionBudgetException>(
+            () => initial.ReviewSnapshot!.ReviewAsync(cancellation.Token));
+
+        Assert.Equal("full_read_token_usage_unknown", failure.Code);
+        Assert.Equal(1, failure.BudgetStatus.StartedRequests);
+        Assert.Equal(0, failure.BudgetStatus.UsageReportedRequests);
+        Assert.True(failure.BudgetStatus.HasUncertainUsage);
+        Assert.Equal(0, failure.BudgetStatus.PendingReservationTokens);
+    }
+
+    [Fact]
+    public async Task ParallelReviewCancellationAccountsForLateUsageAndWaitsForWorkers()
+    {
+        var fixture = Create();
+        var transportEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseTransport = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var entered = 0;
+        var client = new ConcurrentClient(async (request, _) =>
+        {
+            if (!request.IsEvidenceReview)
+            {
+                request.OnFullReadBatchDispatched?.Invoke();
+                return SplitOriginal(request);
+            }
+
+            var sendBeforeCancel = request.ReviewFindings[0].Key == "f000001";
+            if (sendBeforeCancel) request.OnFullReadBatchDispatched!.Invoke();
+            if (Interlocked.Increment(ref entered) == 2) transportEntered.SetResult();
+            await releaseTransport.Task;
+            if (!sendBeforeCancel) request.OnFullReadBatchDispatched!.Invoke();
+            return Completed(Review(request));
+        });
+        var initial = await new FullReadAiService(client, fixture.Planner).AnswerAsync(fixture.Active.Generation, Model,
+            "总结", budgetSettings: new AiQuestionBudgetSettings());
+        client.MaxConcurrentTurns = 2;
+
+        var review = initial.ReviewSnapshot!.ReviewAsync(cancellation.Token);
+        try
+        {
+            await transportEntered.Task.WaitAsync(cancellation.Token);
+            cancellation.Cancel();
+            Assert.False(review.IsCompleted);
+        }
+        finally { releaseTransport.SetResult(); }
+        var error = await Assert.ThrowsAsync<AiQuestionBudgetCanceledException>(() => review);
+
+        Assert.Equal(1, error.BudgetStatus.StartedRequests);
+        Assert.Equal(1, error.BudgetStatus.UsageReportedRequests);
+        Assert.Equal(15, error.BudgetStatus.ActualTotalTokens);
+        Assert.Equal(0, error.BudgetStatus.PendingReservationTokens);
+        Assert.False(error.BudgetStatus.HasUncertainUsage);
+        Assert.True(initial.ReviewSnapshot.IsAvailable);
     }
 
     [Theory]
@@ -569,12 +790,43 @@ public sealed class FullReadEvidenceReviewServiceTests
     private static AiCompletion Completed(string json, AiTokenUsage? usage = null) =>
         new(json, AiCompletionStatus.Completed, "stop") { Usage = usage ?? new(10, 5, 15) };
 
-    private static Fixture Create()
+    private static AiCompletion SplitOriginal(AiRequest request, int findingsPerBatch = 1)
+    {
+        if (request.FullReadResponse == FullReadResponseKind.Arrangement) return Arrange(request);
+        var originals = request.Evidence.Where(item => !item.IsReadOnlyOverlapContext).ToArray();
+        return originals.Length > 1
+            ? new("{}", AiCompletionStatus.Incomplete, "length") { Usage = new(10, 5, 15) }
+            : Completed(Draft(request with { Evidence = originals }, findingCount: findingsPerBatch));
+    }
+
+    private static string AddLocalFinding(AiRequest request)
+    {
+        var source = Assert.Single(request.Evidence, item => !item.IsReadOnlyOverlapContext);
+        return JsonSerializer.Serialize(new
+        {
+            findings = new[] { new { key = "a1", text = $"补充：{source.Text}", sources = new[]
+                { new { message_id = source.MessageId, quote = source.Text } } } },
+            exclude = Array.Empty<object>(),
+            placements = request.ReviewFindings.Select(item => new { key = item.Key, topic = "合成主题" })
+                .Append(new { key = "a1", topic = "合成主题" }).ToArray()
+        });
+    }
+
+    private static AiCompletion Arrange(AiRequest request)
+    {
+        var ids = request.Evidence.Select(item => item.MessageId["full_read_finding_".Length..]).ToArray();
+        var sections = new[] { new { title = "合成主题", finding_ids = ids } };
+        return Completed(request.IncludeFullReadOverview
+            ? JsonSerializer.Serialize(new { sections, overview = new[] { new { text = "合成总览", finding_ids = ids } } })
+            : JsonSerializer.Serialize(new { sections }));
+    }
+
+    private static Fixture Create(int messageCount = 2)
     {
         var manager = new ActiveQueryScopeManager();
         var proposal = manager.Propose(new QueryScope(["synthetic-group"], Start, Start.AddDays(1)));
         var active = manager.Apply(proposal, manager.Confirm(proposal));
-        var messages = Enumerable.Range(1, 2).Select(index =>
+        var messages = Enumerable.Range(1, messageCount).Select(index =>
         {
             var at = Start.AddMinutes(index);
             return new CanonicalMessage(MessageIdentity.CreateStableNative("synthetic-group", index.ToString()),
@@ -610,6 +862,20 @@ public sealed class FullReadEvidenceReviewServiceTests
         }
         public long GetInputUtf8ByteUpperBound(AiRequest request) => Size(request);
         public long GetInputUtf8ByteLimit(AiRequest request) => Limit;
+        public int GetPlanningInputByteBudget(int requestedBudget) => requestedBudget;
+    }
+
+    private sealed class ConcurrentClient(Func<AiRequest, CancellationToken, Task<AiCompletion>> complete)
+        : ILocalAiClient, ILocalAiRequestInputSizer, ILocalAiRequestInputLimit, IConcurrentLocalAiClient, IReportsFullReadBatchDispatch
+    {
+        public int MaxConcurrentTurns { get; set; } = 1;
+        public Func<AiRequest, long> Size { get; init; } = _ => 100;
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([new(Model)]);
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default) =>
+            complete(request, cancellationToken);
+        public long GetInputUtf8ByteUpperBound(AiRequest request) => Size(request);
+        public long GetInputUtf8ByteLimit(AiRequest request) => 1_000;
         public int GetPlanningInputByteBudget(int requestedBudget) => requestedBudget;
     }
 }

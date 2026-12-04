@@ -83,7 +83,6 @@ public sealed class LocalAiClient : ILocalAiClient, IReportsFullReadBatchDispatc
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         cancellationToken.ThrowIfCancellationRequested();
-        lock (_modelsLock) _allowedModels = new HashSet<string>(StringComparer.Ordinal);
         using var response = await SendAsync(ModelsEndpoint, null, cancellationToken);
         var data = RequiredProperty(response.RootElement, "data");
         if (data.ValueKind != JsonValueKind.Array || data.GetArrayLength() is < 1 or > 100)
@@ -98,8 +97,12 @@ public sealed class LocalAiClient : ILocalAiClient, IReportsFullReadBatchDispatc
             if (!AiRequestPolicy.IsModelId(id) || !allowed.Add(id)) throw Error("invalid_models");
             models.Add(new AiModel(id));
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        lock (_modelsLock) _allowedModels = allowed;
+        lock (_modelsLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            _allowedModels = allowed;
+        }
         return models.AsReadOnly();
     }
 
@@ -163,9 +166,12 @@ public sealed class LocalAiClient : ILocalAiClient, IReportsFullReadBatchDispatc
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        lock (_modelsLock) _allowedModels.Clear();
+        lock (_modelsLock)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _allowedModels.Clear();
+        }
         _http.Dispose();
     }
 

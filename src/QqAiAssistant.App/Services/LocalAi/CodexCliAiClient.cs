@@ -34,7 +34,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     // Keep a bounded turn deadline; the caller can still cancel immediately.
     internal static readonly TimeSpan TurnTimeout = LocalAiClient.DefaultRequestTimeout;
     internal static readonly TimeSpan ProbeTimeout = TimeSpan.FromSeconds(20);
-    private static readonly TimeSpan LoginStatusCacheTtl = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan LoginStatusCacheTtl = TimeSpan.FromMinutes(15);
     internal static readonly UTF8Encoding Utf8 = new(false, true);
     private static readonly JsonSerializerOptions PromptJsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     // Process-scoped random key for stable citation aliases on identical original batches (enables OpenAI prompt caching).

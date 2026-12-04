@@ -21,6 +21,55 @@ public sealed partial class HarnessLocalAiClientTests
     private static AiRequest Request(string question = "问题") => new(Model, question, [new("original-source-with-long-identity-001", "中文原文\\path\n完整原文😀")]);
 
     [Fact]
+    public async Task PendingFailedAndCancelledModelRefreshesKeepTheLastSuccessfulAllowlist()
+    {
+        await using var fixture = new Fixture();
+        using var cancellation = new CancellationTokenSource();
+        var badModels = new TaskCompletionSource<IReadOnlyList<AiModel>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var attempts = 0;
+        var client = fixture.CreateClient("qwen", readModels: token => Interlocked.Increment(ref attempts) switch
+        {
+            1 => Task.FromResult<IReadOnlyList<AiModel>>([new(Model)]),
+            2 => badModels.Task,
+            3 => new TaskCompletionSource<IReadOnlyList<AiModel>>().Task.WaitAsync(token),
+            _ => Task.FromResult<IReadOnlyList<AiModel>>([new(QwenAiDefaults.FlashModelId)])
+        });
+        await client.GetModelsAsync();
+        var failingRefresh = client.GetModelsAsync();
+        try
+        {
+            await using var question = await client.BeginQuestionAsync(new(fixture.Scope, Model));
+        }
+        finally
+        {
+            badModels.SetResult([new(Model), new(Model)]);
+        }
+        Assert.Equal("invalid_models", (await Assert.ThrowsAsync<LocalAiException>(() => failingRefresh)).Code);
+
+        var cancelledRefresh = client.GetModelsAsync(cancellation.Token);
+        cancellation.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelledRefresh);
+        await using (await client.BeginQuestionAsync(new(fixture.Scope, Model))) { }
+
+        await client.GetModelsAsync();
+        var rejected = await Assert.ThrowsAsync<LocalAiException>(() => client.BeginQuestionAsync(new(fixture.Scope, Model)));
+        Assert.Equal("model_not_listed", rejected.Code);
+        await using var updated = await client.BeginQuestionAsync(new(fixture.Scope, QwenAiDefaults.FlashModelId));
+    }
+
+    [Theory]
+    [InlineData("gpt-6.2-sol", true)]
+    [InlineData("gpt-6.2-astra", true)]
+    [InlineData("gpt-6.1-terra", true)]
+    [InlineData("gpt-6.2-unverified", false)]
+    public async Task DefaultCodexVisionAllowsOnlyVerifiedModelIds(string model, bool expected)
+    {
+        await using var fixture = new Fixture();
+        var client = fixture.CreateClient("codex");
+        Assert.Equal(expected, client.SupportsImages(model));
+    }
+
+    [Fact]
     public async Task AcademicScheduleReviewKeepsTheSameEvidenceIdsAsTheClaims()
     {
         await using var fixture = new Fixture();
@@ -600,9 +649,10 @@ public sealed partial class HarnessLocalAiClientTests
             Materials = new(generation => Active && generation == Scope, Dummy);
             Client = CreateClient("qwen");
         }
-        internal HarnessLocalAiClient CreateClient(string provider, Func<string, bool>? supportsNativeImages = null) =>
+        internal HarnessLocalAiClient CreateClient(string provider, Func<string, bool>? supportsNativeImages = null,
+            Func<CancellationToken, Task<IReadOnlyList<AiModel>>>? readModels = null) =>
             new(provider, Catalog, Gateway, Materials, Host, Dummy, Dummy,
-                generation => Active && generation == Scope, () => true, supportsNativeImages);
+                generation => Active && generation == Scope, () => true, supportsNativeImages, readModels);
         internal async Task<IHarnessQuestionSession> Begin(string? chat = null, IReadOnlyList<HarnessImageAsset>? assets = null, string model = Model)
         { await Client.GetModelsAsync(); return await Client.BeginQuestionAsync(new(Scope, model, NativeChatId: chat, Assets: assets)); }
         public async ValueTask DisposeAsync() { await Gateway.DisposeAsync(); await Materials.DisposeAsync(); }

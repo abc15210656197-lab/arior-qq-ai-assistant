@@ -66,20 +66,25 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
         _scopeIsActive = scopeIsActive ?? throw new ArgumentNullException(nameof(scopeIsActive));
         _providerAllowed = providerAllowed ?? throw new ArgumentNullException(nameof(providerAllowed));
         _readModels = readModels ?? catalog.GetModelsAsync;
-        // Enable only documented models whose private native transport is covered by integration tests.
+        // Default to verified Codex model IDs and keep unknown models text-only.
         // An API connection sees images only when the user marked its model as image-capable.
         _supportsImages = supportsNativeImages ?? (model => provider == "qwen" && ApiConnection.SupportsImages && QwenAiDefaults.IsWorkspaceModel(model) ||
-            provider == "codex" && model is "gpt-6.1-sol" or "gpt-6.1-terra" or "gpt-6-luna");
+            provider == "codex" && model is "gpt-6.2-sol" or "gpt-6.2-astra" or "gpt-6.1-sol" or "gpt-6.1-terra" or "gpt-6-luna");
     }
 
     public async Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default)
     {
-        lock (_catalogLock) _models.Clear();
+        cancellationToken.ThrowIfCancellationRequested();
         var models = await _readModels(cancellationToken).ConfigureAwait(false);
         var captured = models.Select(model => new AiModel(model.Id)).ToArray();
-        if (captured.Any(model => !AiRequestPolicy.IsModelId(model.Id)) || captured.Select(model => model.Id).Distinct(StringComparer.Ordinal).Count() != captured.Length)
+        var allowed = captured.Select(model => model.Id).ToHashSet(StringComparer.Ordinal);
+        if (captured.Any(model => !AiRequestPolicy.IsModelId(model.Id)) || allowed.Count != captured.Length)
             throw Failure("invalid_models");
-        lock (_catalogLock) _models = captured.Select(model => model.Id).ToHashSet(StringComparer.Ordinal);
+        lock (_catalogLock)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            _models = allowed;
+        }
         return Array.AsReadOnly(captured);
     }
     public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default) =>

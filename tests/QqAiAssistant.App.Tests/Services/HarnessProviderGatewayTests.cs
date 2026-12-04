@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -33,6 +34,7 @@ public sealed class HarnessProviderGatewayTests
         Assert.Equal(1, handler.Calls);
         Assert.Equal(UpstreamKey, handler.Authorization);
         Assert.False(handler.HadSidecarHeaders);
+        Assert.False(handler.ConnectionClose);
         using var json = JsonDocument.Parse(handler.Body!);
         Assert.Equal("qwen3.8-max", json.RootElement.GetProperty("model").GetString());
         // Qwen counts thinking under max_completion_tokens: the 128-token answer room plus "low" thinking (4096).
@@ -427,6 +429,63 @@ public sealed class HarnessProviderGatewayTests
     }
 
     [Theory]
+    [InlineData(3, false)]
+    [InlineData(3, true)]
+    [InlineData(8192, false)]
+    [InlineData(8192, true)]
+    public async Task BufferedRequestReadsPreserveHeadersAndBodyAcrossReadBoundaries(int readSize, bool chunked)
+    {
+        var framing = chunked ? "Transfer-Encoding: chunked" : "Content-Length: 5";
+        var body = chunked ? "2\r\nab\r\n3\r\ncde\r\n0\r\n\r\n" : "abcde";
+        var padding = new string('a', 8190);
+        var wire = Encoding.ASCII.GetBytes($"POST /v1/fixture HTTP/1.1\r\nX-Padding: {padding}\r\n{framing}\r\n\r\n{body}");
+        using var stream = new SegmentedReadStream(wire, readSize);
+
+        var request = await HarnessProviderGateway.ReadRequestAsync(stream, CancellationToken.None);
+
+        Assert.Equal("POST", request.Method);
+        Assert.Equal("/v1/fixture", request.Path);
+        Assert.Equal(padding, request.Headers["X-Padding"]);
+        Assert.Equal("abcde", Encoding.ASCII.GetString(request.Body));
+    }
+
+    [Theory]
+    [InlineData("GET /v1/models HTTP/1.1\r\n\r\n")]
+    [InlineData("POST /v1/fixture HTTP/1.1\r\nContent-Length: 3\r\n\r\nabc")]
+    [InlineData("POST /v1/fixture HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n")]
+    public async Task BufferedRequestRejectsDataAlreadyReadPastTheRequestBoundary(string request)
+    {
+        var bytes = Encoding.ASCII.GetBytes(request + "x");
+        using var sameRead = new SegmentedReadStream(bytes, bytes.Length);
+
+        var error = await Assert.ThrowsAnyAsync<Exception>(() =>
+            HarnessProviderGateway.ReadRequestAsync(sameRead, CancellationToken.None));
+        Assert.Equal("Provider gateway rejected the operation.", error.Message);
+        Assert.Equal(bytes.Length, sameRead.Position);
+
+        using var separateRead = new SegmentedReadStream(bytes, bytes.Length - 1);
+        await HarnessProviderGateway.ReadRequestAsync(separateRead, CancellationToken.None);
+        Assert.Equal((int)'x', separateRead.ReadByte());
+    }
+
+    [Fact]
+    public async Task BufferedHeadersStillRejectOversizedRequestsBeforeForwarding()
+    {
+        var handler = new SyntheticHandler((_, _) => Task.FromResult(Sse(ChatEvents())));
+        await using var gateway = Gateway(handler);
+        var lease = gateway.BeginRootQuestion(Binding(), true);
+        await gateway.StartAsync();
+        using var client = Client(gateway, lease);
+        using var request = Request();
+        request.Headers.Add("X-Padding", new string('a', 32 * 1024));
+
+        using var response = await client.SendAsync(request);
+
+        Assert.Equal(HttpStatusCode.RequestHeaderFieldsTooLarge, response.StatusCode);
+        Assert.Equal(0, handler.Calls);
+    }
+
+    [Theory]
     [InlineData(HarnessProviderRequestKind.ChatCompletions, false)]
     [InlineData(HarnessProviderRequestKind.ChatCompletions, true)]
     [InlineData(HarnessProviderRequestKind.Responses, false)]
@@ -573,12 +632,14 @@ public sealed class HarnessProviderGatewayTests
         "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":10,\"total_tokens\":110}}\n\n" + "data: [DONE]\n\n";
     private sealed class SyntheticHandler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> respond) : HttpMessageHandler
     {
-        internal int Calls; internal string? Body; internal string? Authorization; internal Uri? Endpoint; internal bool HadSidecarHeaders;
+        internal int Calls; internal string? Body; internal string? Authorization; internal Uri? Endpoint;
+        internal bool HadSidecarHeaders, ConnectionClose;
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref Calls); Body = await request.Content!.ReadAsStringAsync(cancellationToken);
             Authorization = request.Headers.Authorization?.Parameter; Endpoint = request.RequestUri;
             HadSidecarHeaders = request.Headers.Contains("x-opencode-session-id") || request.Headers.Contains("x-qqai-user-message-id");
+            ConnectionClose = request.Headers.ConnectionClose == true;
             return await respond(request, cancellationToken);
         }
     }
@@ -586,5 +647,11 @@ public sealed class HarnessProviderGatewayTests
     {
         protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => stream.WriteAsync(body).AsTask();
         protected override bool TryComputeLength(out long length) { length = 0; return false; }
+    }
+
+    private sealed class SegmentedReadStream(byte[] wire, int readSize) : MemoryStream(wire, writable: false)
+    {
+        public override ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default) =>
+            base.ReadAsync(buffer[..Math.Min(buffer.Length, readSize)], cancellationToken);
     }
 }

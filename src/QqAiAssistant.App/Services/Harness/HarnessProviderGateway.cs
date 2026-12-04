@@ -74,7 +74,8 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
         {
             // The system proxy applies to a service abroad; loopback (the local Codex proxy) bypasses it.
             UseProxy = true, AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.None,
-            ConnectTimeout = TimeSpan.FromSeconds(10), MaxConnectionsPerServer = 16
+            ConnectTimeout = TimeSpan.FromSeconds(10), MaxConnectionsPerServer = 16,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2)
         }, disposeHandler: true) { Timeout = Timeout.InfiniteTimeSpan };
     }
 
@@ -326,7 +327,6 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                         Version = HttpVersion.Version11, VersionPolicy = HttpVersionPolicy.RequestVersionExact,
                         Content = call.Request.CreateHttpContent()
                     };
-                    forward.Headers.ConnectionClose = true;
                     forward.Headers.Authorization = new AuthenticationHeaderValue("Bearer", upstream.ApiKey);
                     forward.Headers.Accept.Add(new("text/event-stream"));
                     call.MarkSent();
