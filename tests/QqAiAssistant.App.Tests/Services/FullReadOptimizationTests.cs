@@ -79,15 +79,49 @@ public sealed class FullReadOptimizationTests
             Assert.True(estimated >= actual, $"Under-estimated at {accepted.Count}: estimated={estimated}, actual={actual}");
         }
 
-        // The 1,703 messages fit with either budget. The unrelated groups keep their own batches.
+        // Both conversations fit in the same request under either budget.
         var bytePlanner = new FullReadPlanner(manager, new FullStore(messages), 640 * 1024, stableMaterialPacking: true);
         var bytePlan = bytePlanner.Build(active.Generation, "总结一下", dynamicContextMemory: dynamicMemory);
-        Assert.Equal([165, 1538], bytePlan.Batches.Select(batch => batch.MessageCount).Order());
+        Assert.Equal(messages.Count, Assert.Single(bytePlan.Batches).MessageCount);
 
         var codexClient = new CodexCliAiClient();
         var tokenPlanner = bytePlanner.WithTokenBudget(codexClient, "gpt-6.1-terra");
         var tokenPlan = tokenPlanner.Build(active.Generation, "总结一下", dynamicContextMemory: dynamicMemory);
-        Assert.Equal([165, 1538], tokenPlan.Batches.Select(batch => batch.MessageCount).Order());
+        Assert.Equal(messages.Select(message => message.MessageId),
+            Assert.Single(tokenPlan.Batches).Evidence.Select(item => item.MessageId));
+    }
+
+    [Fact]
+    public void CalibratedPackingSplitsAtTheExistingEvidenceCharacterLimitBeforeDispatch()
+    {
+        const string groupId = "group-long-label";
+        var manager = new ActiveQueryScopeManager();
+        var proposal = manager.Propose(new QueryScope([groupId], Start, Start.AddDays(1)));
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var groupName = new string('群', 250);
+        var messages = Enumerable.Range(0, 7_000).Select(index =>
+        {
+            var at = Start.AddSeconds(index);
+            return new CanonicalMessage(MessageIdentity.CreateStableNative(groupId, $"m{index}"), groupId, groupName,
+                "sender", "同学", at, at, at, [new MessageElement(0, MessageElementKind.Text, "收到")]);
+        }).ToArray();
+        var planner = new FullReadPlanner(manager, new FullStore(messages))
+            .WithTokenBudget(new WidePlanningBudget(), CodexCliAiClient.ModelId);
+
+        var plan = planner.Build(active.Generation, "总结");
+
+        Assert.Equal(2, plan.Batches.Count);
+        Assert.Equal(messages.Length, plan.Batches.Sum(batch => batch.MessageCount));
+        Assert.Equal(FullReadCutReason.EvidenceFragment, plan.Batches[0].CutReason);
+        foreach (var batch in plan.Batches)
+        {
+            var request = new AiRequest(CodexCliAiClient.ModelId, "总结", batch.Evidence)
+            {
+                FullReadResponse = FullReadResponseKind.Findings
+            };
+            Assert.Equal(batch.Evidence.Count, AiRequestPolicy.ValidateAndCapture(request, _ => true,
+                code => new LocalAiException(code, code)).Evidence.Count);
+        }
     }
 
     [Fact]
@@ -216,6 +250,17 @@ public sealed class FullReadOptimizationTests
             new MessageSearchHit(msg.MessageId, msg.GroupId, msg.GroupDisplayName, msg.SenderDisplayName,
                 msg.ServerTimestampUtc, msg.VisibleText).Citation,
             AiSourceMetadataFactory.Create(msg));
+
+    private sealed class WidePlanningBudget : ILocalAiTokenBudget
+    {
+        public int GetPlanningInputTokenBudget(string modelId) => RequestTokenEstimator.LargeWindowPlanningTarget;
+        public bool UsesCalibratedFullReadEstimate(string modelId) => true;
+        public long GetMaxWireUtf8Bytes(string modelId) =>
+            RequestTokenEstimator.MaxWireUtf8BytesForCodex(modelId, fullRead: true, effectiveWindow: 828_400);
+        public long GetInputTokenLimit(AiRequest request) => throw new NotSupportedException();
+        public long GetInputTokenUpperBound(AiRequest request) => throw new NotSupportedException();
+        public long GetWireInputUtf8Bytes(AiRequest request) => throw new NotSupportedException();
+    }
 
     private sealed class FullStore(IReadOnlyList<CanonicalMessage> messages) : IFullScopeMessageQueryStore
     {

@@ -1347,7 +1347,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             {
                 if (tokenBudget.GetInputTokenUpperBound(request) > tokenBudget.GetInputTokenLimit(request))
                     return false;
-                return tokenBudget.GetWireInputUtf8Bytes(request) <= tokenBudget.GetMaxWireUtf8Bytes(request.ModelId);
+                return tokenBudget.GetWireInputUtf8Bytes(request) <= tokenBudget.GetMaxWireUtf8Bytes(request);
             }
             // Explicit review can use space above the extraction planning target.
             var genericLimit = request.IsEvidenceReview ? LocalAiRequestSizer.MaximumInputUtf8Bytes

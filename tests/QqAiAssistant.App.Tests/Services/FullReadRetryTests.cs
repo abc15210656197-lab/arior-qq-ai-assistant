@@ -15,6 +15,9 @@ public sealed class FullReadRetryTests
     private const string TestQuestion = "总结群消息";
     private static readonly DateTimeOffset AskedAt = new(2026, 12, 3, 6, 39, 0, TimeSpan.Zero);
     private static readonly AiQuestionBudgetSettings TestBudget = new(500_000);
+    // Both planning estimators charge two tokens per kana character. Each source fits,
+    // and together the two sources exceed the actual model's planning budget.
+    private static readonly string BatchFiller = new('あ', RequestTokenEstimator.PlanningInputTokenBudgetForCodex(TestModel) * 3 / 10);
 
     [Fact]
     public async Task StreamingRetryWithAllConfirmedBatchesCompletesWithoutDispatchOrCurrentUsage()
@@ -236,7 +239,12 @@ public sealed class FullReadRetryTests
 
     private static CanonicalMessage Message(string group, string text) =>
         new(MessageIdentity.CreateStableNative(group, "1"), group, group, "sender", "同学",
-            AskedAt.AddMinutes(-1), AskedAt.AddMinutes(-1), AskedAt.AddMinutes(-1), [new(0, MessageElementKind.Text, text)]);
+            AskedAt.AddMinutes(-1), AskedAt.AddMinutes(-1), AskedAt.AddMinutes(-1),
+            [
+                new(0, MessageElementKind.Text, text),
+                .. BatchFiller.Chunk(60_000).Select((part, index) =>
+                    new MessageElement(index + 1, MessageElementKind.Text, new string(part)))
+            ]);
 
     private sealed class ArchiveStore : IMessageQueryStore
     {

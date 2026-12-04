@@ -475,7 +475,7 @@ public sealed class FullReadStreamingTests
         var source = request.Evidence.First(item => !item.IsReadOnlyOverlapContext);
         return Complete(new
         {
-            findings = new[] { new { text = Group(request), sources = new[] { new { message_id = source.MessageId, quote = source.Text } } } },
+            findings = new[] { new { text = Group(request), sources = new[] { new { message_id = source.MessageId, quote = "合成课程安排" } } } },
             sections = Array.Empty<object>()
         });
     }
@@ -512,13 +512,16 @@ public sealed class FullReadStreamingTests
         var manager = new ActiveQueryScopeManager();
         var proposal = manager.Propose(new QueryScope(ids, Start, Start.AddDays(1)));
         var active = manager.Apply(proposal, manager.Confirm(proposal));
+        // The multi-batch race fixtures seal on the wire budget as soon as the next
+        // conversation's original arrives, before its asynchronous media starts.
+        var text = groups > 1 ? "合成课程安排" + new string('x', 13_000) : "合成课程安排";
         var messages = ids.SelectMany(groupId => Enumerable.Range(1, messagesPerGroup).Select(index =>
         {
             var time = Start.AddMinutes(index);
             return new CanonicalMessage(MessageIdentity.CreateStableNative(groupId, index.ToString()), groupId,
-                groupId, "reader", "同学", time, time, time, [new MessageElement(0, MessageElementKind.Text, "合成课程安排")]);
+                groupId, "reader", "同学", time, time, time, [new MessageElement(0, MessageElementKind.Text, text)]);
         })).ToArray();
-        return (active, new FullReadPlanner(manager, new ArchiveStore(messages)));
+        return (active, new FullReadPlanner(manager, new ArchiveStore(messages), 40_000));
     }
 
     private sealed class ArchiveStore(IReadOnlyList<CanonicalMessage> messages) : IMessageQueryStore

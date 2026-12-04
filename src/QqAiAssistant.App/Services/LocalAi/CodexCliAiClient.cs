@@ -216,8 +216,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         var images = ImagesFor(request);
         var availableMaterials = MaterialsFor(request);
         var turn = Prepare(request, images, hasMaterialTools: availableMaterials is not null);
-        if (WireInputSize(turn, request, images) > GetMaxWireUtf8Bytes(turn.ModelId) ||
-            EstimateTurnTokensUpperBound(turn, request, images) >
+        if (WireInputSize(turn, request, images) > MaxWireInputBytes(request, turn.Context) ||
+            EstimateTurnTokensUpperBound(turn, request, images, cancellationToken) >
                 RequestTokenEstimator.HardInputTokenLimitForWindow(turn.Context.EffectiveWindow))
         {
             var error = Error("input_too_large");
@@ -406,7 +406,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         return InputSize(Prepare(request, images, hasMaterialTools: MaterialsFor(request) is not null), request, images);
     }
 
-    public long GetInputUtf8ByteLimit(AiRequest request) => GetMaxWireUtf8Bytes(request.ModelId);
+    public long GetInputUtf8ByteLimit(AiRequest request) => GetMaxWireUtf8Bytes(request);
 
     long ILocalAiTokenBudget.GetWireInputUtf8Bytes(AiRequest request)
     {
@@ -416,6 +416,10 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     public int GetPlanningInputTokenBudget(string modelId) =>
         RequestTokenEstimator.PlanningInputTokenBudgetForCodex(modelId);
+
+    public bool UsesCalibratedFullReadEstimate(string modelId) =>
+        RequestTokenEstimator.SupportsCalibratedFullRead(
+            RequestTokenEstimator.ContextForCodex(modelId, fullRead: true).EffectiveWindow);
 
     public long GetInputTokenLimit(AiRequest request) =>
         RequestTokenEstimator.HardInputTokenLimitForWindow(ContextFor(request).EffectiveWindow);
@@ -427,7 +431,13 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     }
 
     public long GetMaxWireUtf8Bytes(string modelId) =>
-        RequestTokenEstimator.MaxWireUtf8BytesForCodex(modelId);
+        RequestTokenEstimator.MaxWireUtf8BytesForCodex(modelId, fullRead: true,
+            RequestTokenEstimator.ContextForCodex(modelId, fullRead: true).EffectiveWindow);
+
+    public long GetMaxWireUtf8Bytes(AiRequest request) => MaxWireInputBytes(request, ContextFor(request));
+
+    private static long MaxWireInputBytes(AiRequest request, CodexRequestContext context) =>
+        RequestTokenEstimator.MaxWireUtf8BytesForCodex(request.ModelId, IsFullReadExtraction(request), context.EffectiveWindow);
 
     public int GetPlanningInputByteBudget(int requestedBudget)
     {
@@ -488,7 +498,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     private static long InputSize(PreparedTurn turn, AiRequest request, IReadOnlyList<HarnessImageAsset> images) =>
         ExceedsImageByteLimit(request, images)
-            ? RequestTokenEstimator.MaxWireUtf8BytesForCodex(turn.ModelId) + 1L
+            ? MaxWireInputBytes(request, turn.Context) + 1L
             : turn.InputBytes + images.Sum(image => VisualInputTokenEstimator.ForCodex(image, turn.ModelId));
 
     // CLI images are passed by path. For full reading, only the prompt itself goes
@@ -496,12 +506,18 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     private static long WireInputSize(PreparedTurn turn, AiRequest request, IReadOnlyList<HarnessImageAsset> images) =>
         IsFullReadExtraction(request) ? turn.InputBytes : InputSize(turn, request, images);
 
-    private static long EstimateTurnTokensUpperBound(PreparedTurn turn, AiRequest request, IReadOnlyList<HarnessImageAsset> images) =>
-        ExceedsImageByteLimit(request, images)
-            ? RequestTokenEstimator.HardInputTokenLimitForWindow(turn.Context.EffectiveWindow) + 1L
-            : checked(RequestTokenEstimator.CodexCliBasePromptTokenReserve +
-                RequestTokenEstimator.EstimateUpperTokens(turn.Prompt) +
-                images.Sum(image => VisualInputTokenEstimator.ForCodex(image, turn.ModelId)));
+    private static long EstimateTurnTokensUpperBound(PreparedTurn turn, AiRequest request,
+        IReadOnlyList<HarnessImageAsset> images, CancellationToken cancellationToken = default)
+    {
+        if (ExceedsImageByteLimit(request, images))
+            return RequestTokenEstimator.HardInputTokenLimitForWindow(turn.Context.EffectiveWindow) + 1L;
+
+        var calibrated = IsFullReadExtraction(request) &&
+            RequestTokenEstimator.SupportsCalibratedFullRead(turn.Context.EffectiveWindow);
+        return checked(RequestTokenEstimator.CodexCliBasePromptTokenReserve +
+            RequestTokenEstimator.EstimateFullReadSendTextTokens(turn.Prompt, calibrated, cancellationToken) +
+            images.Sum(image => VisualInputTokenEstimator.ForCodex(image, turn.ModelId)));
+    }
 
     internal static string[] BuildTurnArguments(string effort, string modelId = ModelId, bool detailedAnswer = false,
         IReadOnlyList<string>? imagePaths = null, bool enablePublicWeb = false, Uri? materialUrl = null,
@@ -596,7 +612,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                 reusedCitations = priorCitations.TryReuseForContinuation(validated);
             citations = reusedCitations ?? CreateCitations(validated);
         }
-        var maxWireBytes = (int)Math.Min(int.MaxValue, RequestTokenEstimator.MaxWireUtf8BytesForCodex(validated.ModelId));
+        var maxWireBytes = (int)Math.Min(int.MaxValue, MaxWireInputBytes(validated, context));
         var fitted = LocalAiRequestSizer.FitConversationTurns(citations?.WireRequest ?? validated,
             maxWireBytes, 2048);
         var messages = LocalAiRequestSizer.BuildMessages(fitted, citations is null ? null : CitationAliasTransport.InstructionsFor(fitted));

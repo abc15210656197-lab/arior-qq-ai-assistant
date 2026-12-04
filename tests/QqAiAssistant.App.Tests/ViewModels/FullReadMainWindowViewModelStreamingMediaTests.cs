@@ -8,6 +8,7 @@ using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.ViewModels;
+using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Search.Query;
 
 namespace QqAiAssistant.App.Tests.ViewModels;
@@ -101,13 +102,23 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
-    public async Task AttachAllSummarySendsFirstGroupBeforeSecondGroupMediaIsReady()
+    public async Task AttachAllSummarySendsFullBatchBeforeLaterGroupMediaIsReady()
     {
         const string groupA = "10001", groupB = "10002";
+        const string providerId = "codex";
+        const string modelId = LocalAiDefaults.PreferredModelId;
+        var room = HarnessLocalAiClient.InputUtf8ByteLimit(providerId, new(Guid.Empty, modelId), default) -
+            HarnessLocalAiClient.EngineOverheadBytes - HarnessProviderRequestPolicy.InputFramingReserve;
+        var planningBudget = Math.Min(room,
+            RequestTokenEstimator.PlanningInputTokenBudgetForWindow(HarnessModelContextPolicy.Window(providerId, modelId)));
+        // Kana costs two planning tokens per character. Each original fills about
+        // 60% of the actual budget, leaving room for its image and file.
+        var capacityPadding = new string('あ', checked((int)(planningBudget * 3 / 10)));
+        string[] notices = ["甲群原文：紫色样品放在三号柜。", "乙群原文：绿色样品放在四号柜。"];
         var originals = new[]
         {
-            Message("offline-a", "甲群原文：紫色样品放在三号柜。", Start.AddHours(1), groupA),
-            Message("offline-b", "乙群原文：绿色样品放在四号柜。", Start.AddHours(2), groupB)
+            BudgetedMessage("offline-a", notices[0], Start.AddHours(1), groupA),
+            BudgetedMessage("offline-b", notices[1], Start.AddHours(2), groupB)
         };
         string[] fileTexts = ["甲群附件正文：记录编号 LX-951。", "乙群附件正文：记录编号 QN-482。"];
         string[] pngs =
@@ -120,7 +131,7 @@ public sealed partial class FullReadMainWindowViewModelTests
 
         var session = new FakeSession();
         var store = new SyntheticStore(originals.Reverse().ToArray());
-        var provider = new StreamingSummaryProvider(originals.Select(item => item.VisibleText).ToArray(), fileTexts);
+        var provider = new StreamingSummaryProvider(originals.Select(item => item.VisibleText).ToArray(), notices, fileTexts);
         bool ScopeIsActive(Guid generation) => session.ScopeManager.GetCurrent()?.Generation == generation;
         const string internalToken = "synthetic-streaming-summary-internal-token";
         await using var gateway = new HarnessProviderGateway(new(ScopeIsActive), (binding, kind) =>
@@ -271,11 +282,20 @@ public sealed partial class FullReadMainWindowViewModelTests
             provider.AllowSecondReply.TrySetResult();
             model.CancelAiCommand.CanExecuteChanged -= NotifyCompletion;
         }
+
+        CanonicalMessage BudgetedMessage(string id, string notice, DateTimeOffset time, string group) =>
+            new(MessageIdentity.CreateStableNative(group, id), group, "合成群", "synthetic-student", "合成同学",
+                time, time, time,
+                [
+                    new(0, MessageElementKind.Text, notice),
+                    .. capacityPadding.Chunk(60_000).Select((part, index) =>
+                        new MessageElement(index + 1, MessageElementKind.Text, new string(part)))
+                ]);
     }
 
     private sealed record StreamingSummaryRequest(int GroupIndex, string Image);
 
-    private sealed class StreamingSummaryProvider(string[] originalTexts, string[] fileTexts) : HttpMessageHandler
+    private sealed class StreamingSummaryProvider(string[] originalTexts, string[] notices, string[] fileTexts) : HttpMessageHandler
     {
         internal const string FirstFinding = "甲群记录了紫色样品的存放位置和编号。";
         internal const string SecondFinding = "乙群记录了绿色样品的存放位置和编号。";
@@ -316,7 +336,7 @@ public sealed partial class FullReadMainWindowViewModelTests
                 {
                     findings = new[] { new { text = index == 0 ? FirstFinding : SecondFinding, sources = new[]
                     {
-                        new { message_id = original[0].GetString(), quote = (string?)originalTexts[index] },
+                        new { message_id = original[0].GetString(), quote = (string?)notices[index] },
                         new { message_id = image[0].GetString(), quote = (string?)null },
                         new { message_id = file[0].GetString(), quote = (string?)fileTexts[index] }
                     } } },

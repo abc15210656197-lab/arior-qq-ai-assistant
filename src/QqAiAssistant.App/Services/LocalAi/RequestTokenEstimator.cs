@@ -9,8 +9,11 @@ namespace QqAiAssistant.App.Services.LocalAi;
 /// </summary>
 internal interface ILocalAiTokenBudget
 {
-    /// <summary>Safe planning input token budget (estimated upper bound, excluding base CLI reserve).</summary>
+    /// <summary>Planning input token budget, excluding base CLI reserve.</summary>
     int GetPlanningInputTokenBudget(string modelId);
+
+    /// <summary>Whether the planner may use the compact full-read text estimate for this model.</summary>
+    bool UsesCalibratedFullReadEstimate(string modelId) => false;
 
     /// <summary>Hard pre-send input token ceiling (estimated upper bound, including base CLI reserve and images).</summary>
     long GetInputTokenLimit(AiRequest request);
@@ -23,6 +26,8 @@ internal interface ILocalAiTokenBudget
 
     /// <summary>Hard UTF-8 wire byte safety ceiling so pathological inputs never exhaust memory or stdio pipes.</summary>
     long GetMaxWireUtf8Bytes(string modelId);
+
+    long GetMaxWireUtf8Bytes(AiRequest request) => GetMaxWireUtf8Bytes(request.ModelId);
 }
 
 internal readonly record struct CodexRequestContext(int EffectiveWindow, int? ConfiguredWindow = null);
@@ -39,8 +44,8 @@ internal static class RequestTokenEstimator
     internal const int MaximumOutputAndReasoningReserve = 128_000;
     internal const int LargeWindowPlanningTarget = 600_000;
     public const int PlanningInputTokenBudgetSmall = 85_000;
-    // The text wire limit is independent of the model's default context window.
     private const int MaximumCompactWireUtf8Bytes = 2_600_000;
+    private const int MaximumWideFullReadWireUtf8Bytes = 5_000_000;
 
     internal static int PlanningInputTokenBudgetForCodex(string? modelId) =>
         PlanningInputTokenBudgetForWindow(ContextForCodex(modelId, fullRead: true).EffectiveWindow);
@@ -56,12 +61,14 @@ internal static class RequestTokenEstimator
     {
         var defaultWindow = model?.ContextWindow ?? CodexCliModelCatalog.FallbackContextWindow;
         if (fullRead && model is { HasReportedContextWindow: true, MaximumContextWindow: { } maximum } &&
-            PlanningInputTokenBudgetForWindow(defaultWindow) < LargeWindowPlanningTarget)
+            !SupportsCalibratedFullRead(defaultWindow))
         {
             // Codex clamps the explicit per-thread/per-process setting to the model catalog's raw maximum.
             // Plan with the corresponding usable window only when there is room for the target and the reserves.
             var usable = CodexCliModelCatalog.EffectiveWindow(maximum, model.EffectiveContextWindowPercent);
-            if (PlanningInputTokenBudgetForWindow(usable) == LargeWindowPlanningTarget)
+            if (SupportsCalibratedFullRead(usable) ||
+                PlanningInputTokenBudgetForWindow(defaultWindow) < LargeWindowPlanningTarget &&
+                PlanningInputTokenBudgetForWindow(usable) == LargeWindowPlanningTarget)
                 return new(usable, maximum);
         }
         return new(defaultWindow);
@@ -77,10 +84,86 @@ internal static class RequestTokenEstimator
         return window - reserve;
     }
 
-    internal static long MaxWireUtf8BytesForCodex(string? modelId) =>
-        CodexCliModelCatalog.HasBaseline(modelId) ||
-        HarnessModelContextPolicy.Window("codex", modelId ?? string.Empty) >= 800_000
+    internal static bool SupportsCalibratedFullRead(int effectiveWindow) =>
+        HardInputTokenLimitForWindow(effectiveWindow) >=
+            CodexCliBasePromptTokenReserve + FullReadSendMargin(LargeWindowPlanningTarget);
+
+    internal static long MaxWireUtf8BytesForCodex(string? modelId, bool fullRead, int effectiveWindow)
+    {
+        if (fullRead && SupportsCalibratedFullRead(effectiveWindow)) return MaximumWideFullReadWireUtf8Bytes;
+        return CodexCliModelCatalog.HasBaseline(modelId) ||
+            HarnessModelContextPolicy.Window("codex", modelId ?? string.Empty) >= 800_000
             ? MaximumCompactWireUtf8Bytes : LocalAiRequestSizer.MaximumInputUtf8Bytes;
+    }
+
+    internal static long EstimateFullReadTokens(string? text, bool calibrated, CancellationToken token = default) =>
+        calibrated ? EstimateCompactTextTokens(text.AsSpan(), token) : EstimateUpperTokens(text, token);
+
+    internal static long EstimateFullReadSendTextTokens(string? text, bool calibrated, CancellationToken token = default)
+    {
+        var estimate = EstimateFullReadTokens(text, calibrated, token);
+        return calibrated ? FullReadSendMargin(estimate) : estimate;
+    }
+
+    // Independently check the actual serialized prompt with 10% tolerance for estimator error.
+    // The model window reserves space for output/reasoning and Codex's hidden prompt separately.
+    internal static long FullReadSendMargin(long promptTokens) => (11 * promptTokens + 9) / 10;
+
+    private enum AsciiRun { None, Letters, Digits, Whitespace, Punctuation }
+
+    private static long EstimateCompactTextTokens(ReadOnlySpan<char> text, CancellationToken token)
+    {
+        double estimate = 0;
+        var previousAscii = AsciiRun.None;
+        var asciiLength = 0;
+        var steps = 0;
+        foreach (var rune in text.EnumerateRunes())
+        {
+            if ((steps++ & 4095) == 0) token.ThrowIfCancellationRequested();
+            var ascii = AsciiClass(rune);
+            if (ascii != previousAscii)
+            {
+                estimate += EstimateAsciiRun(previousAscii, asciiLength);
+                previousAscii = ascii;
+                asciiLength = 0;
+            }
+            if (ascii != AsciiRun.None)
+            {
+                asciiLength++;
+                continue;
+            }
+
+            estimate += rune.Value switch
+            {
+                >= FullReadHanTokenWeights.FirstScalar and <= FullReadHanTokenWeights.LastScalar =>
+                    FullReadHanTokenWeights.Estimate(rune.Value),
+                '、' or '。' or '，' or '！' or '？' or '；' or '：' or '‘' or '’' or '“' or '”' or '（' or '）' or
+                    '【' or '】' or '《' or '》' or '·' or '…' or '—' or '－' or '～' or '「' or '」' or '『' or '』' => 0.90,
+                _ when Rune.IsWhiteSpace(rune) => 1,
+                _ => Math.Max(3, rune.Utf8SequenceLength)
+            };
+        }
+        token.ThrowIfCancellationRequested();
+        return (long)Math.Ceiling(estimate + EstimateAsciiRun(previousAscii, asciiLength));
+    }
+
+    private static AsciiRun AsciiClass(Rune rune) => rune.Value switch
+    {
+        >= 'a' and <= 'z' or >= 'A' and <= 'Z' => AsciiRun.Letters,
+        >= '0' and <= '9' => AsciiRun.Digits,
+        ' ' or '\t' or '\n' or '\r' => AsciiRun.Whitespace,
+        <= 0x7f => AsciiRun.Punctuation,
+        _ => AsciiRun.None
+    };
+
+    private static double EstimateAsciiRun(AsciiRun kind, int length) => kind switch
+    {
+        AsciiRun.Letters => Math.Max(1, 0.30 * length + 0.3) + 0.35 * Math.Max(0, length - 16),
+        AsciiRun.Digits => (length + 2L) / 3,
+        AsciiRun.Whitespace => 0.35 * length,
+        AsciiRun.Punctuation => Math.Max(1, 0.50 * length) + 0.40 * Math.Max(0, length - 16),
+        _ => 0
+    };
 
     /// <summary>
     /// Computes a conservative upper-bound token count for <paramref name="text"/> using the same rune

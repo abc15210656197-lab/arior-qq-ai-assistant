@@ -35,10 +35,11 @@ internal static class FullReadPrompt
                 Encoding.UTF8.GetByteCount(evidence.MessageId) + 40
             : 0);
 
-    internal static long ReadOnlyOverlapTokens(AiEvidence evidence) =>
+    internal static long ReadOnlyOverlapTokens(AiEvidence evidence, bool useCalibratedTokens = false) =>
         (evidence.IsReadOnlyOverlapContext ? 20 : 0) +
         (evidence.ReadOnlyOverlapPrefix is { } prefix
-            ? RequestTokenEstimator.EstimateUpperTokens(JsonSerializer.Serialize(prefix, InputJsonOptions).AsSpan()) + 32
+            ? RequestTokenEstimator.EstimateFullReadTokens(JsonSerializer.Serialize(prefix, InputJsonOptions),
+                useCalibratedTokens) + 32
             : 0);
 
     internal static string SystemInstructions(AiRequest request) => request.IsQuoteRepair

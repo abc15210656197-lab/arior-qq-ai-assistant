@@ -24,7 +24,6 @@ internal enum FullReadCutReason
     EndOfMaterials = 0,
     TextWireBytes = 1,
     InputTokens = 2,
-    GroupBoundary = 4,
     EvidenceFragment = 8
 }
 
@@ -272,6 +271,7 @@ public sealed class FullReadPlanner
         var activeTokenBudget = _tokenBudget is not null && !string.IsNullOrWhiteSpace(_tokenBudgetModelId)
             ? _tokenBudget.GetPlanningInputTokenBudget(_tokenBudgetModelId)
             : 0;
+        var useCalibratedTokens = activeTokenBudget > 0 && _tokenBudget!.UsesCalibratedFullReadEstimate(_tokenBudgetModelId!);
         var activeByteBudget = activeTokenBudget > 0
             ? _tokenBudget!.GetMaxWireUtf8Bytes(_tokenBudgetModelId!)
             : (long)InputByteBudget;
@@ -294,23 +294,24 @@ public sealed class FullReadPlanner
         if (activeTokenBudget > 0)
         {
             emptyTokensUpper = checked(6_000L +
-                RequestTokenEstimator.EstimateUpperTokens(background, token) +
-                RequestTokenEstimator.EstimateUpperTokens(trimmedQuestion, token) +
-                RequestTokenEstimator.EstimateUpperTokens(workspaceMemory, token) +
-                RequestTokenEstimator.EstimateUpperTokens(dynamicContextMemory, token));
+                RequestTokenEstimator.EstimateFullReadTokens(background, useCalibratedTokens, token) +
+                RequestTokenEstimator.EstimateFullReadTokens(trimmedQuestion, useCalibratedTokens, token) +
+                RequestTokenEstimator.EstimateFullReadTokens(workspaceMemory, useCalibratedTokens, token) +
+                RequestTokenEstimator.EstimateFullReadTokens(dynamicContextMemory, useCalibratedTokens, token));
             foreach (var turn in retainedContext)
                 emptyTokensUpper = checked(emptyTokensUpper +
-                    RequestTokenEstimator.EstimateUpperTokens(turn.Question, token) +
-                    RequestTokenEstimator.EstimateUpperTokens(turn.Answer, token) + 32L);
+                    RequestTokenEstimator.EstimateFullReadTokens(turn.Question, useCalibratedTokens, token) +
+                    RequestTokenEstimator.EstimateFullReadTokens(turn.Answer, useCalibratedTokens, token) + 32L);
             if (_stableMaterialPacking) emptyTokensUpper = Math.Max(emptyTokensUpper, 20_000L);
         }
         var currentSize = emptySize + CompactEvidenceTransport.HeaderReserveBytes;
         var currentTokensUpper = emptyTokensUpper;
         long currentImageBytes = 0;
         long currentImageTokens = 0;
+        var currentEvidenceCharacters = 0;
         var includeBackgroundBindings = BackgroundGroupBindingTransport.NeedsBindings(dynamicContextMemory);
-        var packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
-        var overlapSizer = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
+        var packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings, useCalibratedTokens: useCalibratedTokens);
+        var overlapSizer = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings, useCalibratedTokens: useCalibratedTokens);
         var messageEntries = new List<AiEvidence>(unique.Count);
         foreach (var message in ReadingOrder(unique.Values))
         {
@@ -369,8 +370,7 @@ public sealed class FullReadPlanner
         foreach (var entry in orderedEntries)
         {
             Check(generation, token);
-            var conversation = ConversationKey(entry.Evidence);
-            await SwitchConversationAsync(conversation).ConfigureAwait(false);
+            SwitchConversation(entry.Evidence);
             await AddOriginalAsync(entry).ConfigureAwait(false);
             if (attachmentsByMessage.TryGetValue(entry.Evidence.MessageId, out var related))
                 foreach (var media in related.OrderBy(item => ElementPosition(item.Evidence)))
@@ -382,14 +382,14 @@ public sealed class FullReadPlanner
         foreach (var attachment in independentAttachments)
         {
             Check(generation, token);
+            SwitchConversation(attachment.Evidence);
             await AddOriginalAsync(attachment).ConfigureAwait(false);
         }
         if (prepareIndependentAttachments is not null)
         {
             await foreach (var attachment in prepareIndependentAttachments(token).WithCancellation(token).ConfigureAwait(false))
             {
-                if (attachment.FullReadAnchorMessageId is not null)
-                    await SwitchConversationAsync(ConversationKey(attachment)).ConfigureAwait(false);
+                SwitchConversation(attachment);
                 await AddPreparedAttachmentAsync(attachment, parent: null).ConfigureAwait(false);
             }
         }
@@ -417,10 +417,12 @@ public sealed class FullReadPlanner
             GroupBackgroundScope = backgroundScope
         };
 
-        async ValueTask SwitchConversationAsync(string? next)
+        void SwitchConversation(AiEvidence evidence)
         {
+            var next = ConversationKey(evidence);
             if (currentConversation == next) return;
-            await FlushAsync(FullReadCutReason.GroupBoundary).ConfigureAwait(false);
+            // Already packed context still belongs to its own group's rows in this batch.
+            // A new conversation only resets the context offered across the next cut.
             previousBatch = [];
             currentConversation = next;
         }
@@ -469,7 +471,8 @@ public sealed class FullReadPlanner
                     remaining = remaining with { ReadOnlyOverlapPrefix = null };
                 var entryBytes = EntrySize(remaining);
                 var entryTokens = EntryTokens(remaining);
-                var cut = FitReason(entryBytes, entryTokens, entry);
+                var entryCharacters = EntryCharacters(remaining);
+                var cut = FitReason(entryBytes, entryTokens, entryCharacters, entry);
                 if (remaining.Text.Length > LocalAiClient.MaximumEvidenceCharacters) cut |= FullReadCutReason.EvidenceFragment;
                 if (cut != FullReadCutReason.EndOfMaterials && current.Count > 0)
                 {
@@ -485,26 +488,28 @@ public sealed class FullReadPlanner
                     remaining = remaining with { Text = remaining.Text[..length] };
                     entryBytes = EntrySize(remaining);
                     entryTokens = EntryTokens(remaining);
+                    entryCharacters = EntryCharacters(remaining);
                 }
                 if (remaining.FullReadAnchorMessageId is not null)
                     foreach (var anchor in AnchorOverlap([remaining], FindEarlierSource))
-                        TryAddOverlap(anchor, entryBytes, entryTokens, entry);
+                        TryAddOverlap(anchor, entryBytes, entryTokens, entryCharacters, entry);
                 if (current.Count == 0 && previousBatch.Count > 0 && offset == 0 && SameGroup(previousBatch[^1], remaining))
                 {
                     foreach (var context in ReplyOverlap([remaining], FindEarlierSource)
                                  .Concat(RecentOverlap(previousBatch, remaining)))
-                        TryAddOverlap(context, entryBytes, entryTokens, entry);
+                        TryAddOverlap(context, entryBytes, entryTokens, entryCharacters, entry);
                 }
                 else if (current.Count > 0 && previousBatch.Count > 0 &&
                          SameGroup(previousBatch[^1], current[0]) && SameGroup(current[0], remaining))
                 {
                     foreach (var context in ReplyOverlap([remaining], FindEarlierSource))
-                        TryAddOverlap(context, entryBytes, entryTokens, entry);
+                        TryAddOverlap(context, entryBytes, entryTokens, entryCharacters, entry);
                 }
                 currentSize += entryBytes + entry.ImageMappingBytes + (current.Count == 0 ? 0 : 1);
                 currentTokensUpper += entryTokens + entry.ImageMappingTokens;
                 currentImageBytes += entry.ImageBytes;
                 currentImageTokens += entry.ImageTokens;
+                currentEvidenceCharacters += entryCharacters;
                 current.Add(remaining);
                 packing.Accept(remaining);
                 currentIds.Add(remaining.MessageId);
@@ -520,37 +525,43 @@ public sealed class FullReadPlanner
         }
 
         long EntryTokens(AiEvidence evidence) => activeTokenBudget > 0
-            ? packing.MeasureTokensUpperBound(evidence, useShortCitationAlias: true) + FullReadPrompt.ReadOnlyOverlapTokens(evidence)
+            ? packing.MeasureTokensUpperBound(evidence, useShortCitationAlias: true) + FullReadPrompt.ReadOnlyOverlapTokens(evidence, useCalibratedTokens)
             : 0;
+
+        int EntryCharacters(AiEvidence evidence) => useCalibratedTokens ? AiRequestPolicy.CountEvidenceCharacters(evidence) : 0;
 
         AiEvidence? FindEarlierSource(string id) => earlierIds.Contains(id) ? sources[id] : null;
 
-        void TryAddOverlap(AiEvidence context, int requiredBytes, long requiredTokens, PackingEntry required)
+        void TryAddOverlap(AiEvidence context, int requiredBytes, long requiredTokens, int requiredCharacters, PackingEntry required)
         {
             if (currentIds.Contains(context.MessageId)) return;
             // Size each context row with its own group header. This upper bound stays valid
             // after all accepted context rows are placed ahead of the responsibility rows.
             var bytes = OverlapBytes(context);
             var tokens = OverlapTokens(context);
+            var characters = EntryCharacters(context);
             if (overlap.TryGetValue(context.MessageId, out var prior))
             {
                 if (prior.Text.Length >= context.Text.Length) return;
                 bytes -= OverlapBytes(prior);
                 tokens -= OverlapTokens(prior);
+                characters -= EntryCharacters(prior);
             }
-            if (FitReason(requiredBytes + bytes, requiredTokens + tokens, required) != FullReadCutReason.EndOfMaterials) return;
+            if (FitReason(requiredBytes + bytes, requiredTokens + tokens, requiredCharacters + characters, required) !=
+                FullReadCutReason.EndOfMaterials) return;
             overlap[context.MessageId] = context;
             currentSize += bytes;
             currentTokensUpper += tokens;
+            currentEvidenceCharacters += characters;
         }
 
         int OverlapBytes(AiEvidence context) => overlapSizer.Measure(context) + FullReadPrompt.ReadOnlyOverlapBytes(context) + 1;
 
         long OverlapTokens(AiEvidence context) => activeTokenBudget > 0
-            ? overlapSizer.MeasureTokensUpperBound(context, useShortCitationAlias: true) + FullReadPrompt.ReadOnlyOverlapTokens(context)
+            ? overlapSizer.MeasureTokensUpperBound(context, useShortCitationAlias: true) + FullReadPrompt.ReadOnlyOverlapTokens(context, useCalibratedTokens)
             : 0;
 
-        FullReadCutReason FitReason(int entryBytes, long entryTokens, PackingEntry entry)
+        FullReadCutReason FitReason(int entryBytes, long entryTokens, int entryCharacters, PackingEntry entry)
         {
             var cut = FullReadCutReason.EndOfMaterials;
             var images = currentImageTokens + entry.ImageTokens;
@@ -560,10 +571,13 @@ public sealed class FullReadPlanner
                 cut |= FullReadCutReason.TextWireBytes;
             if (activeTokenBudget > 0 && currentTokensUpper + entryTokens + entry.ImageMappingTokens + images > activeTokenBudget)
                 cut |= FullReadCutReason.InputTokens;
+            if (currentEvidenceCharacters + entryCharacters > LocalAiClient.MaximumTotalEvidenceCharacters)
+                cut |= FullReadCutReason.EvidenceFragment;
             return cut;
         }
 
-        FullReadCutReason FitEntry(AiEvidence evidence, PackingEntry entry) => FitReason(EntrySize(evidence), EntryTokens(evidence), entry);
+        FullReadCutReason FitEntry(AiEvidence evidence, PackingEntry entry) =>
+            FitReason(EntrySize(evidence), EntryTokens(evidence), EntryCharacters(evidence), entry);
 
         int MaximumPrefixLength(AiEvidence evidence, PackingEntry entry)
         {
@@ -606,7 +620,8 @@ public sealed class FullReadPlanner
             currentTokensUpper = emptyTokensUpper;
             currentImageBytes = 0;
             currentImageTokens = 0;
-            packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
+            currentEvidenceCharacters = 0;
+            packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings, useCalibratedTokens: useCalibratedTokens);
             if (emitBatch is not null)
             {
                 Check(generation, token);
@@ -635,6 +650,8 @@ public sealed class FullReadPlanner
         var right = responsibilities[half..];
         var priorContext = batch.Where(item => item.IsReadOnlyOverlapContext).ToArray();
         var priorById = priorContext.Concat(left).ToDictionary(item => item.MessageId, StringComparer.Ordinal);
+        var leftGroups = left.Select(item => item.Metadata?.GroupId).ToHashSet(StringComparer.Ordinal);
+        var rightGroups = right.Select(item => item.Metadata?.GroupId).ToHashSet(StringComparer.Ordinal);
 
         AiEvidence? FindEarlierSource(string id, AiEvidence first)
         {
@@ -649,12 +666,16 @@ public sealed class FullReadPlanner
         AiEvidence? FindAnchor(string id) => sources?.GetValueOrDefault(id) ?? priorById.GetValueOrDefault(id);
         var leftCandidates = AnchorOverlap(left, FindAnchor)
             .Concat(ReplyOverlap(left.TakeWhile(item => SameGroup(item, left[0])), id => FindEarlierSource(id, left[0])))
-            .Concat(priorContext);
+            .Concat(priorContext.Where(item => item.Metadata?.GroupId is { Length: > 0 } group && leftGroups.Contains(group)));
         var rightCandidates = AnchorOverlap(right, FindAnchor);
         if (SameGroup(left[^1], right[0]))
             rightCandidates = rightCandidates
                 .Concat(ReplyOverlap(right.TakeWhile(item => SameGroup(item, right[0])), id => FindEarlierSource(id, right[0])))
                 .Concat(RecentOverlap(left, right[0]));
+        // If the split moves an entire conversation to the right, its incoming
+        // context follows it rather than being sent with unrelated left-hand rows.
+        rightCandidates = rightCandidates.Concat(priorContext.Where(item =>
+            item.Metadata?.GroupId is { Length: > 0 } group && !leftGroups.Contains(group) && rightGroups.Contains(group)));
         return (WithFittingOverlap(left, leftCandidates, fits), WithFittingOverlap(right, rightCandidates, fits));
     }
 
@@ -761,7 +782,7 @@ public sealed class FullReadPlanner
     /// <summary>
     /// Each conversation in time order, conversations one after another: a chat reads as a whole (replies
     /// and corrections stay next to what they answer), the material groups into long conversation/date
-    /// runs. A conversation starts its own segment and is split further when it reaches the request budget.
+    /// runs. A batch can span several conversations, and a long conversation can span several batches.
     /// </summary>
     internal static IOrderedEnumerable<CanonicalMessage> ReadingOrder(IEnumerable<CanonicalMessage> messages) =>
         messages.OrderBy(message => message.GroupId, StringComparer.Ordinal)

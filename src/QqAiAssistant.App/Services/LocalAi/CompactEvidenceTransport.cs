@@ -38,7 +38,7 @@ internal static class CompactEvidenceTransport
             var last = groups.Count == 0 ? null : groups[^1];
             if (last is null || !last.Accepts(metadata))
             {
-                last = new Group(metadata?.Conversation, metadata?.Date, metadata?.BackgroundGroupId);
+                last = new Group(metadata);
                 groups.Add(last);
             }
             last.Rows.Add(Row(evidence, metadata));
@@ -88,12 +88,12 @@ internal static class CompactEvidenceTransport
             ? AcademicExtractionWire.BackgroundGroupId(data.GroupId)
             : null;
         // The label keeps whole seconds in UTC; Beijing rendering with seconds stays exactly reversible.
-        return new(data.GroupDisplayName, data.SenderDisplayName, BeijingTime.DateWithWeekday(data.ServerTimestampUtc),
+        return new(data.GroupId, data.GroupDisplayName, data.SenderDisplayName, BeijingTime.DateWithWeekday(data.ServerTimestampUtc),
             BeijingTime.Clock(data.ServerTimestampUtc), note, bgGroupId);
     }
 
     /// <summary>Incremental upper bound: a group header (with optional background_group_id) is paid once per group, every original character exactly.</summary>
-    internal sealed class PackingSizer(bool includeBackgroundBindings = false)
+    internal sealed class PackingSizer(bool includeBackgroundBindings = false, bool useCalibratedTokens = false)
     {
         // Production aliases have a four-hex nonce and at most six digits for a 100,000-source scope.
         private const string ShortAliasSample = "q1a2b_999999";
@@ -127,7 +127,7 @@ internal static class CompactEvidenceTransport
         }
 
         /// <summary>
-        /// Pure conservative upper-bound token estimate for adding <paramref name="evidence"/> to the current batch.
+        /// Pure planning token estimate for adding <paramref name="evidence"/> to the current batch.
         /// Never mutates internal state so binary-search prefix probes remain idempotent.
         /// </summary>
         internal long MeasureTokensUpperBound(AiEvidence evidence, bool useShortCitationAlias = false)
@@ -148,10 +148,11 @@ internal static class CompactEvidenceTransport
                 }
                 tokens = Math.Max(tokens, legacy);
             }
-            tokens += ReplyEvidenceTransport.PackingTokens(wireEvidence, useShortCitationAlias ? ShortAliasSample : null);
+            tokens += ReplyEvidenceTransport.PackingTokens(wireEvidence, useShortCitationAlias ? ShortAliasSample : null,
+                useCalibratedTokens);
             if (_last is null || !_last.Accepts(metadata))
             {
-                var header = new Group(metadata?.Conversation, metadata?.Date, metadata?.BackgroundGroupId);
+                var header = new Group(metadata);
                 tokens += Tokens(SerializeGroup(header)) + 1;
             }
             return tokens;
@@ -161,27 +162,32 @@ internal static class CompactEvidenceTransport
         {
             var metadata = Metadata(evidence, _includeBackgroundBindings);
             if (_last is null || !_last.Accepts(metadata))
-                _last = new Group(metadata?.Conversation, metadata?.Date, metadata?.BackgroundGroupId);
+                _last = new Group(metadata);
             if (metadata is null && _seenLegacyBackgroundGroups is not null && evidence.Metadata?.GroupId is { Length: > 0 } groupId)
                 _seenLegacyBackgroundGroups.Add(groupId);
         }
+
+        private long Tokens<T>(T value) => RequestTokenEstimator.EstimateFullReadTokens(
+            JsonSerializer.Serialize(value, Options), useCalibratedTokens);
     }
 
     private static int Bytes<T>(T value) => Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(value, Options));
-    private static long Tokens<T>(T value) => RequestTokenEstimator.EstimateUpperTokens(JsonSerializer.Serialize(value, Options).AsSpan());
-    private sealed record MetadataParts(string Conversation, string Sender, string Date, string Time, string? Note, string? BackgroundGroupId);
+    private sealed record MetadataParts(string? GroupId, string Conversation, string Sender, string Date, string Time,
+        string? Note, string? BackgroundGroupId);
 
-    private sealed class Group(string? conversation, string? date, string? backgroundGroupId = null)
+    private sealed class Group(MetadataParts? metadata)
     {
-        internal string? Conversation { get; } = conversation;
-        internal string? Date { get; } = date;
-        internal string? BackgroundGroupId { get; } = backgroundGroupId;
+        private string? GroupId { get; } = metadata?.GroupId;
+        internal string? Conversation { get; } = metadata?.Conversation;
+        internal string? Date { get; } = metadata?.Date;
+        internal string? BackgroundGroupId { get; } = metadata?.BackgroundGroupId;
         internal List<object?[]> Rows { get; } = [];
 
         // Consecutive rows share a group only when both carry the same conversation, Beijing date,
         // and background_group_id (or both lack canonical metadata so full labels travel in the row).
         internal bool Accepts(MetadataParts? metadata) => metadata is null
             ? Conversation is null
-            : Conversation == metadata.Conversation && Date == metadata.Date && BackgroundGroupId == metadata.BackgroundGroupId;
+            : GroupId == metadata.GroupId && Conversation == metadata.Conversation && Date == metadata.Date &&
+                BackgroundGroupId == metadata.BackgroundGroupId;
     }
 }

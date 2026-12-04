@@ -452,8 +452,9 @@ public sealed class CodexCliScopedMediaTests
             Assert.Same(images[3], Assert.Single(selected));
 
             var wire = CodexCliAiClient.Prepare(request, selected);
+            var useCalibratedTokens = client.UsesCalibratedFullReadEstimate(request.ModelId);
             Assert.Equal(100, client.GetInputTokenUpperBound(request) - RequestTokenEstimator.CodexCliBasePromptTokenReserve -
-                RequestTokenEstimator.EstimateUpperTokens(wire.Prompt));
+                RequestTokenEstimator.EstimateFullReadSendTextTokens(wire.Prompt, useCalibratedTokens));
             Assert.Contains("\"read_only_overlap\"", wire.Prompt, StringComparison.Ordinal);
             Assert.Contains("第 1 张图像", wire.Prompt, StringComparison.Ordinal);
             Assert.DoesNotContain("第 2 张图像", wire.Prompt, StringComparison.Ordinal);
@@ -468,7 +469,7 @@ public sealed class CodexCliScopedMediaTests
             var allWire = CodexCliAiClient.Prepare(withoutOverlap, all);
             Assert.True(allTokenEstimate <= client.GetInputTokenLimit(withoutOverlap));
             Assert.Equal(400, allTokenEstimate - RequestTokenEstimator.CodexCliBasePromptTokenReserve -
-                RequestTokenEstimator.EstimateUpperTokens(allWire.Prompt));
+                RequestTokenEstimator.EstimateFullReadSendTextTokens(allWire.Prompt, useCalibratedTokens));
         }
         finally
         {

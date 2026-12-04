@@ -34,12 +34,12 @@ internal static class ReplyEvidenceTransport
             reply_to_message_ids = evidence.ReplyToMessageIds
         }, Options)) + 1);
 
-    internal static long PackingTokens(AiEvidence evidence, string? targetAlias)
+    internal static long PackingTokens(AiEvidence evidence, string? targetAlias, bool useCalibratedTokens)
     {
         if (evidence.ReplyToMessageIds.Count == 0) return 0;
         var targets = targetAlias is null ? evidence.ReplyToMessageIds :
             Enumerable.Repeat(targetAlias, evidence.ReplyToMessageIds.Count).ToArray();
         var link = JsonSerializer.Serialize(new { message_id = evidence.MessageId, reply_to_message_ids = targets }, Options);
-        return RequestTokenEstimator.EstimateUpperTokens(link.AsSpan()) + 1;
+        return RequestTokenEstimator.EstimateFullReadTokens(link, useCalibratedTokens) + 1;
     }
 }

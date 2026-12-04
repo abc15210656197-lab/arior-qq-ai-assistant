@@ -3,6 +3,11 @@ namespace QqAiAssistant.App.Services.LocalAi;
 /// <summary>Pure, provider-neutral closed request validation. No credentials or I/O.</summary>
 internal static class AiRequestPolicy
 {
+    internal static int CountEvidenceCharacters(AiEvidence item) => checked(item.Text.Length +
+        (item.SourceLabel?.Length ?? 0) + (item.ReadOnlyOverlapPrefix?.Length ?? 0) +
+        (item.AcademicLearningContext?.Length ?? 0) + (item.AcademicSender?.Length ?? 0) +
+        (item.AcademicBackgroundGroupId?.Length ?? 0) + item.ReplyToMessageIds.Sum(id => id.Length));
+
     internal static AiRequest ValidateAndCapture(AiRequest request, Func<string, bool> modelAllowed,
         Func<string, LocalAiException> error)
     {
@@ -83,14 +88,12 @@ internal static class AiRequestPolicy
                     (item.IsReadOnlyOverlapContext || prefix.Length is 0 or > FullReadPlanner.SliceOverlapCharacters ||
                      prefix.Contains('\0')))
                     throw error("invalid_input");
-                total = checked(total + (item.ReadOnlyOverlapPrefix?.Length ?? 0));
             }
             if (item.SourceLabel is not null) RequireText(item.SourceLabel, 1024, error);
             if (item.AcademicLearningContext is { } learningContext)
             {
                 if (!request.IsAcademicMemoryLearning) throw error("invalid_input");
                 RequireText(learningContext, 160_000, error);
-                total = checked(total + learningContext.Length);
             }
             if (!request.IsAcademicExtraction && (item.AcademicLinkedMaterial is not null || item.AcademicLinkedMaterialUnread))
                 throw error("invalid_input");
@@ -99,8 +102,7 @@ internal static class AiRequestPolicy
             var replies = item.ReplyToMessageIds.ToArray();
             if (replies.Any(id => !IsSourceId(id))) throw error("invalid_input");
             evidence[index] = item with { ReplyToMessageIds = Array.AsReadOnly(replies) };
-            total = checked(total + item.Text.Length + (item.SourceLabel?.Length ?? 0) + (item.AcademicSender?.Length ?? 0) +
-                (item.AcademicBackgroundGroupId?.Length ?? 0) + replies.Sum(id => id.Length));
+            total = checked(total + CountEvidenceCharacters(evidence[index]));
             if (total > LocalAiClient.MaximumTotalEvidenceCharacters) throw error("input_too_large");
         }
         var keys = new HashSet<string>(StringComparer.Ordinal);

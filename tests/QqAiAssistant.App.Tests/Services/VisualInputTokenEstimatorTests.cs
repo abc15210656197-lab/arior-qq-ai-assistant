@@ -58,7 +58,8 @@ public sealed class VisualInputTokenEstimatorTests
         Assert.Equal(wire, prepared.InputBytes);
         Assert.Equal(wire + tokens, client.GetInputUtf8ByteUpperBound(request));
         Assert.Equal(tokens + RequestTokenEstimator.CodexCliBasePromptTokenReserve +
-            RequestTokenEstimator.EstimateUpperTokens(prepared.Prompt), client.GetInputTokenUpperBound(request));
+            RequestTokenEstimator.EstimateFullReadSendTextTokens(prepared.Prompt, client.UsesCalibratedFullReadEstimate(Terra)),
+            client.GetInputTokenUpperBound(request));
         Assert.Equal(tokens, audit.ImagesTokenUpperBound);
         Assert.Equal(bytes, audit.ImagesEncodedBytes);
         Assert.Equal(image.InputTokenUpperBound, TokenAuditEvents.Measure(request, wire, images: [image]).ImagesTokenUpperBound);

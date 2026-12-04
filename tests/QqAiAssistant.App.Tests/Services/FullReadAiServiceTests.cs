@@ -1559,8 +1559,10 @@ public sealed class FullReadAiServiceTests
         Assert.Equal(1, reviewed.StageTimings!.ReviewRequests);
     }
 
-    [Fact]
-    public async Task EachConversationKeepsItsOwnTextAndPicturesEvenWhenGroupsFitTogether()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MultipleConversationsShareOneReadAndKeepTheirOwnTextAndPictures(bool streaming)
     {
         var groups = new[] { "group-a", "group-b", "group-c", "group-d", "group-e", "group-f" };
         var messages = groups.SelectMany((group, groupIndex) =>
@@ -1586,33 +1588,51 @@ public sealed class FullReadAiServiceTests
             bytesPerImage: 1_000_000, maxRequestImageBytes: 5 * 1024 * 1024);
 
         var service = new FullReadAiService(client, planner);
-        var prepared = await service.PrepareAsync(active.Generation, Model, "总结", attachmentEvidence: imageAttachments);
-        Assert.Equal(groups.Length, prepared.Preview.OriginalBatchCount);
-
-        var result = await service.ExecutePreparedAsync(prepared);
-        Assert.Equal(groups.Length, result.PlannedBatchCount);
-        Assert.Equal(groups.Length, result.OriginalReadParts);
+        FullReadAiResult result;
+        if (streaming)
+        {
+            var appendDecisions = new List<bool>();
+            result = await service.AnswerStreamingAsync(active.Generation, Model, "总结", null, CancellationToken.None,
+                attachmentEvidence: imageAttachments, prepareScopeAppendSession: (_, wholeRange, _) =>
+                {
+                    appendDecisions.Add(wholeRange);
+                    return null;
+                });
+            Assert.True(Assert.Single(appendDecisions));
+        }
+        else
+        {
+            var prepared = await service.PrepareAsync(active.Generation, Model, "总结", attachmentEvidence: imageAttachments);
+            Assert.Equal(1, prepared.Preview.OriginalBatchCount);
+            result = await service.ExecutePreparedAsync(prepared);
+        }
+        Assert.Equal(1, result.PlannedBatchCount);
+        Assert.Equal(1, result.OriginalReadParts);
+        Assert.Equal(1, result.RequestCount);
         Assert.Equal(0, result.ReviewRequestCount);
         Assert.NotNull(result.StageTimings);
-        Assert.True(result.StageTimings!.UsedParallelBatches);
-        Assert.Equal(groups.Length, result.StageTimings.ExtractionRequests);
+        Assert.False(result.StageTimings!.UsedParallelBatches);
+        Assert.Equal(1, result.StageTimings.ExtractionRequests);
         Assert.Equal(0, result.StageTimings.ReviewRequests);
-        Assert.Equal(1, result.StageTimings.ArrangementRequests);
+        Assert.Equal(0, result.StageTimings.ArrangementRequests);
 
         var visualIds = imageAttachments.Select(item => item.MessageId).ToHashSet(StringComparer.Ordinal);
-        var extractions = client.Requests.Where(FullReadReviewTestReply.IsExtraction).ToArray();
-        Assert.Equal(groups.Length, extractions.Length);
-        foreach (var group in groups)
+        var extraction = Assert.Single(client.Requests, FullReadReviewTestReply.IsExtraction);
+        Assert.Contains("本次一次提供全部所选范围", extraction.Question, StringComparison.Ordinal);
+        var originals = extraction.Evidence.Where(item => !visualIds.Contains(item.MessageId)).ToArray();
+        Assert.Equal(messages.Select(item => item.MessageId), originals.Select(item => item.MessageId));
+        Assert.Equal(messages.Select(item => item.GroupId), originals.Select(item => item.Metadata?.GroupId));
+        for (var index = 0; index < imageAttachments.Length; index++)
         {
-            var extraction = Assert.Single(extractions, request => request.Evidence.Any(item => item.Metadata?.GroupId == group));
-            Assert.All(extraction.Evidence, item => Assert.Equal(group, item.Metadata?.GroupId));
-            if (group == groups[0]) Assert.Equal(visualIds.Count, extraction.Evidence.Count(item => visualIds.Contains(item.MessageId)));
+            var source = Assert.Single(extraction.Evidence, item => item.MessageId == imageAttachments[index].MessageId);
+            Assert.Equal(messages[index].MessageId, source.FullReadAnchorMessageId);
+            Assert.Equal(messages[index].GroupId, source.Metadata?.GroupId);
         }
         Assert.All(messages, message => Assert.Contains($"文字结论-{message.MessageId}", result.Completion.Answer, StringComparison.Ordinal));
     }
 
     [Fact]
-    public async Task SmallConversationKeepsItsOwnBatchAfterMuchLargerConversation()
+    public async Task SmallConversationFillsTheRemainingBudgetAfterAMuchLargerConversation()
     {
         var groups = new[] { "group-big", "group-tiny" };
         var skewed = Enumerable.Range(0, 30).Select(index =>
@@ -1633,9 +1653,9 @@ public sealed class FullReadAiServiceTests
 
         var service = new FullReadAiService(client, planner);
         var prepared = await service.PrepareAsync(active.Generation, Model, "总结");
-        Assert.Equal(2, prepared.Plan.Batches.Count);
-        Assert.Equal(30, prepared.Plan.Batches[0].MessageCount);
-        Assert.Single(prepared.Plan.Batches[1].Evidence);
+        var batch = Assert.Single(prepared.Plan.Batches);
+        Assert.Equal(skewed.Length, batch.MessageCount);
+        Assert.Equal(skewed[^1].MessageId, batch.Evidence[^1].MessageId);
     }
 
     [Theory]

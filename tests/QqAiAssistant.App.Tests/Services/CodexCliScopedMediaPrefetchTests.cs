@@ -302,7 +302,8 @@ public sealed class CodexCliScopedMediaPrefetchTests(ITestOutputHelper output)
         var archive = groups.SelectMany(group => Enumerable.Range(1, 4).Select(index =>
         {
             var time = Start.AddMinutes(index);
-            var text = new MessageElement(0, MessageElementKind.Text, $"synthetic original {group}/{index}");
+            var text = new MessageElement(0, MessageElementKind.Text,
+                $"synthetic original {group}/{index}\n{new string('a', 13_000)}");
             var reply = new MessageElement(1, MessageElementKind.ReplyReference, "[回复]", new Dictionary<string, string>
             {
                 ["message_id"] = MessageIdentity.CreateStableNative(group, "1").MessageId
@@ -323,11 +324,13 @@ public sealed class CodexCliScopedMediaPrefetchTests(ITestOutputHelper output)
         await RunAsync(prefetch: true, simulateDelay: false);
         var serial = await RunAsync(prefetch: false);
         var parallel = await RunAsync(prefetch: true);
+        Assert.True(serial.ReadySegments.Count > 1);
+        Assert.Equal(serial.ReadySegments.Count, parallel.ReadySegments.Count);
+        Assert.Equal(serial.CutReasons, parallel.CutReasons);
+        Assert.Equal(FullReadCutReason.TextWireBytes, serial.CutReasons[0]);
+        Assert.Equal(FullReadCutReason.EndOfMaterials, serial.CutReasons[^1]);
         output.WriteLine(serial.Describe("serial"));
         output.WriteLine(parallel.Describe("prefetch"));
-
-        Assert.Equal(groups.Length, serial.ReadySegments.Count);
-        Assert.Equal(groups.Length, parallel.ReadySegments.Count);
         Assert.Equal(entries.Length * 3, serial.OrderedEvidence.Length);
         Assert.Equal(serial.OrderedEvidence, parallel.OrderedEvidence);
         Assert.Equal(serial.Progress, parallel.Progress);
@@ -343,7 +346,8 @@ public sealed class CodexCliScopedMediaPrefetchTests(ITestOutputHelper output)
             var manager = new ActiveQueryScopeManager();
             var proposed = manager.Propose(new QueryScope(groups, Start, Start.AddDays(1)));
             var active = manager.Apply(proposed, manager.Confirm(proposed));
-            var planner = new FullReadPlanner(manager, new ArchiveStore(archive));
+            // Force multiple requests through the wire budget, independent of group boundaries.
+            var planner = new FullReadPlanner(manager, new ArchiveStore(archive), inputByteBudget: 40_000);
             using var cancel = new CancellationTokenSource(Deadline);
             var probe = new ResourceProbe();
             var images = new HarnessImageMaterialSource(active.Generation, imageCatalog, true, async (item, token) =>
@@ -363,8 +367,10 @@ public sealed class CodexCliScopedMediaPrefetchTests(ITestOutputHelper output)
             var ready = new List<double>();
             var stopwatch = Stopwatch.StartNew();
             var plan = await planner.BuildStreamingAsync(active.Generation, "summarize this synthetic archive",
-                media.PrepareForMessageAsync, (_, _, _) =>
+                media.PrepareForMessageAsync, (_, batch, _) =>
                 {
+                    if (batch.Index == 1)
+                        Assert.InRange(media.StreamProgress.Snapshot.ReadyFiles, 1, fileCatalog.Length - 1);
                     ready.Add(stopwatch.Elapsed.TotalMilliseconds);
                     return ValueTask.CompletedTask;
                 }, cancel.Token, prepareIndependentAttachments: media.PrepareTrailingAsync,
@@ -372,33 +378,37 @@ public sealed class CodexCliScopedMediaPrefetchTests(ITestOutputHelper output)
             stopwatch.Stop();
             Assert.Equal(0, probe.Preparing);
             Assert.Equal(0, probe.OpenLeases);
-            var allEvidence = plan.Batches.SelectMany(batch => batch.Evidence).ToArray();
+            var allEvidence = plan.Batches.SelectMany(batch => batch.Evidence)
+                .Where(item => !item.IsReadOnlyOverlapContext).ToArray();
+            Assert.Equal(archive.Select(message => message.MessageId), allEvidence
+                .Where(item => item.FullReadAnchorMessageId is null).Select(item => item.MessageId));
             Assert.Equal(12, allEvidence.Count(item => item.ReplyToMessageIds.Count == 1));
             var evidence = allEvidence
                 .Select(item =>
                     $"{item.Metadata?.GroupId}/{item.FullReadAnchorMessageId}/{item.MessageId}/{item.Text}/" +
                     $"{media.FindImage(item.MessageId)?.Sha256}/{string.Join(",", item.ReplyToMessageIds)}")
                 .ToArray();
-            return new(ready, stopwatch.Elapsed.TotalMilliseconds, probe.PeakPreparing, probe.PeakLeases,
+            return new(ready, plan.Batches.Select(batch => batch.CutReason).ToArray(),
+                stopwatch.Elapsed.TotalMilliseconds, probe.PeakPreparing, probe.PeakLeases,
                 media.StreamProgress.Snapshot, evidence);
         }
     }
 
-    private sealed record Timing(IReadOnlyList<double> ReadySegments, double PlannerMilliseconds, int PeakPreparing,
+    private sealed record Timing(IReadOnlyList<double> ReadySegments, FullReadCutReason[] CutReasons,
+        double PlannerMilliseconds, int PeakPreparing,
         int PeakLeases, CodexScopedMediaProgressSnapshot Progress, string[] OrderedEvidence)
     {
         internal string Describe(string mode)
         {
-            // A synthetic reader takes 70 ms per segment. With four group segments and three
-            // slots, these gaps model time when all readers are idle waiting for the next segment.
+            // Adjacent readiness gaps beyond a 70 ms synthetic read are a diagnostic
+            // for arrival cadence. The test assertions use the emitted batches and resource counts.
             const double readerMilliseconds = 70;
             var idleGaps = ReadySegments.Zip(ReadySegments.Skip(1),
                 (previous, next) => Math.Max(0, next - previous - readerMilliseconds)).ToArray();
             var timestamps = string.Join(",", ReadySegments.Select(time => time.ToString("F1", CultureInfo.InvariantCulture)));
             return string.Join(", ",
                 FormattableString.Invariant($"{mode}: first_ready_ms={ReadySegments.First():F1}, planner_ms={PlannerMilliseconds:F1}"),
-                FormattableString.Invariant($"idle_between_ms={idleGaps.Sum():F1}, largest_idle_gap_ms={idleGaps.Max():F1}"),
-                FormattableString.Invariant($"simulated_reader_end_ms={ReadySegments.Last() + readerMilliseconds:F1}"),
+                FormattableString.Invariant($"readiness_wait_ms={idleGaps.Sum():F1}, largest_wait_ms={idleGaps.DefaultIfEmpty(0).Max():F1}"),
                 $"peak_preparing={PeakPreparing}, peak_file_leases={PeakLeases}, peak_file_payload_bytes={PeakLeases * ResourceProbe.LeaseBytes}",
                 $"segments={ReadySegments.Count}, segment_ready_ms=[{timestamps}], evidence={OrderedEvidence.Length}",
                 $"images={Progress.ReadyImages}, files={Progress.ReadyFiles}");

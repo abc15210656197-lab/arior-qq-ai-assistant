@@ -96,6 +96,20 @@ public sealed class FullReadOverlapTests
     }
 
     [Fact]
+    public void DynamicSplitKeepsIncomingContextWithTheConversationItDescribes()
+    {
+        var contextA = GroupMessage("a0", "甲群上批原文", "group-a", minute: 1) with { IsReadOnlyOverlapContext = true };
+        var contextB = GroupMessage("b0", "乙群上批原文", "group-b", minute: 1) with { IsReadOnlyOverlapContext = true };
+        var ownA = GroupMessage("a1", "甲群正文", "group-a", minute: 2);
+        var ownB = GroupMessage("b1", "乙群更正", "group-b", minute: 2) with { ReplyToMessageIds = [contextB.MessageId] };
+
+        var parts = FullReadPlanner.SplitEvidence([contextA, contextB, ownA, ownB], _ => true);
+
+        Assert.Equal(new[] { contextA, ownA }, parts.Left);
+        Assert.Equal(new[] { contextB, ownB }, parts.Right);
+    }
+
+    [Fact]
     public void WireUsesOneAliasForSliceAndMarksPriorRowsAndReplyLinks()
     {
         AiEvidence[] evidence =

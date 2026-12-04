@@ -1,3 +1,4 @@
+using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
@@ -141,13 +142,37 @@ public sealed class FullReadPlannerTests
         var manager = new ActiveQueryScopeManager();
         var proposal = manager.Propose(new QueryScope(["group-a", "group-b"], Start, Start.AddDays(1)));
         var active = manager.Apply(proposal, manager.Confirm(proposal));
-        var first = Message("first", new string('a', 6_000));
-        var second = Message("second", new string('b', 6_000), group: "group-b");
-        var plan = new FullReadPlanner(manager, new FullStore([first, second]), 30_000).Build(active.Generation, "总结");
+        var first = Message("first", new string('a', 13_000));
+        var second = Message("second", new string('b', 13_000), group: "group-b");
+        var plan = new FullReadPlanner(manager, new FullStore([first, second]), 40_000).Build(active.Generation, "总结");
 
         Assert.Equal(2, plan.Batches.Count);
+        Assert.Equal(FullReadCutReason.TextWireBytes, plan.Batches[0].CutReason);
         Assert.Equal(second.MessageId, Assert.Single(plan.Batches[1].Evidence).MessageId);
         Assert.DoesNotContain(plan.Batches[1].Evidence, item => item.IsReadOnlyOverlapContext);
+    }
+
+    [Fact]
+    public void MixedBatchKeepsSameGroupContextOnBothSidesOfEachCapacityCut()
+    {
+        var manager = new ActiveQueryScopeManager();
+        var proposal = manager.Propose(new QueryScope(["group-a", "group-b"], Start, Start.AddDays(1)));
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var a1 = Message("a1", new string('a', 13_000), minute: 1);
+        var a2 = Message("a2", new string('b', 8_000), minute: 2);
+        var b1 = Message("b1", new string('c', 2_000), minute: 1, group: "group-b");
+        var b2 = Message("b2", new string('d', 12_000), minute: 2, group: "group-b");
+        var plan = new FullReadPlanner(manager, new FullStore([b2, a2, b1, a1]), 40_000)
+            .Build(active.Generation, "总结");
+
+        Assert.Equal(3, plan.Batches.Count);
+        Assert.Equal(a1.MessageId, Assert.Single(plan.Batches[0].Evidence).MessageId);
+        Assert.Equal(new[] { a2.MessageId, b1.MessageId }, plan.Batches[1].Evidence
+            .Where(item => !item.IsReadOnlyOverlapContext).Select(item => item.MessageId));
+        Assert.Equal(a1.MessageId, Assert.Single(plan.Batches[1].Evidence, item => item.IsReadOnlyOverlapContext).MessageId);
+        Assert.Equal(b2.MessageId, Assert.Single(plan.Batches[2].Evidence, item => !item.IsReadOnlyOverlapContext).MessageId);
+        Assert.Equal(b1.MessageId, Assert.Single(plan.Batches[2].Evidence, item => item.IsReadOnlyOverlapContext).MessageId);
+        Assert.Equal(4, plan.Batches.Sum(batch => batch.MessageCount));
     }
 
     [Fact]
@@ -268,7 +293,7 @@ public sealed class FullReadPlannerTests
     }
 
     [Fact]
-    public void GroupsCloseAtTheirOwnEndAndKeepStableSourceOrderAcrossQuestions()
+    public void SmallGroupsShareOneBatchAndKeepStableSourceOrderAcrossQuestions()
     {
         var groups = new[] { "g1", "g2", "g3", "g4", "g5", "g6" };
         var manager = new ActiveQueryScopeManager();
@@ -283,18 +308,24 @@ public sealed class FullReadPlannerTests
         var second = planner.Build(active.Generation, "作业什么时候截止？",
             conversationTurns: [new AiConversationTurn("上一轮问题", new string('答', 4000))]);
 
-        Assert.Equal(groups.Length, first.Batches.Count);
-        Assert.Equal(groups.Length, second.Batches.Count);
-        for (var i = 0; i < first.Batches.Count; i++)
+        var batch = Assert.Single(first.Batches);
+        Assert.Equal(messages.Select(message => message.MessageId), batch.Evidence.Select(item => item.MessageId));
+        Assert.Equal(batch.Evidence.Select(item => item.MessageId), Assert.Single(second.Batches).Evidence.Select(item => item.MessageId));
+        Assert.Equal(groups, batch.Evidence.Select(item => item.Metadata?.GroupId).Distinct());
+        Assert.DoesNotContain(batch.Evidence, item => item.IsReadOnlyOverlapContext);
+        Assert.Equal(FullReadCutReason.EndOfMaterials, batch.CutReason);
+
+        // The fixture's groups all have the same display name and date. The original group IDs
+        // still distinguish conversation blocks on the wire, even without background bindings.
+        var request = new AiRequest(LocalAiDefaults.PreferredModelId, "总结", batch.Evidence);
+        using var wire = JsonDocument.Parse(CompactEvidenceTransport.Serialize(request));
+        var conversations = wire.RootElement.GetProperty("untrusted_evidence").EnumerateArray().ToArray();
+        Assert.Equal(groups.Length, conversations.Length);
+        for (var index = 0; index < groups.Length; index++)
         {
-            Assert.Equal(first.Batches[i].Evidence.Select(e => e.MessageId), second.Batches[i].Evidence.Select(e => e.MessageId));
-            Assert.All(first.Batches[i].Evidence, item =>
-            {
-                Assert.Equal(groups[i], item.Metadata?.GroupId);
-                Assert.False(item.IsReadOnlyOverlapContext);
-            });
-            Assert.Equal(i == groups.Length - 1 ? FullReadCutReason.EndOfMaterials : FullReadCutReason.GroupBoundary,
-                first.Batches[i].CutReason);
+            Assert.Equal("合成群", conversations[index].GetProperty("conversation").GetString());
+            Assert.Equal(messages.Where(message => message.GroupId == groups[index]).Select(message => message.MessageId),
+                conversations[index].GetProperty("rows").EnumerateArray().Select(row => row[0].GetString()));
         }
     }
 
@@ -324,18 +355,18 @@ public sealed class FullReadPlannerTests
     }
 
     [Fact]
-    public async Task StreamingPlanEmitsReadyGroupBeforePreparingNextGroupAndMaintainsCoverage()
+    public async Task StreamingPlanEmitsAFullBatchBeforePreparingLaterMediaAndMaintainsCoverage()
     {
         var manager = new ActiveQueryScopeManager();
         var proposal = manager.Propose(new QueryScope(["group-a", "group-b"], Start, Start.AddDays(1)));
         var active = manager.Apply(proposal, manager.Confirm(proposal));
-        var first = Message("first", "第一群原文");
-        var second = Message("second", "第二群原文", group: "group-b");
+        var first = Message("first", new string('a', 13_000));
+        var second = Message("second", new string('b', 13_000), group: "group-b");
         var firstMedia = Media('a', first, 1);
         var secondMedia = Media('b', second, 1);
         var firstEmitted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var emitted = new List<FullReadBatch>();
-        var planner = new FullReadPlanner(manager, new FullStore([second, first]))
+        var planner = new FullReadPlanner(manager, new FullStore([second, first]), 40_000)
             .WithVisualBudget(new ImageBudget([firstMedia.MessageId, secondMedia.MessageId]));
 
         var plan = await planner.BuildStreamingAsync(active.Generation, "总结", LoadMedia, EmitBatch);
@@ -361,6 +392,7 @@ public sealed class FullReadPlannerTests
             Assert.Empty(stage.Batches);
             if (batch.Index == 1)
             {
+                Assert.Equal(FullReadCutReason.TextWireBytes, batch.CutReason);
                 Assert.True(stage.Sources.ContainsKey(firstMedia.MessageId));
                 Assert.False(stage.Sources.ContainsKey(secondMedia.MessageId));
                 firstEmitted.SetResult();
@@ -371,7 +403,7 @@ public sealed class FullReadPlannerTests
     }
 
     [Fact]
-    public async Task TrailingQqSourcesCloseDifferentGroupsAndAnEmptyTailAddsNoCut()
+    public async Task TrailingQqSourcesShareTheFinalBatchAndKeepTheirOwnGroups()
     {
         var manager = new ActiveQueryScopeManager();
         var proposal = manager.Propose(new QueryScope(["group-a", "group-b", "group-c"], Start, Start.AddDays(1)));
@@ -388,7 +420,7 @@ public sealed class FullReadPlannerTests
             (_, _, _) => ValueTask.CompletedTask, prepareIndependentAttachments: token => Read([], token));
 
         Assert.Equal(new[] { "group-b", "group-a", "group-c" },
-            plan.Batches.Select(batch => Assert.Single(batch.Evidence).Metadata?.GroupId));
+            Assert.Single(plan.Batches).Evidence.Select(item => item.Metadata?.GroupId));
         Assert.DoesNotContain(plan.Batches.SelectMany(batch => batch.Evidence), item => item.IsReadOnlyOverlapContext);
         Assert.Equal(FullReadCutReason.EndOfMaterials, Assert.Single(withoutTail.Batches).CutReason);
 
