@@ -174,12 +174,14 @@ public sealed partial class MainWindowViewModel
                     }
                     var tokens = result.InputTokenEstimateLower == result.InputTokenEstimateUpper
                         ? $"{result.InputTokenEstimateLower:N0}" : $"{result.InputTokenEstimateLower:N0}–{result.InputTokenEstimateUpper:N0}";
+                    var tokenSummary = result.UsesLocalTextTokenizer
+                        ? $"预计输入文字约 {tokens} token" : $"首轮预计输入 {tokens} token";
                     var cost = result.InputPriceLowerCny is { } lower && result.InputPriceUpperCny is { } upper
                         ? lower == upper ? $"原价输入 ¥{lower:0.0000}" : $"原价输入约 ¥{lower:0.0000}–{upper:0.0000}"
                         : request.Provider == CodexProvider ? "订阅额度，暂无按量价格" : "输入价格待确认";
                     SelectionCostText = $"已选 {result.MessageCount:N0} 条归档消息" +
                         (result.AttachmentUnitCount > 0 ? $"、{result.AttachmentUnitCount:N0} 个附件分段" : "") +
-                        $" · 首轮预计输入 {tokens} token · {cost}";
+                        $" · {tokenSummary} · {cost}";
                     SelectionCostDetails = result.Details;
                 }
                 catch (OperationCanceledException) { }

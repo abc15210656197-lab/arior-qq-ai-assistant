@@ -41,6 +41,25 @@ public sealed class SelectionCostPreviewViewModelTests
     }
 
     [Fact]
+    public async Task TokenizerPreviewShowsOneApproximateTextCount()
+    {
+        using var fixture = Create();
+        var estimate = new SelectionCostEstimate(37, 1234, 1234, null, null, "图片和后续汇总另计。", false)
+        {
+            OriginalBatchCount = 1,
+            UsesLocalTextTokenizer = true
+        };
+        fixture.Vm.ConfigureSelectionCostEstimates((_, _) => Task.FromResult(estimate));
+
+        await fixture.Vm.SelectionCostRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
+
+        Assert.Contains($"预计输入文字约 {1234:N0} token", fixture.Vm.SelectionCostText);
+        Assert.DoesNotContain("–", fixture.Vm.SelectionCostText);
+        Assert.Contains("订阅额度", fixture.Vm.SelectionCostText);
+        Assert.Equal(estimate.Details, fixture.Vm.SelectionCostDetails);
+    }
+
+    [Fact]
     public async Task QuestionEditsKeepThePublishedEstimateWhileTheNewDraftIsDebouncedAndRead()
     {
         using var fixture = Create();

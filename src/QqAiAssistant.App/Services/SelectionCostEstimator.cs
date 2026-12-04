@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Microsoft.ML.Tokenizers;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Catalog;
@@ -19,7 +21,7 @@ public sealed record SelectionCostEstimateRequest(QueryScope Scope, string Provi
     internal string? DynamicContextMemory { get; init; }
 }
 
-/// <summary>Heuristic input estimates, not tokenization results, budget reservations or a cloud bill.</summary>
+/// <summary>Local input preview using a reference tokenizer or a heuristic range, separate from request budgets.</summary>
 public sealed record SelectionCostEstimate(int MessageCount, long InputTokenEstimateLower,
     long InputTokenEstimateUpper, decimal? InputPriceLowerCny, decimal? InputPriceUpperCny,
     string Details, bool RequiresReduction)
@@ -30,6 +32,7 @@ public sealed record SelectionCostEstimate(int MessageCount, long InputTokenEsti
     public DateOnly? PricingVerifiedOn { get; init; }
     public long MaterialInputTokenEstimateLower { get; init; }
     public long MaterialInputTokenEstimateUpper { get; init; }
+    public bool UsesLocalTextTokenizer { get; init; }
     internal SelectionMaterialIdentity? MaterialIdentity { get; init; }
     public bool CanRecalculateDialogue => MaterialIdentity is not null;
     public long InputTokenEstimateMidpoint => InputTokenEstimateLower +
@@ -120,13 +123,14 @@ public static class SelectionCostEstimator
         }
         token.ThrowIfCancellationRequested();
         var isQwen = request.Provider == QwenProvider;
+        var usesLocalTextTokenizer = UsesLocalTextTokenizer(request);
         var pricing = GetInputPricing(request.Provider, request.ModelId);
         var readable = unique.Values.Any(message => message.Elements.Any(element => element.Kind is
             MessageElementKind.Text or MessageElementKind.Link or MessageElementKind.Mention or MessageElementKind.ReplyReference));
         if (attachments.Length == 0 && (unique.Count == 0 || !readable))
             return Result(0, 0, 0, unique.Count == 0
                 ? "当前所选时段没有本地归档消息；不会因此调用模型。"
-                : "所选消息仅有图片、附件等非文字占位；正文未解析，本次无需模型输入。未将附件正文计为已读取。");
+                : "所选消息只有图片、附件等占位，正文未解析。本次可估算文字为零，视觉和待解析附件的用量需在准备后确定。");
 
         var unavailable = store is IMessageContentAvailabilityStore availability
             ? availability.GetMessagesWithUnavailableSourceContent(request.Scope, token)
@@ -135,14 +139,16 @@ public static class SelectionCostEstimator
         var baselineSize = material.Identity.FramingBytes;
         var currentSize = baselineSize + CompactEvidenceTransport.HeaderReserveBytes;
         var includeBackgroundBindings = material.Identity.IncludeBackgroundBindings;
+        // The library shares the vocabulary. Keep its text-fragment cache scoped to one estimate.
+        var tokenizer = usesLocalTextTokenizer ? TiktokenTokenizer.CreateForEncoding("o200k_base") : null;
         var baseline = new AiRequest(request.ModelId ?? string.Empty, string.Empty, []);
         // Activate the wire's group bindings without adding private memory to
         // material accounting. Its fixed framing is subtracted below.
         var bindingBaseline = baseline with { DynamicContextMemory = includeBackgroundBindings ? "user_group_note" : null };
         var bindingFraming = includeBackgroundBindings
-            ? EstimateWire(BuildWire(bindingBaseline), token) : default;
+            ? EstimateWire(BuildWire(bindingBaseline), token, tokenizer) : default;
         var ordinaryFraming = includeBackgroundBindings
-            ? EstimateWire(BuildWire(baseline), token) : default;
+            ? EstimateWire(BuildWire(baseline), token, tokenizer) : default;
         var packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
         var current = new List<AiEvidence>();
         var currentIds = new HashSet<string>(StringComparer.Ordinal);
@@ -168,14 +174,16 @@ public static class SelectionCostEstimator
         }
         Flush();
         token.ThrowIfCancellationRequested();
-        var materialResult = Result(lower, upper, batches,
-            "仅本机估算：按完整选区的压缩材料、系统说明、当前问题、保留的追问、记忆文档与动态背景（如有）及分段提示计算经验区间；" +
-            (attachments.Length > 0 ? $"另含{attachments.Length}个附件文字单元，已按完整文字、来源标签和分段包装计入输入估算。" : "") +
-            "未调用模型或补查。该区间只估算首轮原文读取，不是精确分词，也不是UTF-8字节保护量。" +
-            (batches > 1 ? "原文预计分多段；后续汇总的输入尚未知，未计入此数。" : "") +
-            "未含输出费用；按未命中的输入原价估算，不预测缓存、免费额度或优惠抵扣。" +
-            (pricing?.Description ?? "当前入口或模型没有已核实的适用按量价格，因此费用显示未知。"));
-        return RecalculateDialogue(materialResult, request, material.Identity, token);
+        var materialResult = Result(lower, upper, batches, usesLocalTextTokenizer
+            ? "按 o200k_base 在本机分词，覆盖完整本地选区的消息、已读取的附件文字、来源标记、当前问题、保留的追问和记忆。" +
+              "数字随实际路由、分批与模型编码而变化。图片、待解析或补查的材料、额外请求开销、后续汇总及输出另计。"
+            : "仅本机估算：按完整选区的压缩材料、系统说明、当前问题、保留的追问、记忆文档与动态背景（如有）及分段提示计算经验区间；" +
+              (attachments.Length > 0 ? $"另含{attachments.Length}个附件文字单元，已按完整文字、来源标签和分段包装计入输入估算。" : "") +
+              "未调用模型或补查。该区间只估算首轮原文读取，不是精确分词，也不是UTF-8字节保护量。" +
+              (batches > 1 ? "原文预计分多段；后续汇总的输入尚未知，未计入此数。" : "") +
+              "未含输出费用；按未命中的输入原价估算，不预测缓存、免费额度或优惠抵扣。" +
+              (pricing?.Description ?? "当前入口或模型没有已核实的适用按量价格，因此费用显示未知。"));
+        return RecalculateDialogue(materialResult, request, material.Identity, token, tokenizer);
 
         void AddOriginal(AiEvidence original)
         {
@@ -212,6 +220,7 @@ public static class SelectionCostEstimator
                 PricingVerifiedOn = pricing?.VerifiedOn,
                 MaterialInputTokenEstimateLower = lo,
                 MaterialInputTokenEstimateUpper = hi,
+                UsesLocalTextTokenizer = usesLocalTextTokenizer,
                 MaterialIdentity = material.Identity
             };
 
@@ -243,24 +252,27 @@ public static class SelectionCostEstimator
         {
             if (current.Count == 0) return;
             token.ThrowIfCancellationRequested();
-            var estimate = EstimateWire(BuildWire(bindingBaseline with { Evidence = current.AsReadOnly() }), token);
+            var estimate = EstimateWire(BuildWire(bindingBaseline with { Evidence = current.AsReadOnly() }), token, tokenizer);
             lower = checked(lower + estimate.Lower - bindingFraming.Lower + ordinaryFraming.Lower);
             upper = checked(upper + estimate.Upper - bindingFraming.Upper + ordinaryFraming.Upper);
-            // OriginalQuestion adds question-dependent reading/presentation instructions.
-            // This is an explicit approximate allowance, never the execution ledger's 8192 reserve.
-            lower = checked(lower + 250);
-            upper = checked(upper + 700);
+            if (tokenizer is null)
+            {
+                // Preserve the heuristic allowance for question-dependent reading/presentation instructions.
+                lower = checked(lower + 250);
+                upper = checked(upper + 700);
+            }
             batches++;
             current = []; currentIds.Clear(); packing = new(includeBackgroundBindings);
             currentSize = baselineSize + CompactEvidenceTransport.HeaderReserveBytes;
         }
         IReadOnlyList<LocalAiRequestSizer.AiWireMessage> BuildWire(AiRequest requestToMeasure)
         {
-            if (!isQwen) return LocalAiRequestSizer.BuildMessages(requestToMeasure);
-            var nonce = 0;
+            if (!isQwen && tokenizer is null) return LocalAiRequestSizer.BuildMessages(requestToMeasure);
+            var nonce = isQwen ? 0 : 0x1a2b;
             var aliases = CitationAliasTransport.Create(requestToMeasure,
-                () => (nonce++).ToString("x12", CultureInfo.InvariantCulture));
-            return QwenWireCachePolicy.BuildMessages(aliases.WireRequest);
+                () => (nonce++).ToString(isQwen ? "x12" : "x4", CultureInfo.InvariantCulture));
+            return isQwen ? QwenWireCachePolicy.BuildMessages(aliases.WireRequest) :
+                LocalAiRequestSizer.BuildMessages(aliases.WireRequest);
         }
     }
 
@@ -273,7 +285,8 @@ public static class SelectionCostEstimator
     }
 
     internal static SelectionCostEstimate RecalculateDialogue(SelectionCostEstimate material,
-        SelectionCostEstimateRequest request, SelectionMaterialIdentity identity, CancellationToken token)
+        SelectionCostEstimateRequest request, SelectionMaterialIdentity identity, CancellationToken token,
+        TiktokenTokenizer? tokenizer = null)
     {
         token.ThrowIfCancellationRequested();
         if (material.MaterialIdentity != identity)
@@ -286,14 +299,16 @@ public static class SelectionCostEstimator
         long upper = material.MaterialInputTokenEstimateUpper;
         if (material.OriginalBatchCount != 0)
         {
+            if (tokenizer is null && material.UsesLocalTextTokenizer)
+                tokenizer = TiktokenTokenizer.CreateForEncoding("o200k_base");
             var empty = new AiRequest(request.ModelId ?? string.Empty, string.Empty, []);
             var dialogue = empty with { Question = question, ConversationTurns = context, WorkspaceMemory = request.WorkspaceMemory,
                 DynamicContextMemory = request.DynamicContextMemory };
             var isQwen = request.Provider == QwenProvider;
             var emptyWire = isQwen ? QwenWireCachePolicy.BuildMessages(empty) : LocalAiRequestSizer.BuildMessages(empty);
             var dialogueWire = isQwen ? QwenWireCachePolicy.BuildMessages(dialogue) : LocalAiRequestSizer.BuildMessages(dialogue);
-            var initial = EstimateWire(emptyWire, token);
-            var updated = EstimateWire(dialogueWire, token);
+            var initial = EstimateWire(emptyWire, token, tokenizer);
+            var updated = EstimateWire(dialogueWire, token, tokenizer);
             lower = checked(lower + Math.Max(0, updated.Lower - initial.Lower) * material.OriginalBatchCount);
             upper = checked(upper + Math.Max(0, updated.Upper - initial.Upper) * material.OriginalBatchCount);
         }
@@ -344,17 +359,33 @@ public static class SelectionCostEstimator
     }
 
     private static (long Lower, long Upper) EstimateWire(
-        IReadOnlyList<LocalAiRequestSizer.AiWireMessage> messages, CancellationToken token)
+        IReadOnlyList<LocalAiRequestSizer.AiWireMessage> messages, CancellationToken token, TiktokenTokenizer? tokenizer)
     {
         long lower = 0; long upper = 0;
         foreach (var message in messages)
         {
+            token.ThrowIfCancellationRequested();
+            if (tokenizer is not null)
+            {
+                var count = tokenizer.CountTokens(message.content);
+                lower = checked(lower + count);
+                upper = checked(upper + count);
+                continue;
+            }
             var range = EstimateText(message.content, token);
             lower = checked(lower + range.Lower + 4);
             upper = checked(upper + range.Upper + 12);
         }
         return (lower, upper);
     }
+
+    private static bool UsesLocalTextTokenizer(SelectionCostEstimateRequest request) =>
+        request.Provider == MainWindowViewModel.CodexProvider &&
+        (request.ModelId is "gpt-5" or "gpt-6" || request.ModelId is { } model &&
+            (model.StartsWith("gpt-5.", StringComparison.OrdinalIgnoreCase) ||
+             model.StartsWith("gpt-5-", StringComparison.OrdinalIgnoreCase) ||
+             model.StartsWith("gpt-6.", StringComparison.OrdinalIgnoreCase) ||
+             model.StartsWith("gpt-6-", StringComparison.OrdinalIgnoreCase)));
 
     private static string ScopeHash(QueryScope scope) => Convert.ToHexString(SHA256.HashData(
         Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new

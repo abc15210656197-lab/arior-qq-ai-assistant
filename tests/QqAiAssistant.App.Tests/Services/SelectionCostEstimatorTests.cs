@@ -1,8 +1,11 @@
+using Microsoft.ML.Tokenizers;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Catalog;
+using QqAiAssistant.Search.Query;
 
 namespace QqAiAssistant.App.Tests.Services;
 
@@ -97,6 +100,55 @@ public sealed class SelectionCostEstimatorTests
         Assert.Null(result.InputPriceUpperCny);
         Assert.Null(result.PricingSourceUrl);
         Assert.Null(result.PricingVerifiedOn);
+        Assert.False(result.UsesLocalTextTokenizer);
+    }
+
+    [Theory]
+    [InlineData("gpt-6.1-terra")]
+    [InlineData("gpt-6.2-sol")]
+    [InlineData("gpt-5.6-sol")]
+    public void CodexPreviewCountsLocallyPackedTextWithShortCitations(string model)
+    {
+        var message = Message("one", "课程安排：周三 14:00，地点 A201。请查 https://example.com/课。🧪");
+        var request = Request() with { Provider = MainWindowViewModel.CodexProvider, ModelId = model };
+        var result = SelectionCostEstimator.Estimate(new Store([message]), request);
+        var citation = new MessageSearchHit(message.MessageId, message.GroupId, message.GroupDisplayName,
+            message.SenderDisplayName, message.ServerTimestampUtc, message.VisibleText).Citation;
+        var original = new AiEvidence(message.MessageId, message.VisibleText, citation, AiSourceMetadataFactory.Create(message));
+        var wire = CitationAliasTransport.Create(new AiRequest(model, string.Empty, [original]), () => "1a2b").WireRequest;
+        var tokenizer = TiktokenTokenizer.CreateForEncoding("o200k_base");
+        var expected = LocalAiRequestSizer.BuildMessages(wire).Sum(item => tokenizer.CountTokens(item.content));
+
+        Assert.True(result.UsesLocalTextTokenizer);
+        Assert.Equal(expected, result.InputTokenEstimateLower);
+        Assert.Equal(expected, result.InputTokenEstimateUpper);
+        Assert.Equal(1, result.OriginalBatchCount);
+        Assert.Contains("o200k_base", result.Details);
+        Assert.Contains("后续汇总", result.Details);
+        Assert.Null(result.InputPriceUpperCny);
+    }
+
+    [Fact]
+    public void CodexLocalCountsRecalculateDraftAndMemoryWithoutReadingArchivedTextAgain()
+    {
+        var store = new Store([Message("one", "原文内容，A201。")]);
+        var request = Request() with { Provider = MainWindowViewModel.CodexProvider, ModelId = "gpt-6.1-terra" };
+        var baseline = SelectionCostEstimator.Estimate(store, request);
+        var changed = request with
+        {
+            Question = "报告里说了什么？",
+            WorkspaceMemory = "课程安排",
+            ConversationTurns = [new("报告在哪里？", "群公告里。")]
+        };
+
+        var cached = SelectionCostEstimator.RecalculateDialogue(baseline, changed);
+
+        Assert.Equal(1, store.Reads);
+        Assert.Equal(baseline.MaterialInputTokenEstimateLower, cached.MaterialInputTokenEstimateLower);
+        Assert.True(cached.InputTokenEstimateLower > baseline.InputTokenEstimateLower);
+        Assert.Equal(cached.InputTokenEstimateLower, cached.InputTokenEstimateUpper);
+        Assert.Equal(SelectionCostEstimator.Estimate(new Store(store.Messages), changed), cached);
+        Assert.Equal(baseline, SelectionCostEstimator.RecalculateDialogue(cached, request));
     }
 
     [Fact]
