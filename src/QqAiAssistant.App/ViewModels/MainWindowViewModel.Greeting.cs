@@ -10,7 +10,9 @@ public sealed partial class MainWindowViewModel
     private string _displayName = ClientPreferences.DefaultDisplayName;
     private string _displayNameDraft = ClientPreferences.DefaultDisplayName;
     private string _displayNameStatus = string.Empty;
-    private Action<string>? _saveDisplayName;
+    private Func<string, Task>? _saveDisplayName;
+    private long _displayNameSaveVersion;
+    private long _displayNameCommittedVersion;
 
     public string WorkspaceGreeting => _greetingTemplate.Replace("{name}", _displayName, StringComparison.Ordinal);
     public string DisplayNameDraft
@@ -25,27 +27,42 @@ public sealed partial class MainWindowViewModel
     public RelayCommand SaveDisplayNameCommand { get; private set; } = null!;
 
     public void ConfigureDisplayName(string displayName, Action<string> save)
+        => ConfigureDisplayNamePersistence(displayName, value => { save(value); return Task.CompletedTask; });
+
+    internal void ConfigureDisplayNamePersistence(string displayName, Func<string, Task> save)
     {
         _saveDisplayName = save;
         ApplyDisplayName(ClientPreferences.NormalizeDisplayName(displayName) ?? ClientPreferences.DefaultDisplayName);
     }
 
-    private void SaveDisplayName()
+    private void SaveDisplayName() => _ = SaveDisplayNameAsync();
+
+    private async Task SaveDisplayNameAsync()
     {
-        var name = ClientPreferences.NormalizeDisplayName(DisplayNameDraft);
+        var draft = DisplayNameDraft;
+        var name = ClientPreferences.NormalizeDisplayName(draft);
         if (name is null)
         {
             DisplayNameStatus = "请输入 1–40 个字符作为显示名。";
             return;
         }
-        try { _saveDisplayName?.Invoke(name); }
+        var version = ++_displayNameSaveVersion;
+        try { if (_saveDisplayName is { } save) await save(name); }
         catch (Exception)
         {
-            DisplayNameStatus = "显示名未能保存，请稍后重试。";
+            if (!_disposed && version == _displayNameSaveVersion && draft == DisplayNameDraft)
+                DisplayNameStatus = "显示名未能保存，请稍后重试。";
             return;
         }
-        ApplyDisplayName(name);
-        DisplayNameStatus = "已保存";
+        if (_disposed || version < _displayNameCommittedVersion) return;
+        _displayNameCommittedVersion = version;
+        _displayName = name;
+        OnPropertyChanged(nameof(WorkspaceGreeting));
+        if (version == _displayNameSaveVersion && draft == DisplayNameDraft)
+        {
+            DisplayNameDraft = name;
+            DisplayNameStatus = "已保存";
+        }
     }
 
     private void ApplyDisplayName(string name)

@@ -19,6 +19,7 @@ public partial class App : Application
     private LiveDesktopSession? _liveSession;
     private VerifiedRuntimeLayout? _startupRuntime;
     private ClientPreferences? _clientPreferences;
+    private ConversationGroupingPreferences? _conversationGroupingPreferences;
     private IQqLoginSession? _loginSession;
     private CliProxyRuntime? _aiRuntime;
     private LocalAiClient? _aiClient;
@@ -211,9 +212,17 @@ public partial class App : Application
         StopUiStallMonitor();
         try
         {
-            if (_ownsRuntimeLease) { _runtimeLease?.ReleaseMutex(); _ownsRuntimeLease = false; }
+            // WPF's Exit hook is synchronous. Normal closes already await both writers.
+            if (!_chatShutdownStarted) FlushWorkspacePreferencesOnClose(MainWindow?.DataContext as MainWindowViewModel);
+            DrainPreferenceWritesAsync().GetAwaiter().GetResult();
         }
-        finally { _runtimeLease?.Dispose(); _runtimeLease = null; base.OnExit(e); }
+        finally
+        {
+            if (_ownsRuntimeLease) { _runtimeLease?.ReleaseMutex(); _ownsRuntimeLease = false; }
+            _runtimeLease?.Dispose();
+            _runtimeLease = null;
+            base.OnExit(e);
+        }
     }
 
     private void OnDispatcherUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
@@ -253,6 +262,10 @@ public partial class App : Application
     }
 
     private Task DisposeSessionsAsync() => _sessionDisposalTask ??= DisposeSessionsCoreAsync();
+
+    private Task DrainPreferenceWritesAsync() => Task.WhenAll(
+        _clientPreferences?.DrainSavesAsync() ?? Task.CompletedTask,
+        _conversationGroupingPreferences?.DrainSavesAsync() ?? Task.CompletedTask);
 
     private async Task DisposeSessionsCoreAsync()
     {
@@ -317,6 +330,7 @@ public partial class App : Application
         try { if (_diagnostics is not null) await _diagnostics.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3)); }
         catch { /* Optional diagnostics never delays QQ/AI session cleanup. */ }
         ClearChatWindowComposition();
+        await DrainPreferenceWritesAsync();
     }
 
     private async Task<MainWindowViewModel> CreateViewModelAsync(string[] arguments,
@@ -428,14 +442,16 @@ public partial class App : Application
         var directCodex = new CodexCliAiClient();
         ai.ConfigureAlternateProviders(viewModel, directCodex);
         ConfigureChatAiProvider(viewModel, clientPreferences);
-        viewModel.ConfigureChatRoleModels(clientPreferences.ChatRoutingModel, clientPreferences.ChatAcademicImportModel,
-            clientPreferences.SaveChatRoleModels);
-        viewModel.ConfigureReceptionPreference(clientPreferences.AutoReceiveEnabled, clientPreferences.SaveAutoReceive);
-        viewModel.ConfigureQqRequestIntensity(clientPreferences.QqRequestIntensity, clientPreferences.SaveQqRequestIntensity,
+        viewModel.ConfigureChatRoleModelPersistence(clientPreferences.ChatRoutingModel, clientPreferences.ChatAcademicImportModel,
+            clientPreferences.SaveChatRoleModelsAsync);
+        viewModel.ConfigureReceptionPreferencePersistence(clientPreferences.AutoReceiveEnabled, clientPreferences.SaveAutoReceiveAsync);
+        viewModel.ConfigureQqRequestIntensityPersistence(clientPreferences.QqRequestIntensity, clientPreferences.SaveQqRequestIntensityAsync,
             _liveSession.SetQqRequestIntensity);
-        viewModel.ConfigureDisplayName(clientPreferences.DisplayName, clientPreferences.SaveDisplayName);
-        viewModel.QuestionPlacement = new(clientPreferences.QuestionAfterMaterials, clientPreferences.SaveQuestionAfterMaterials);
-        viewModel.FullReadQuoteHandling = new(clientPreferences.StopOnDuplicateFullReadQuotes, clientPreferences.SaveStopOnDuplicateFullReadQuotes);
+        viewModel.ConfigureDisplayNamePersistence(clientPreferences.DisplayName, clientPreferences.SaveDisplayNameAsync);
+        viewModel.QuestionPlacement = new(clientPreferences.QuestionAfterMaterials, clientPreferences.SaveQuestionAfterMaterialsAsync,
+            () => clientPreferences.QuestionAfterMaterials);
+        viewModel.FullReadQuoteHandling = new(clientPreferences.StopOnDuplicateFullReadQuotes, clientPreferences.SaveStopOnDuplicateFullReadQuotesAsync,
+            () => clientPreferences.StopOnDuplicateFullReadQuotes);
         viewModel.ConfigureWorkspaceMemory(memoryDocument.Read);
         var academicCodex = new BackgroundLocalAiClient(directCodex, WaitForAllChatQuestionsAsync);
         var academicQwen = new BackgroundLocalAiClient(_qwenClient, WaitForAllChatQuestionsAsync);
@@ -472,7 +488,7 @@ public partial class App : Application
         viewModel.AcademicGroupsChanged += UpdateAutomaticAttachmentScopes;
         viewModel.AutomaticAttachmentScopesChanged += UpdateAutomaticAttachmentScopes;
         UpdateAutomaticAttachmentScopes();
-        var groupingPreferences = new ConversationGroupingPreferences();
+        var groupingPreferences = _conversationGroupingPreferences = new ConversationGroupingPreferences();
         string? groupingAccount = null;
         void ConfigureGroupingAccount()
         {

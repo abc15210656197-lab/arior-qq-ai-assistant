@@ -16,7 +16,8 @@ public sealed class ClientPreferences
     private const string DefaultStateDirectory = RuntimeRoot + @"\Data\State";
     private readonly string _stateDirectory;
     private readonly string _pathName;
-    private readonly Lock _saveGate = new();
+    private readonly PreferenceSaveQueue<PreferenceChange> _saves;
+    private volatile int _groupMemoryParallelism = DefaultGroupMemoryParallelism;
     public ClientPreferences() : this(DefaultStateDirectory) { }
 
     private ClientPreferences(string stateDirectory)
@@ -25,6 +26,7 @@ public sealed class ClientPreferences
         if (!_stateDirectory.StartsWith(RuntimeRoot + "\\", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentOutOfRangeException(nameof(stateDirectory));
         _pathName = Path.Combine(_stateDirectory, "client-preferences.json");
+        _saves = new(static (current, next) => current.Merge(next), (_, change) => Write(change));
     }
 
     public bool AutoReceiveEnabled { get; private set; } = true;
@@ -33,7 +35,8 @@ public sealed class ClientPreferences
     public QuestionMaterialDefaults QuestionDefaults { get; private set; } = new();
     internal bool QuestionAfterMaterials { get; private set; }
     internal bool StopOnDuplicateFullReadQuotes { get; private set; }
-    internal int GroupMemoryParallelism { get; private set; } = DefaultGroupMemoryParallelism;
+    internal int GroupMemoryParallelism => _saves.TryReadLatest(_pathName, out var change)
+        ? change.GroupMemoryParallelism ?? _groupMemoryParallelism : _groupMemoryParallelism;
     internal string GlobalAiProvider { get; private set; } = MainWindowViewModel.CodexProvider;
     internal int QqRequestIntensity { get; private set; } = QqRequestIntensityPolicy.DefaultLevel;
     public AiRoleModelSetting ChatRoutingModel { get; private set; } = AiRoleModelSetting.DefaultFastRole;
@@ -244,7 +247,7 @@ public sealed class ClientPreferences
                 preferences.QuestionDefaults = ParseQuestionDefaults(root);
                 preferences.QuestionAfterMaterials = ParseQuestionAfterMaterials(root);
                 preferences.StopOnDuplicateFullReadQuotes = ParseStopOnDuplicateFullReadQuotes(root);
-                preferences.GroupMemoryParallelism = ParseGroupMemoryParallelism(root);
+                preferences._groupMemoryParallelism = ParseGroupMemoryParallelism(root);
                 preferences.GlobalAiProvider = ParseGlobalAiProvider(root);
                 preferences.QqRequestIntensity = ParseQqRequestIntensity(root);
                 preferences.ChatRoutingModel = ParseChatRoleModel(root, "chatRoutingModel");
@@ -258,182 +261,236 @@ public sealed class ClientPreferences
         return preferences;
     }
 
-    public void SaveAutoReceive(bool enabled) => Save(autoReceive: enabled);
-
-    public void SaveDisplayName(string displayName)
-        => Save(name: NormalizeDisplayName(displayName) ?? throw new ArgumentException("Invalid display name.", nameof(displayName)));
-
-    public void SaveShowTimetable(bool showTimetable) => Save(timetable: showTimetable);
-
+    public void SaveAutoReceive(bool enabled) => SaveAutoReceiveAsync(enabled).GetAwaiter().GetResult();
+    public void SaveDisplayName(string displayName) => SaveDisplayNameAsync(displayName).GetAwaiter().GetResult();
+    public void SaveShowTimetable(bool showTimetable) => SaveShowTimetableAsync(showTimetable).GetAwaiter().GetResult();
     public void SaveQuestionDefaults(QuestionMaterialDefaults defaults) =>
-        Save(questionDefaults: defaults ?? throw new ArgumentNullException(nameof(defaults)));
+        Queue(new(QuestionDefaults: defaults ?? throw new ArgumentNullException(nameof(defaults)))).GetAwaiter().GetResult();
+
+    internal Task SaveAutoReceiveAsync(bool enabled) => Queue(new(AutoReceive: enabled));
+
+    internal Task SaveDisplayNameAsync(string displayName) =>
+        Queue(new(DisplayName: NormalizeDisplayName(displayName) ?? throw new ArgumentException("Invalid display name.", nameof(displayName))));
+
+    internal Task SaveShowTimetableAsync(bool showTimetable) => Queue(new(ShowTimetable: showTimetable));
 
     private static bool ParseQuestionAfterMaterials(JsonElement root) =>
         root.TryGetProperty("questionAfterMaterials", out var value) && value.ValueKind == JsonValueKind.True;
 
-    internal void SaveQuestionAfterMaterials(bool after)
-        => Save(questionAfterMaterials: after);
+    internal void SaveQuestionAfterMaterials(bool after) => SaveQuestionAfterMaterialsAsync(after).GetAwaiter().GetResult();
+    internal Task SaveQuestionAfterMaterialsAsync(bool after) => Queue(new(QuestionAfterMaterials: after));
 
     private static bool ParseStopOnDuplicateFullReadQuotes(JsonElement root) =>
         root.TryGetProperty("stopOnDuplicateFullReadQuotes", out var value) && value.ValueKind == JsonValueKind.True;
 
-    internal void SaveStopOnDuplicateFullReadQuotes(bool stop)
-        => Save(stopOnDuplicateFullReadQuotes: stop);
+    internal void SaveStopOnDuplicateFullReadQuotes(bool stop) => SaveStopOnDuplicateFullReadQuotesAsync(stop).GetAwaiter().GetResult();
+    internal Task SaveStopOnDuplicateFullReadQuotesAsync(bool stop) => Queue(new(StopOnDuplicateFullReadQuotes: stop));
 
-    internal void SaveGroupMemoryParallelism(int count)
+    internal Task SaveGroupMemoryParallelismAsync(int count)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(count, 1);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(count, MaximumGroupMemoryParallelism);
-        Save(groupMemoryParallelism: count);
+        return Queue(new(GroupMemoryParallelism: count));
     }
 
-    internal void SaveGlobalAiProvider(string provider)
+    internal Task SaveGlobalAiProviderAsync(string provider)
     {
         if (provider is not (MainWindowViewModel.CodexProvider or MainWindowViewModel.QwenProvider))
             throw new ArgumentOutOfRangeException(nameof(provider));
-        Save(globalAiProvider: provider);
+        return Queue(new(GlobalAiProvider: provider));
     }
 
-    internal void SaveQqRequestIntensity(int level)
+    internal Task SaveQqRequestIntensityAsync(int level)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(level, QqRequestIntensityPolicy.MinimumLevel);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(level, QqRequestIntensityPolicy.MaximumLevel);
-        Save(qqRequestIntensity: level);
+        return Queue(new(QqRequestIntensity: level));
     }
 
-    internal void SaveChatRoleModels(AiRoleModelSetting routing, AiRoleModelSetting academicImport)
+    internal Task SaveChatRoleModelsAsync(AiRoleModelSetting routing, AiRoleModelSetting academicImport)
     {
         ArgumentNullException.ThrowIfNull(routing);
         ArgumentNullException.ThrowIfNull(academicImport);
-        Save(
-            chatRoutingModel: AiRoleModelSetting.Normalize(routing.Provider, routing.ModelId, routing.ReasoningEffort),
-            chatAcademicImportModel: AiRoleModelSetting.Normalize(academicImport.Provider, academicImport.ModelId, academicImport.ReasoningEffort));
+        return Queue(new(
+            ChatRoutingModel: AiRoleModelSetting.Normalize(routing.Provider, routing.ModelId, routing.ReasoningEffort),
+            ChatAcademicImportModel: AiRoleModelSetting.Normalize(academicImport.Provider, academicImport.ModelId, academicImport.ReasoningEffort)));
     }
 
-    internal void SavePreferredCodexModel(string modelId)
+    internal Task SavePreferredCodexModelAsync(string modelId)
     {
         var trimmed = modelId?.Trim();
         if (!Services.LocalAi.AiRequestPolicy.IsModelId(trimmed))
             throw new ArgumentException("Invalid Codex model ID.", nameof(modelId));
-        if (string.Equals(PreferredCodexModel, trimmed, StringComparison.Ordinal)) return;
-        Save(preferredCodexModel: trimmed, updatePreferredCodexModel: true);
+        return Queue(new(PreferredCodexModel: trimmed));
     }
 
-    internal void SaveLastTimeRange(TimeRangePreference timeRange)
+    internal Task SaveLastTimeRangeAsync(TimeRangePreference timeRange)
     {
         ArgumentNullException.ThrowIfNull(timeRange);
-        var normalized = TimeRangePreference.TryNormalize(timeRange.Mode, timeRange.Preset, timeRange.LookbackMinutes,
-            timeRange.StartUtc, timeRange.EndUtc, timeRange.FollowNow)
+        var normalized = NormalizeWorkspaceTimeRange(timeRange)
             ?? throw new ArgumentException("Invalid time range preference.", nameof(timeRange));
-        if (Equals(LastTimeRange, normalized)) return;
-        Save(lastTimeRange: normalized, updateLastTimeRange: true);
+        return Queue(new(LastTimeRange: normalized));
     }
 
-    internal void SavePublicWebEnabled(bool enabled)
+    internal Task SavePublicWebEnabledAsync(bool enabled) => Queue(new(PublicWebEnabled: enabled));
+
+    internal (string? Model, bool PublicWeb, TimeRangePreference? TimeRange) ReadEffectiveWorkspacePreferences()
     {
-        if (PublicWebEnabled == enabled) return;
-        Save(publicWebEnabled: enabled);
+        _saves.TryReadLatest(_pathName, out var queued);
+        return (queued?.PreferredCodexModel ?? PreferredCodexModel,
+            queued?.PublicWebEnabled ?? PublicWebEnabled, queued?.LastTimeRange ?? LastTimeRange);
     }
 
-    private void Save(bool? autoReceive = null, string? name = null, bool? timetable = null, QuestionMaterialDefaults? questionDefaults = null,
-        int? groupMemoryParallelism = null, string? globalAiProvider = null, int? qqRequestIntensity = null,
-        AiRoleModelSetting? chatRoutingModel = null, AiRoleModelSetting? chatAcademicImportModel = null,
-        string? preferredCodexModel = null, bool updatePreferredCodexModel = false,
-        TimeRangePreference? lastTimeRange = null, bool updateLastTimeRange = false,
-        bool? publicWebEnabled = null, bool? questionAfterMaterials = null, bool? stopOnDuplicateFullReadQuotes = null)
+    internal Task SaveVisibleWorkspaceAsync(string? model, bool publicWeb, TimeRangePreference? timeRange)
     {
-        lock (_saveGate)
+        var (currentModel, currentPublicWeb, currentTimeRange) = ReadEffectiveWorkspacePreferences();
+        var normalizedModel = model?.Trim();
+        var modelChange = Services.LocalAi.AiRequestPolicy.IsModelId(normalizedModel) &&
+            !string.Equals(normalizedModel, currentModel ?? Services.LocalAi.LocalAiDefaults.PreferredModelId, StringComparison.Ordinal)
+            ? normalizedModel : null;
+        var normalizedTimeRange = timeRange is null ? null : NormalizeWorkspaceTimeRange(timeRange);
+        var rangeChange = Equals(normalizedTimeRange, currentTimeRange) ? null : normalizedTimeRange;
+        bool? webChange = publicWeb == currentPublicWeb ? null : publicWeb;
+        return modelChange is null && rangeChange is null && webChange is null
+            ? Task.CompletedTask
+            : Queue(new(PreferredCodexModel: modelChange, LastTimeRange: rangeChange, PublicWebEnabled: webChange));
+    }
+
+    private static TimeRangePreference? NormalizeWorkspaceTimeRange(TimeRangePreference timeRange) =>
+        TimeRangePreference.TryNormalize(timeRange.Mode, timeRange.Preset, timeRange.LookbackMinutes,
+            timeRange.StartUtc, timeRange.EndUtc, timeRange.FollowNow);
+
+    internal Task DrainSavesAsync() => _saves.DrainAsync();
+
+    private Task Queue(PreferenceChange change) => _saves.Enqueue(_pathName, change);
+
+    private sealed record PreferenceChange(bool? AutoReceive = null, string? DisplayName = null, bool? ShowTimetable = null,
+        QuestionMaterialDefaults? QuestionDefaults = null, bool? QuestionAfterMaterials = null, bool? StopOnDuplicateFullReadQuotes = null,
+        int? GroupMemoryParallelism = null, string? GlobalAiProvider = null, int? QqRequestIntensity = null,
+        AiRoleModelSetting? ChatRoutingModel = null, AiRoleModelSetting? ChatAcademicImportModel = null,
+        string? PreferredCodexModel = null, TimeRangePreference? LastTimeRange = null, bool? PublicWebEnabled = null)
+    {
+        public PreferenceChange Merge(PreferenceChange next) => new(next.AutoReceive ?? AutoReceive,
+            next.DisplayName ?? DisplayName, next.ShowTimetable ?? ShowTimetable, next.QuestionDefaults ?? QuestionDefaults,
+            next.QuestionAfterMaterials ?? QuestionAfterMaterials, next.StopOnDuplicateFullReadQuotes ?? StopOnDuplicateFullReadQuotes,
+            next.GroupMemoryParallelism ?? GroupMemoryParallelism, next.GlobalAiProvider ?? GlobalAiProvider,
+            next.QqRequestIntensity ?? QqRequestIntensity, next.ChatRoutingModel ?? ChatRoutingModel,
+            next.ChatAcademicImportModel ?? ChatAcademicImportModel, next.PreferredCodexModel ?? PreferredCodexModel,
+            next.LastTimeRange ?? LastTimeRange, next.PublicWebEnabled ?? PublicWebEnabled);
+    }
+
+    private void Write(PreferenceChange change)
+    {
+        var enabled = change.AutoReceive ?? AutoReceiveEnabled;
+        var displayName = change.DisplayName ?? DisplayName;
+        var showTimetable = change.ShowTimetable ?? ShowTimetable;
+        var material = change.QuestionDefaults ?? QuestionDefaults;
+        var questionAfter = change.QuestionAfterMaterials ?? QuestionAfterMaterials;
+        var stopOnDuplicates = change.StopOnDuplicateFullReadQuotes ?? StopOnDuplicateFullReadQuotes;
+        var parallelism = change.GroupMemoryParallelism ?? _groupMemoryParallelism;
+        var provider = change.GlobalAiProvider ?? GlobalAiProvider;
+        var intensity = change.QqRequestIntensity ?? QqRequestIntensity;
+        var routing = change.ChatRoutingModel ?? ChatRoutingModel;
+        var academicImport = change.ChatAcademicImportModel ?? ChatAcademicImportModel;
+        var codexModel = change.PreferredCodexModel ?? PreferredCodexModel;
+        var timeRange = change.LastTimeRange ?? LastTimeRange;
+        var publicWeb = change.PublicWebEnabled ?? PublicWebEnabled;
+        Check(_stateDirectory);
+        if (File.Exists(_pathName)) Check(_pathName);
+        var pending = System.IO.Path.Combine(_stateDirectory, ".client-preferences-" + Guid.NewGuid().ToString("N") + ".tmp");
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
-            var enabled = autoReceive ?? AutoReceiveEnabled;
-            var displayName = name ?? DisplayName;
-            var showTimetable = timetable ?? ShowTimetable;
-            var material = questionDefaults ?? QuestionDefaults;
-            var questionAfter = questionAfterMaterials ?? QuestionAfterMaterials;
-            var stopOnDuplicates = stopOnDuplicateFullReadQuotes ?? StopOnDuplicateFullReadQuotes;
-            var parallelism = groupMemoryParallelism ?? GroupMemoryParallelism;
-            var provider = globalAiProvider ?? GlobalAiProvider;
-            var intensity = qqRequestIntensity ?? QqRequestIntensity;
-            var routing = chatRoutingModel ?? ChatRoutingModel;
-            var academicImport = chatAcademicImportModel ?? ChatAcademicImportModel;
-            var codexModel = updatePreferredCodexModel ? preferredCodexModel : PreferredCodexModel;
-            var timeRange = updateLastTimeRange ? lastTimeRange : LastTimeRange;
-            var publicWeb = publicWebEnabled ?? PublicWebEnabled;
-            Check(_stateDirectory);
-            if (File.Exists(_pathName)) Check(_pathName);
-            var pending = System.IO.Path.Combine(_stateDirectory, ".client-preferences-" + Guid.NewGuid().ToString("N") + ".tmp");
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(new
+            schema = "qq-ai-client-preferences/v1",
+            autoReceive = enabled,
+            displayName,
+            showTimetable,
+            groupMemoryParallelism = parallelism,
+            globalAiProvider = provider == MainWindowViewModel.QwenProvider ? "qwen" : "codex",
+            qqRequestIntensity = intensity,
+            chatRoutingModel = new { provider = routing.Provider, modelId = routing.ModelId, reasoningEffort = routing.ReasoningEffort },
+            chatAcademicImportModel = new { provider = academicImport.Provider, modelId = academicImport.ModelId, reasoningEffort = academicImport.ReasoningEffort },
+            preferredCodexModel = codexModel,
+            publicWebEnabled = publicWeb,
+            questionAfterMaterials = questionAfter,
+            stopOnDuplicateFullReadQuotes = stopOnDuplicates,
+            lastTimeRange = timeRange is null ? null : new
             {
-                schema = "qq-ai-client-preferences/v1",
-                autoReceive = enabled,
-                displayName,
-                showTimetable,
-                groupMemoryParallelism = parallelism,
-                globalAiProvider = provider == MainWindowViewModel.QwenProvider ? "qwen" : "codex",
-                qqRequestIntensity = intensity,
-                chatRoutingModel = new { provider = routing.Provider, modelId = routing.ModelId, reasoningEffort = routing.ReasoningEffort },
-                chatAcademicImportModel = new { provider = academicImport.Provider, modelId = academicImport.ModelId, reasoningEffort = academicImport.ReasoningEffort },
-                preferredCodexModel = codexModel,
-                publicWebEnabled = publicWeb,
-                questionAfterMaterials = questionAfter,
-                stopOnDuplicateFullReadQuotes = stopOnDuplicates,
-                lastTimeRange = timeRange is null ? null : new
-                {
-                    mode = timeRange.Mode,
-                    preset = timeRange.Preset,
-                    lookbackMinutes = timeRange.LookbackMinutes,
-                    startUtc = timeRange.StartUtc?.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
-                    endUtc = timeRange.EndUtc?.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
-                    followNow = timeRange.FollowNow
-                },
-                questionDefaults = new
-                {
-                    officialImages = material.OfficialImages,
-                    officialFiles = material.OfficialFiles,
-                    otherImages = material.OtherImages,
-                    otherFiles = material.OtherFiles,
-                    officialSave = material.OfficialSave,
-                    otherSave = material.OtherSave
-                }
-            });
-            using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
-            { stream.Write(bytes); stream.Flush(true); }
-            Check(pending);
-            if (File.Exists(_pathName)) File.Replace(pending, _pathName, null);
-            else File.Move(pending, _pathName);
-            Check(_pathName);
-            using (var readback = new FileStream(_pathName, FileMode.Open, FileAccess.Read, FileShare.Read))
+                mode = timeRange.Mode,
+                preset = timeRange.Preset,
+                lookbackMinutes = timeRange.LookbackMinutes,
+                startUtc = timeRange.StartUtc?.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                endUtc = timeRange.EndUtc?.ToString("O", System.Globalization.CultureInfo.InvariantCulture),
+                followNow = timeRange.FollowNow
+            },
+            questionDefaults = new
             {
-                if (readback.Length is < 1 or > MaximumPreferenceBytes) throw new InvalidDataException();
-                var saved = new byte[(int)readback.Length];
-                readback.ReadExactly(saved);
-                using var document = ParsePreferenceDocument(saved);
-                var root = document.RootElement;
-                if (ParseState(root) != (enabled, displayName, showTimetable) || ParseQuestionDefaults(root) != material ||
-                    ParseGroupMemoryParallelism(root) != parallelism || ParseGlobalAiProvider(root) != provider ||
-                    ParseQqRequestIntensity(root) != intensity ||
-                    ParseChatRoleModel(root, "chatRoutingModel") != routing ||
-                    ParseChatRoleModel(root, "chatAcademicImportModel") != academicImport ||
-                    ParsePreferredCodexModel(root) != codexModel ||
-                    !Equals(ParseLastTimeRange(root), timeRange) ||
-                    ParsePublicWebEnabled(root) != publicWeb || ParseQuestionAfterMaterials(root) != questionAfter ||
-                    ParseStopOnDuplicateFullReadQuotes(root) != stopOnDuplicates)
-                    throw new IOException("Preference readback failed.");
+                officialImages = material.OfficialImages,
+                officialFiles = material.OfficialFiles,
+                otherImages = material.OtherImages,
+                otherFiles = material.OtherFiles,
+                officialSave = material.OfficialSave,
+                otherSave = material.OtherSave
             }
-            AutoReceiveEnabled = enabled;
-            DisplayName = displayName;
-            ShowTimetable = showTimetable;
-            QuestionDefaults = material;
-            QuestionAfterMaterials = questionAfter;
-            StopOnDuplicateFullReadQuotes = stopOnDuplicates;
-            GroupMemoryParallelism = parallelism;
-            GlobalAiProvider = provider;
-            QqRequestIntensity = intensity;
-            ChatRoutingModel = routing;
-            ChatAcademicImportModel = academicImport;
-            PreferredCodexModel = codexModel;
-            LastTimeRange = timeRange;
-            PublicWebEnabled = publicWeb;
+        });
+        var pendingCreated = false;
+        try
+        {
+            using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                pendingCreated = true;
+                stream.Write(bytes);
+                stream.Flush(true);
+            }
+            Check(pending);
+            if (File.Exists(_pathName))
+            {
+                Check(_pathName);
+                File.Replace(pending, _pathName, null);
+            }
+            else File.Move(pending, _pathName);
+            pendingCreated = false;
         }
+        finally
+        {
+            if (pendingCreated)
+            {
+                try { Check(pending); File.Delete(pending); }
+                catch { /* Keep the original write error when the temporary file cannot be safely removed. */ }
+            }
+        }
+        Check(_pathName);
+        using (var readback = new FileStream(_pathName, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            if (readback.Length is < 1 or > MaximumPreferenceBytes) throw new InvalidDataException();
+            var saved = new byte[(int)readback.Length];
+            readback.ReadExactly(saved);
+            using var document = ParsePreferenceDocument(saved);
+            var root = document.RootElement;
+            if (ParseState(root) != (enabled, displayName, showTimetable) || ParseQuestionDefaults(root) != material ||
+                ParseGroupMemoryParallelism(root) != parallelism || ParseGlobalAiProvider(root) != provider ||
+                ParseQqRequestIntensity(root) != intensity ||
+                ParseChatRoleModel(root, "chatRoutingModel") != routing ||
+                ParseChatRoleModel(root, "chatAcademicImportModel") != academicImport ||
+                ParsePreferredCodexModel(root) != codexModel ||
+                !Equals(ParseLastTimeRange(root), timeRange) ||
+                ParsePublicWebEnabled(root) != publicWeb || ParseQuestionAfterMaterials(root) != questionAfter ||
+                ParseStopOnDuplicateFullReadQuotes(root) != stopOnDuplicates)
+                throw new IOException("Preference readback failed.");
+        }
+        AutoReceiveEnabled = enabled;
+        DisplayName = displayName;
+        ShowTimetable = showTimetable;
+        QuestionDefaults = material;
+        QuestionAfterMaterials = questionAfter;
+        StopOnDuplicateFullReadQuotes = stopOnDuplicates;
+        _groupMemoryParallelism = parallelism;
+        GlobalAiProvider = provider;
+        QqRequestIntensity = intensity;
+        ChatRoutingModel = routing;
+        ChatAcademicImportModel = academicImport;
+        PreferredCodexModel = codexModel;
+        LastTimeRange = timeRange;
+        PublicWebEnabled = publicWeb;
     }
 
     private void Check(string path)

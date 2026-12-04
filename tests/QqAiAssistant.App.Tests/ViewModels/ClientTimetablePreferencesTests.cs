@@ -9,6 +9,43 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 public sealed class ClientTimetablePreferencesTests
 {
     [Fact]
+    public async Task ExitDrainPersistsTheLatestValueAndKeepsOtherChangedFields()
+    {
+        var directory = Path.Combine(@"D:\QQ-AI-Assistant\Temp\dev", $"client-preferences-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        var file = Path.Combine(directory, "client-preferences.json");
+        try
+        {
+            File.WriteAllText(file, """
+                {"schema":"qq-ai-client-preferences/v1","autoReceive":true,"questionAfterMaterials":true}
+                """);
+            var preferences = ClientPreferences.LoadFromDirectory(directory);
+            var firstName = preferences.SaveDisplayNameAsync("旧名字");
+            var timetable = preferences.SaveShowTimetableAsync(false);
+            var firstReception = preferences.SaveAutoReceiveAsync(false);
+            var latestName = preferences.SaveDisplayNameAsync("新名字");
+            var latestReception = preferences.SaveAutoReceiveAsync(true);
+            var parallelism = preferences.SaveGroupMemoryParallelismAsync(5);
+            Assert.Equal(5, preferences.GroupMemoryParallelism);
+
+            await preferences.DrainSavesAsync();
+            Assert.All(new[] { firstName, timetable, firstReception, latestName, latestReception, parallelism },
+                save => Assert.True(save.IsCompletedSuccessfully));
+            var reloaded = ClientPreferences.LoadFromDirectory(directory);
+            Assert.Equal("新名字", reloaded.DisplayName);
+            Assert.True(reloaded.AutoReceiveEnabled);
+            Assert.False(reloaded.ShowTimetable);
+            Assert.True(reloaded.QuestionAfterMaterials);
+            Assert.Equal(5, reloaded.GroupMemoryParallelism);
+        }
+        finally
+        {
+            File.Delete(file);
+            Directory.Delete(directory);
+        }
+    }
+
+    [Fact]
     public void ExistingPreferencesShowTimetableWithoutChangingReceptionOrName()
     {
         var old = """{"schema":"qq-ai-client-preferences/v1","autoReceive":false}"""u8.ToArray();

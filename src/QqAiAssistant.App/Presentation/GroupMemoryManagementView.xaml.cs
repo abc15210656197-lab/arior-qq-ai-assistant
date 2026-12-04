@@ -371,17 +371,21 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
         finally { _loadingParallelism = false; }
     }
 
-    private void Parallelism_OnSelectionChanged(object sender, SelectionChangedEventArgs args)
+    private long _parallelismSaveVersion;
+
+    private async void Parallelism_OnSelectionChanged(object sender, SelectionChangedEventArgs args)
     {
         if (_loadingParallelism || _preferences is not { } preferences || ParallelismPicker.SelectedItem is not int count ||
             count == preferences.GroupMemoryParallelism) return;
+        var version = ++_parallelismSaveVersion;
         try
         {
-            preferences.SaveGroupMemoryParallelism(count);
-            ActionStatus.Text = "";
+            await preferences.SaveGroupMemoryParallelismAsync(count);
+            if (version == _parallelismSaveVersion && ReferenceEquals(_preferences, preferences)) ActionStatus.Text = "";
         }
-        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or System.IO.InvalidDataException)
         {
+            if (version != _parallelismSaveVersion || !ReferenceEquals(_preferences, preferences)) return;
             SelectParallelism(preferences.GroupMemoryParallelism);
             ActionStatus.Text = "同时整理的群数未能保存，请重试。";
         }

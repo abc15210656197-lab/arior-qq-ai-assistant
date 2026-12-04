@@ -14,7 +14,11 @@ public sealed partial class MainWindowViewModel
     private string _chatAcademicImportModelText = AiRoleModelSetting.DefaultFastRole.ModelId ?? string.Empty;
     private IReadOnlyList<string>? _chatRoutingModelOptionsCache;
     private IReadOnlyList<string>? _chatAcademicImportModelOptionsCache;
-    private Action<AiRoleModelSetting, AiRoleModelSetting>? _saveChatRoleModels;
+    private Func<AiRoleModelSetting, AiRoleModelSetting, Task>? _saveChatRoleModels;
+    private AiRoleModelSetting _savedChatRoutingModel = AiRoleModelSetting.DefaultFastRole;
+    private AiRoleModelSetting _savedChatAcademicImportModel = AiRoleModelSetting.DefaultFastRole;
+    private long _chatRoleSaveVersion;
+    private long _chatRoleCommittedVersion;
     private string _chatRoleModelsStatus = string.Empty;
     private RelayCommand? _saveChatRoleModelsCommand;
     private RelayCommand? _resetChatRoleModelsCommand;
@@ -147,17 +151,7 @@ public sealed partial class MainWindowViewModel
         _chatAcademicImportModelText = import.ModelId ?? string.Empty;
         NotifyChatRoutingRoleChanged(refreshModelOptions: false);
         NotifyChatAcademicImportRoleChanged(refreshModelOptions: false);
-        try
-        {
-            _saveChatRoleModels?.Invoke(routing, import);
-            ChatRoleModelsStatus = "已保存分环节模型设置，下一轮对话立即生效。";
-            OnPropertyChanged(nameof(ChatRoutingModelSetting));
-            OnPropertyChanged(nameof(ChatAcademicImportModelSetting));
-        }
-        catch (Exception)
-        {
-            ChatRoleModelsStatus = "未能保存分环节模型设置，请检查本地权限后重试。";
-        }
+        _ = PersistChatRoleModelsAsync(routing, import, reset: false);
     }, () => !_disposed && !_aiBusy);
 
     public RelayCommand ResetChatRoleModelsCommand => _resetChatRoleModelsCommand ??= new(() =>
@@ -171,18 +165,30 @@ public sealed partial class MainWindowViewModel
         _chatAcademicImportModelOptionsCache = null;
         NotifyChatRoutingRoleChanged(refreshModelOptions: true);
         NotifyChatAcademicImportRoleChanged(refreshModelOptions: true);
+        _ = PersistChatRoleModelsAsync(_chatRoutingModelSetting, _chatAcademicImportModelSetting, reset: true);
+    }, () => !_disposed && !_aiBusy);
+
+    private async Task PersistChatRoleModelsAsync(AiRoleModelSetting routing, AiRoleModelSetting import, bool reset)
+    {
+        var version = ++_chatRoleSaveVersion;
         try
         {
-            _saveChatRoleModels?.Invoke(_chatRoutingModelSetting, _chatAcademicImportModelSetting);
-            ChatRoleModelsStatus = "已恢复默认（GPT-6.1 Terra · 关闭思考）。";
+            if (_saveChatRoleModels is { } save) await save(routing, import);
+            if (_disposed || version < _chatRoleCommittedVersion) return;
+            _chatRoleCommittedVersion = version;
+            _savedChatRoutingModel = routing;
+            _savedChatAcademicImportModel = import;
+            if (version == _chatRoleSaveVersion)
+                ChatRoleModelsStatus = reset ? "已恢复默认（GPT-6.1 Terra · 关闭思考）。" : "已保存分环节模型设置，下一轮对话立即生效。";
             OnPropertyChanged(nameof(ChatRoutingModelSetting));
             OnPropertyChanged(nameof(ChatAcademicImportModelSetting));
         }
         catch (Exception)
         {
-            ChatRoleModelsStatus = "未能保存默认设置，请重试。";
+            if (!_disposed && version == _chatRoleSaveVersion)
+                ChatRoleModelsStatus = reset ? "未能保存默认设置，请重试。" : "未能保存分环节模型设置，请检查本地权限后重试。";
         }
-    }, () => !_disposed && !_aiBusy);
+    }
 
     internal void ConfigureDirectApiClient(ILocalAiClient client)
     {
@@ -191,9 +197,17 @@ public sealed partial class MainWindowViewModel
 
     internal void ConfigureChatRoleModels(AiRoleModelSetting routing, AiRoleModelSetting academicImport,
         Action<AiRoleModelSetting, AiRoleModelSetting>? save)
+        => ConfigureChatRoleModelPersistence(routing, academicImport, (route, import) =>
+        {
+            save?.Invoke(route, import);
+            return Task.CompletedTask;
+        });
+
+    internal void ConfigureChatRoleModelPersistence(AiRoleModelSetting routing, AiRoleModelSetting academicImport,
+        Func<AiRoleModelSetting, AiRoleModelSetting, Task> save)
     {
-        _chatRoutingModelSetting = AiRoleModelSetting.Normalize(routing.Provider, routing.ModelId, routing.ReasoningEffort);
-        _chatAcademicImportModelSetting = AiRoleModelSetting.Normalize(academicImport.Provider, academicImport.ModelId, academicImport.ReasoningEffort);
+        _chatRoutingModelSetting = _savedChatRoutingModel = AiRoleModelSetting.Normalize(routing.Provider, routing.ModelId, routing.ReasoningEffort);
+        _chatAcademicImportModelSetting = _savedChatAcademicImportModel = AiRoleModelSetting.Normalize(academicImport.Provider, academicImport.ModelId, academicImport.ReasoningEffort);
         _chatRoutingModelText = _chatRoutingModelSetting.ModelId ?? string.Empty;
         _chatAcademicImportModelText = _chatAcademicImportModelSetting.ModelId ?? string.Empty;
         _saveChatRoleModels = save;
@@ -206,8 +220,8 @@ public sealed partial class MainWindowViewModel
     internal void CopyChatRoleModelsFrom(MainWindowViewModel primary)
     {
         if (_disposed || ReferenceEquals(primary, this)) return;
-        _chatRoutingModelSetting = primary._chatRoutingModelSetting;
-        _chatAcademicImportModelSetting = primary._chatAcademicImportModelSetting;
+        _chatRoutingModelSetting = primary._savedChatRoutingModel;
+        _chatAcademicImportModelSetting = primary._savedChatAcademicImportModel;
         _chatRoutingModelText = _chatRoutingModelSetting.ModelId ?? string.Empty;
         _chatAcademicImportModelText = _chatAcademicImportModelSetting.ModelId ?? string.Empty;
         _chatRoutingModelOptionsCache = null;

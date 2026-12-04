@@ -11,6 +11,57 @@ public sealed class WorkspacePreferencesTests
 {
     private static readonly DateTimeOffset Start = DateTimeOffset.Parse("2026-10-12T00:00:00Z");
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClosingAfterReturningToAnExistingChatRestoresThatChatsWorkspace(bool waitForOtherChatSave)
+    {
+        var directory = Path.Combine(@"D:\QQ-AI-Assistant\Temp\dev", $"workspace-preferences-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        var file = Path.Combine(directory, "client-preferences.json");
+        var preferences = ClientPreferences.LoadFromDirectory(directory);
+        using var first = Create(new Session());
+        using var second = Create(new Session());
+        first.PublicWebEnabled = false;
+        first.AiModels.Add("gpt-6.1-sol");
+        first.SelectedAiModel = "gpt-6.1-sol";
+        first.TimeRange.SetRange(Start.AddDays(1), Start.AddDays(3));
+        second.PublicWebEnabled = true;
+        second.AiModels.Add("gpt-6.2-sol");
+        second.SelectedAiModel = "gpt-6.2-sol";
+        second.TimeRange.SetRange(Start.AddDays(2), Start.AddDays(7));
+        var firstRange = Assert.IsType<TimeRangePreference>(first.TimeRange.CapturePreference());
+        var secondRange = Assert.IsType<TimeRangePreference>(second.TimeRange.CapturePreference());
+        Assert.NotEqual(firstRange, secondRange);
+
+        try
+        {
+            await App.SaveVisibleWorkspacePreferencesAsync(preferences, first);
+            var otherSave = App.SaveVisibleWorkspacePreferencesAsync(preferences, second);
+            if (waitForOtherChatSave) await otherSave;
+            var otherWorkspace = preferences.ReadEffectiveWorkspacePreferences();
+            Assert.True(otherWorkspace.PublicWeb);
+            Assert.Equal(second.SelectedAiModel, otherWorkspace.Model);
+            Assert.Equal(secondRange, otherWorkspace.TimeRange);
+
+            // Switching back changes the visible DataContext without editing its saved settings.
+            var closeSave = App.SaveVisibleWorkspacePreferencesAsync(preferences, first);
+            await preferences.DrainSavesAsync();
+            await Task.WhenAll(otherSave, closeSave);
+
+            var reopened = ClientPreferences.LoadFromDirectory(directory);
+            Assert.False(reopened.PublicWebEnabled);
+            Assert.Equal(first.SelectedAiModel, reopened.PreferredCodexModel);
+            Assert.Equal(firstRange, reopened.LastTimeRange);
+        }
+        finally
+        {
+            await preferences.DrainSavesAsync();
+            File.Delete(file);
+            Directory.Delete(directory);
+        }
+    }
+
     [Fact]
     public void ExistingPreferencesKeepReceptionStateAndDefaultToBrad()
     {

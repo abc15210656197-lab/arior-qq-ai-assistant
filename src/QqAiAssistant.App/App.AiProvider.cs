@@ -10,20 +10,17 @@ namespace QqAiAssistant.App;
 
 public partial class App
 {
-    private readonly Lock _workspacePreferenceSaveGate = new();
-    private Task _workspacePreferenceSaveTask = Task.CompletedTask;
-    private string? _latestPreferredCodexModel;
-    private TimeRangePreference? _latestTimeRangePreference;
-    private bool? _latestPublicWebEnabled;
+    private TimeRangePreference? _pendingTimeRangePreference;
+    private Task _pendingProviderPreference = Task.CompletedTask;
 
     private string? EffectivePreferredCodexModel(ClientPreferences preferences) =>
-        _latestPreferredCodexModel ?? preferences.PreferredCodexModel;
+        preferences.ReadEffectiveWorkspacePreferences().Model;
 
     private TimeRangePreference? EffectiveLastTimeRange(ClientPreferences preferences) =>
-        _latestTimeRangePreference ?? preferences.LastTimeRange;
+        preferences.ReadEffectiveWorkspacePreferences().TimeRange;
 
     private bool EffectivePublicWebEnabled(ClientPreferences preferences) =>
-        _latestPublicWebEnabled ?? preferences.PublicWebEnabled;
+        preferences.ReadEffectiveWorkspacePreferences().PublicWeb;
 
     private void ConfigureChatAiProvider(MainWindowViewModel viewModel, ClientPreferences preferences)
     {
@@ -37,11 +34,12 @@ public partial class App
             else if (args.PropertyName == nameof(MainWindowViewModel.PublicWebEnabled))
                 RememberPublicWeb(viewModel, preferences);
         };
-        ObserveTimeRangePreference(viewModel.TimeRange, preferences);
+        ObserveTimeRangePreference(viewModel.TimeRange);
     }
 
     private void RememberSelectedModel(MainWindowViewModel viewModel, ClientPreferences preferences)
     {
+        if (_chatShutdownStarted) return;
         if (viewModel.IsQwenProvider)
         {
             RememberApiModel(viewModel);
@@ -50,21 +48,20 @@ public partial class App
         if (viewModel.SelectedAiModel is not { } model || !viewModel.AiModels.Contains(model)) return;
         if (string.Equals(EffectivePreferredCodexModel(preferences) ?? LocalAiDefaults.PreferredModelId, model, StringComparison.Ordinal))
             return;
-        _latestPreferredCodexModel = model;
-        QueueWorkspacePreferenceSave(() => preferences.SavePreferredCodexModel(model));
+        _ = ObserveWorkspacePreferenceAsync(() => preferences.SavePreferredCodexModelAsync(model));
     }
 
     private void RememberPublicWeb(MainWindowViewModel viewModel, ClientPreferences preferences)
     {
+        if (_chatShutdownStarted) return;
         var enabled = viewModel.PublicWebEnabled;
         if (EffectivePublicWebEnabled(preferences) == enabled) return;
-        _latestPublicWebEnabled = enabled;
-        QueueWorkspacePreferenceSave(() => preferences.SavePublicWebEnabled(enabled));
+        _ = ObserveWorkspacePreferenceAsync(() => preferences.SavePublicWebEnabledAsync(enabled));
     }
 
-    private void ObserveTimeRangePreference(TimeRangeViewModel timeRange, ClientPreferences preferences)
+    private void ObserveTimeRangePreference(TimeRangeViewModel timeRange)
     {
-        var dirty = false;
+        TimeRangePreference? pending = null;
         var debounce = new DispatcherTimer(DispatcherPriority.Background, Dispatcher)
         {
             Interval = TimeSpan.FromMilliseconds(350)
@@ -72,77 +69,73 @@ public partial class App
         void PersistNow()
         {
             debounce.Stop();
-            dirty = false;
-            if (_chatShutdownStarted || !timeRange.IsValid) return;
-            if (timeRange.CapturePreference() is { } snapshot && !Equals(EffectiveLastTimeRange(preferences), snapshot))
-            {
-                _latestTimeRangePreference = snapshot;
-                QueueWorkspacePreferenceSave(() => preferences.SaveLastTimeRange(snapshot));
-            }
+            if (_chatShutdownStarted || pending is null || !ReferenceEquals(_pendingTimeRangePreference, pending)) return;
+            pending = null;
+            FlushPendingTimeRangePreference();
         }
-        debounce.Tick += (_, _) => PersistNow();
-        timeRange.RangeChanged += (_, _) =>
+        void RememberRange()
         {
             if (_chatShutdownStarted) return;
-            if (timeRange.IsTimelineInteracting) { dirty = true; debounce.Stop(); return; }
-            dirty = true;
             debounce.Stop();
-            debounce.Start();
-        };
+            var snapshot = timeRange.CapturePreference();
+            if (snapshot is null)
+            {
+                if (ReferenceEquals(_pendingTimeRangePreference, pending)) _pendingTimeRangePreference = null;
+                pending = null;
+                return;
+            }
+            pending = _pendingTimeRangePreference = snapshot;
+            if (!timeRange.IsTimelineInteracting) debounce.Start();
+        }
+        debounce.Tick += (_, _) => PersistNow();
+        timeRange.RangeChanged += (_, _) => RememberRange();
         timeRange.PropertyChanged += (_, args) =>
         {
             if (_chatShutdownStarted) return;
             if (args.PropertyName == nameof(TimeRangeViewModel.IsTimelineInteracting))
             {
-                if (!timeRange.IsTimelineInteracting && dirty) PersistNow();
+                if (!timeRange.IsTimelineInteracting) PersistNow();
             }
             else if (args.PropertyName is nameof(TimeRangeViewModel.FollowNow) or nameof(TimeRangeViewModel.SelectedPreset))
             {
-                if (timeRange.IsTimelineInteracting) { dirty = true; debounce.Stop(); return; }
-                dirty = true;
-                debounce.Stop();
-                debounce.Start();
+                RememberRange();
             }
         };
     }
 
+    private void FlushPendingTimeRangePreference()
+    {
+        if (_clientPreferences is not { } preferences || _pendingTimeRangePreference is not { } range) return;
+        _pendingTimeRangePreference = null;
+        if (Equals(EffectiveLastTimeRange(preferences), range)) return;
+        _ = ObserveWorkspacePreferenceAsync(() => preferences.SaveLastTimeRangeAsync(range));
+    }
+
     private void FlushWorkspacePreferencesOnClose(MainWindowViewModel? activeViewModel)
     {
-        if (_clientPreferences is not { } preferences) return;
-        var source = activeViewModel ?? _primaryChatViewModel;
-        if (source is null) return;
-        if (!source.IsQwenProvider && source.SelectedAiModel is { } model && source.AiModels.Contains(model) &&
-            !string.Equals(preferences.PreferredCodexModel ?? LocalAiDefaults.PreferredModelId, model, StringComparison.Ordinal))
+        if (_clientPreferences is not { } preferences || (activeViewModel ?? _primaryChatViewModel) is not { } visible)
         {
-            QueueWorkspacePreferenceSave(() => preferences.SavePreferredCodexModel(model));
+            FlushPendingTimeRangePreference();
+            return;
         }
-        var publicWeb = source.PublicWebEnabled;
-        if (preferences.PublicWebEnabled != publicWeb)
-        {
-            QueueWorkspacePreferenceSave(() => preferences.SavePublicWebEnabled(publicWeb));
-        }
-        if (source.TimeRange.CapturePreference() is { } range && !Equals(preferences.LastTimeRange, range))
-        {
-            QueueWorkspacePreferenceSave(() => preferences.SaveLastTimeRange(range));
-        }
+
+        _pendingTimeRangePreference = null;
+        _ = SaveVisibleWorkspacePreferencesAsync(preferences, visible);
     }
 
-    private void QueueWorkspacePreferenceSave(Action save)
+    internal static Task SaveVisibleWorkspacePreferencesAsync(ClientPreferences preferences, MainWindowViewModel visible)
     {
-        lock (_workspacePreferenceSaveGate)
-        {
-            _workspacePreferenceSaveTask = _workspacePreferenceSaveTask.ContinueWith(_ =>
-            {
-                try { save(); }
-                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
-                { /* Non-critical workspace state memory never crashes the interactive session. */ }
-            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-        }
+        var model = !visible.IsQwenProvider && visible.SelectedAiModel is { } selected && visible.AiModels.Contains(selected)
+            ? selected : null;
+        return ObserveWorkspacePreferenceAsync(() => preferences.SaveVisibleWorkspaceAsync(model, visible.PublicWebEnabled,
+            visible.TimeRange.CapturePreference()));
     }
 
-    private Task WaitForWorkspacePreferenceSavesAsync()
+    private static async Task ObserveWorkspacePreferenceAsync(Func<Task> save)
     {
-        lock (_workspacePreferenceSaveGate) return _workspacePreferenceSaveTask;
+        try { await save().ConfigureAwait(false); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException)
+        { /* Non-critical workspace state memory never crashes the interactive session. */ }
     }
 
     private async Task<bool> SwitchGlobalAiProviderAsync(string provider, CancellationToken token)
@@ -150,7 +143,6 @@ public partial class App
         token.ThrowIfCancellationRequested();
         if (_chatShutdownStarted || _clientPreferences is not { } preferences || _academicWorkflow is not { } workflow)
             return false;
-        var previous = preferences.GlobalAiProvider;
         var useQwen = provider == MainWindowViewModel.QwenProvider;
         if (useQwen && !IsQwenChatConfigured())
         {
@@ -173,24 +165,32 @@ public partial class App
             }
             token.ThrowIfCancellationRequested();
         }
-        if (provider == previous) return true;
+        if (_chatShutdownStarted) return false;
+        var priorCommit = _pendingProviderPreference;
+        var commit = CommitProviderAsync();
+        _pendingProviderPreference = commit;
+        return await commit;
 
-        preferences.SaveGlobalAiProvider(provider);
-        try
+        async Task<bool> CommitProviderAsync()
         {
-            workflow.SelectProviderRecipient(useQwen);
+            try { await priorCommit; }
+            catch { /* The earlier command owns its error and rollback. */ }
+            var previous = preferences.GlobalAiProvider;
+            if (provider == previous) return true;
+            await preferences.SaveGlobalAiProviderAsync(provider);
+            try { workflow.SelectProviderRecipient(useQwen); }
+            catch
+            {
+                await preferences.SaveGlobalAiProviderAsync(previous);
+                throw;
+            }
+            _primaryChatViewModel?.ApplyGlobalAiProvider(provider);
+            foreach (var entry in _chatThreads)
+            {
+                if (!ReferenceEquals(entry.ViewModel, _primaryChatViewModel)) entry.ViewModel.ApplyGlobalAiProvider(provider);
+            }
+            return true;
         }
-        catch
-        {
-            preferences.SaveGlobalAiProvider(previous);
-            throw;
-        }
-        _primaryChatViewModel?.ApplyGlobalAiProvider(provider);
-        foreach (var entry in _chatThreads)
-        {
-            if (!ReferenceEquals(entry.ViewModel, _primaryChatViewModel)) entry.ViewModel.ApplyGlobalAiProvider(provider);
-        }
-        return true;
     }
 
     private bool HasQwenWorkspaceCredential()

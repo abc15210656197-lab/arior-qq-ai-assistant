@@ -15,7 +15,8 @@ public sealed partial class MainWindowViewModel
     private int _settingsPageIndex;
     private bool _autoReceiveEnabled = true;
     private bool _syncBeforeAsk = true;
-    private Action<bool>? _saveAutoReceive;
+    private Func<bool, Task>? _saveAutoReceive;
+    private long _autoReceiveSaveVersion;
     private Stopwatch? _aiStopwatch;
     private readonly AiLoadingTrail _aiLoadingTrail = new();
     private bool _isAiLoadingStepsExpanded = true;
@@ -133,8 +134,7 @@ public sealed partial class MainWindowViewModel
             _receptionVersion++;
             _receptionCancellation?.Cancel();
             _restoreReceptionCancellation?.Cancel();
-            try { _saveAutoReceive?.Invoke(value); }
-            catch { AddApplicationNotice("收件开关未能保存；本次选择已生效，请检查 D 盘后重试。"); }
+            _ = SaveReceptionPreferenceAsync(value, ++_autoReceiveSaveVersion);
             if (!value)
             {
                 UpdateStartupSyncProgress(null);
@@ -241,6 +241,9 @@ public sealed partial class MainWindowViewModel
         AddApplicationNotice("工作台已就绪");
     }
     public void ConfigureReceptionPreference(bool enabled, Action<bool>? save)
+        => ConfigureReceptionPreferencePersistence(enabled, value => { save?.Invoke(value); return Task.CompletedTask; });
+
+    internal void ConfigureReceptionPreferencePersistence(bool enabled, Func<bool, Task> save)
     {
         _autoReceiveEnabled = enabled;
         _saveAutoReceive = save;
@@ -248,6 +251,17 @@ public sealed partial class MainWindowViewModel
         OnPropertyChanged(nameof(AutoReceiveEnabled));
         RefreshWorkspaceStatus();
     }
+
+    private async Task SaveReceptionPreferenceAsync(bool enabled, long version)
+    {
+        try { if (_saveAutoReceive is { } save) await save(enabled); }
+        catch
+        {
+            if (!_disposed && version == _autoReceiveSaveVersion)
+                AddApplicationNotice("收件开关未能保存；本次选择已生效，请检查 D 盘后重试。");
+        }
+    }
+
     private async Task ApplyReceptionPreferenceAsync(long version, CancellationToken operationCancellation = default)
     {
         if (_liveSession is not IConversationDesktopSession inbox) return;

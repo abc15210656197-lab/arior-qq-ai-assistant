@@ -565,6 +565,8 @@ public partial class App
         catch { DiagnosticEvents.Record(DiagnosticOperation.UiFailure, DiagnosticOutcome.Failed, DiagnosticFailure.Unexpected); }
         finally
         {
+            try { await _pendingProviderPreference; }
+            catch { /* The provider command owns its error feedback and any rollback. */ }
             // All durable history is drained before any shared owner is disposed.
             foreach (var entry in entries.OrderBy(entry => ReferenceEquals(entry.ViewModel, _primaryChatViewModel)))
             {
@@ -583,8 +585,6 @@ public partial class App
             catch { /* Preparation is cancelled by each VM lifetime. */ }
             try { await Task.WhenAll(_openingChatThreads.Values.ToArray()); }
             catch { /* History navigation cannot switch a closed host. */ }
-            try { await WaitForWorkspacePreferenceSavesAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
-            catch { /* Best-effort preference flush must never block shutdown. */ }
             try { await DisposeSessionsAsync(); }
             finally { Shutdown(); }
         }

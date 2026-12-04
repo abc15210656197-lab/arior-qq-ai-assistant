@@ -11,6 +11,11 @@ public interface IConversationGroupingPreferences
 {
     ConversationGroupingState Load(string accountKey);
     void Save(string accountKey, ConversationGroupingState state);
+    Task SaveAsync(string accountKey, ConversationGroupingState state)
+    {
+        Save(accountKey, state);
+        return Task.CompletedTask;
+    }
 }
 
 /// <summary>Only local directory organization; it contains no message text or AI authorization.</summary>
@@ -23,17 +28,30 @@ public sealed class ConversationGroupingPreferences : IConversationGroupingPrefe
     private const string LegacySchema = "qq-ai-conversation-grouping/v1";
     internal const int MaximumBytes = 2 * 1024 * 1024;
     private readonly ProtectedConversationGroupingStore _store = new();
+    private readonly PreferenceSaveQueue<ConversationGroupingState> _saves;
+
+    public ConversationGroupingPreferences() =>
+        _saves = new(static (_, latest) => latest, Write);
 
     public ConversationGroupingState Load(string accountKey)
     {
         var digest = AccountDigest(accountKey);
+        _saves.TryReadLatest(accountKey, out var beforeRead);
         var bytes = _store.Read(digest);
-        if (bytes is null) return ConversationGroupingDefaults.CreateState();
-        try { return Decode(accountKey, bytes); }
-        finally { CryptographicOperations.ZeroMemory(bytes); }
+        ConversationGroupingState stored;
+        try { stored = bytes is null ? ConversationGroupingDefaults.CreateState() : Decode(accountKey, bytes); }
+        finally { if (bytes is not null) CryptographicOperations.ZeroMemory(bytes); }
+        return _saves.TryReadLatest(accountKey, out var latest) ? latest : beforeRead ?? stored;
     }
 
-    public void Save(string accountKey, ConversationGroupingState state)
+    public void Save(string accountKey, ConversationGroupingState state) =>
+        SaveAsync(accountKey, state).GetAwaiter().GetResult();
+
+    public Task SaveAsync(string accountKey, ConversationGroupingState state) => _saves.Enqueue(accountKey, state);
+
+    internal Task DrainSavesAsync() => _saves.DrainAsync();
+
+    private void Write(string accountKey, ConversationGroupingState state)
     {
         var bytes = Encode(accountKey, state);
         try { _store.Write(AccountDigest(accountKey), bytes); }

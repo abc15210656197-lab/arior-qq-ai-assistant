@@ -25,6 +25,7 @@ public sealed partial class MainWindowViewModel
     private string? _groupingAccountKey;
     private IConversationGroupingPreferences? _groupingPreferences;
     private bool _groupingPersistenceAvailable;
+    private long _groupingSaveVersion;
 
     public ReadOnlyObservableCollection<ConversationCategoryViewModel> ConversationCategories { get; private set; } = null!;
     public ReadOnlyObservableCollection<ConversationGroupingAssignmentViewModel> GroupingAssignments { get; private set; } = null!;
@@ -114,8 +115,9 @@ public sealed partial class MainWindowViewModel
                 _conversationCategories.Add(CreateCategory(category.Id, category.Name, category.IsBuiltIn,
                     !state.CollapsedCategoryIds.Contains(category.Id)));
             _friendsCategory = CreateCategory("friends", "好友私聊", true, !state.CollapsedCategoryIds.Contains("friends"));
+            var categoryIds = ConversationCategoryChoices.Select(category => category.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var assignment in state.Assignments)
-                if (ConversationCategoryChoices.Any(category => category.Id == assignment.Value))
+                if (categoryIds.Contains(assignment.Value))
                     _conversationCategoryAssignments[assignment.Key] = assignment.Value;
             SelectedManagedCategory = _conversationCategories.FirstOrDefault();
             RefreshConversationGrouping();
@@ -134,30 +136,33 @@ public sealed partial class MainWindowViewModel
     private void RefreshConversationGrouping()
     {
         if (!_groupingInitialized) return;
-        var available = Groups.ToArray();
+        var categories = ConversationCategoryChoices.ToDictionary(category => category.Id, StringComparer.Ordinal);
+        var assignments = _groupingAssignments.ToDictionary(item => item.Conversation.GroupId, StringComparer.Ordinal);
+        var availableKeys = new HashSet<string>(StringComparer.Ordinal);
         var addedAssignment = ObserveGroupingDiscovery();
-        foreach (var group in available)
+        foreach (var group in Groups)
         {
+            if (!availableKeys.Add(group.GroupId)) continue;
             if (!_conversationCategoryAssignments.TryGetValue(group.GroupId, out var categoryId) ||
-                !ConversationCategoryChoices.Any(item => item.Id == categoryId))
+                !categories.TryGetValue(categoryId, out var category))
             {
                 categoryId = _pendingGroupingScopeKeys.Contains(group.GroupId) ? "unclassified" :
                     group.Kind == ConversationKind.Private ? "friends" : ConversationGroupClassifier.Classify(group.DisplayName, group.Remark);
-                if (!ConversationCategoryChoices.Any(item => item.Id == categoryId)) categoryId = "unclassified";
-                _conversationCategoryAssignments[group.GroupId] = categoryId;
+                if (!categories.TryGetValue(categoryId, out category)) category = categories["unclassified"];
+                _conversationCategoryAssignments[group.GroupId] = category.Id;
                 addedAssignment = true;
             }
-            var category = ConversationCategoryChoices.First(item => item.Id == categoryId);
-            var assignment = _groupingAssignments.FirstOrDefault(item => item.Conversation.GroupId == group.GroupId);
-            if (assignment is null) { assignment = new(group, category, MoveConversationCategory, ConfirmPendingGroupingAssignment); _groupingAssignments.Add(assignment); }
+            if (!assignments.TryGetValue(group.GroupId, out var assignment))
+            {
+                assignment = new(group, category, MoveConversationCategory, ConfirmPendingGroupingAssignment);
+                _groupingAssignments.Add(assignment);
+            }
             else assignment.SetCategory(category);
             assignment.SetPending(_pendingGroupingScopeKeys.Contains(group.GroupId));
         }
-        var availableKeys = available.Select(item => item.GroupId).ToHashSet(StringComparer.Ordinal);
-        foreach (var removed in _groupingAssignments.Where(item => !availableKeys.Contains(item.Conversation.GroupId)).ToArray())
-            _groupingAssignments.Remove(removed);
-        var currentKeys = Groups.Select(item => item.GroupId).ToHashSet(StringComparer.Ordinal);
-        foreach (var key in _conversationSidebarRows.Keys.Where(key => !currentKeys.Contains(key)).ToArray()) _conversationSidebarRows.Remove(key);
+        for (var index = _groupingAssignments.Count - 1; index >= 0; index--)
+            if (!availableKeys.Contains(_groupingAssignments[index].Conversation.GroupId)) _groupingAssignments.RemoveAt(index);
+        foreach (var key in _conversationSidebarRows.Keys.Where(key => !availableKeys.Contains(key)).ToArray()) _conversationSidebarRows.Remove(key);
         ApplyMediaAssociations();
         RefreshSidebarRows();
         if (addedAssignment) SaveConversationGrouping();
@@ -403,21 +408,28 @@ public sealed partial class MainWindowViewModel
         foreach (var card in _settingsCards.Values) card.RenameCommand.NotifyCanExecuteChanged();
     }
 
-    private void SaveConversationGrouping()
+    private void SaveConversationGrouping() => _ = SaveConversationGroupingAsync();
+
+    private async Task SaveConversationGroupingAsync()
     {
-        if (_loadingGrouping || _groupingPreferences is null || _groupingAccountKey is null) return;
+        const string saveError = "本次分组已生效，但未能保存到 D 盘；下次启动可能无法恢复，请重试。";
+        if (_disposed || _loadingGrouping || _groupingPreferences is not { } preferences || _groupingAccountKey is not { } account) return;
         if (!_groupingPersistenceAvailable)
         {
             GroupingStatus = "本次分组仅临时生效；原分组文件未能安全读取，已保留原文件。";
             return;
         }
+        var version = ++_groupingSaveVersion;
         try
         {
-            _groupingPreferences.Save(_groupingAccountKey, CaptureConversationGrouping());
+            await preferences.SaveAsync(account, CaptureConversationGrouping());
+            if (!_disposed && version == _groupingSaveVersion && account == _groupingAccountKey && GroupingStatus == saveError)
+                GroupingStatus = string.Empty;
         }
         catch
         {
-            GroupingStatus = "本次分组已生效，但未能保存到 D 盘；下次启动可能无法恢复，请重试。";
+            if (_disposed || version != _groupingSaveVersion || account != _groupingAccountKey) return;
+            GroupingStatus = saveError;
             AddApplicationNotice(GroupingStatus);
         }
     }

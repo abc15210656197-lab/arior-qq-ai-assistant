@@ -111,6 +111,40 @@ public sealed class ConversationGroupingViewModelTests
     }
 
     [Fact]
+    public async Task GroupMovesRemainInteractiveAndClosingDrainWritesTheLatestSnapshot()
+    {
+        var preferences = new DeferredPreferences();
+        using var vm = Create();
+        vm.ConfigureConversationGrouping("account-a", preferences);
+        try
+        {
+            await preferences.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            var assignment = vm.GroupingAssignments[0];
+            assignment.SelectedCategory = vm.ConversationCategories.Single(category => category.Id == "clubs");
+            var latest = vm.ConversationCategories.Single(category => category.Id == "social");
+            assignment.SelectedCategory = latest;
+            latest.IsExpanded = false;
+
+            Assert.Same(latest, assignment.SelectedCategory);
+            var closing = preferences.DrainAsync();
+            Assert.False(closing.IsCompleted);
+
+            preferences.AllowWrite.Set();
+            await closing.WaitAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(2, preferences.Writes.Count);
+            var saved = preferences.Writes[^1];
+            Assert.Equal(latest.Id, saved.Assignments[assignment.Conversation.GroupId]);
+            Assert.Contains(latest.Id, saved.CollapsedCategoryIds);
+        }
+        finally
+        {
+            preferences.AllowWrite.Set();
+            await preferences.DrainAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            preferences.AllowWrite.Dispose();
+        }
+    }
+
+    [Fact]
     public void GroupingDragKeepsCardsOpenAndCancelOrSameGroupDoesNotSave()
     {
         var preferences = new Preferences();
@@ -652,6 +686,29 @@ public sealed class ConversationGroupingViewModelTests
     {
         public IReadOnlyList<CanonicalMessage> SnapshotMessages() => [];
     }
+    private sealed class DeferredPreferences : IConversationGroupingPreferences
+    {
+        private readonly PreferenceSaveQueue<ConversationGroupingState> _queue;
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim AllowWrite { get; } = new();
+        public List<ConversationGroupingState> Writes { get; } = [];
+
+        public DeferredPreferences() => _queue = new(static (_, latest) => latest, (_, state) =>
+        {
+            if (Writes.Count == 0)
+            {
+                Started.SetResult();
+                if (!AllowWrite.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            }
+            Writes.Add(state);
+        });
+
+        public ConversationGroupingState Load(string accountKey) => ConversationGroupingDefaults.CreateState();
+        public void Save(string accountKey, ConversationGroupingState state) => throw new InvalidOperationException("Prefer the queued write.");
+        public Task SaveAsync(string accountKey, ConversationGroupingState state) => _queue.Enqueue(accountKey, state);
+        public Task DrainAsync() => _queue.DrainAsync();
+    }
+
     private sealed class Preferences : IConversationGroupingPreferences
     {
         public Dictionary<string, ConversationGroupingState> States { get; } = new(StringComparer.Ordinal);
