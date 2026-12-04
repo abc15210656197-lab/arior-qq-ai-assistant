@@ -810,18 +810,20 @@ internal partial class ModelMonitorView : UserControl
         var currentChatStage = pendingQuestion && _workspaceViewModel!.HasActiveQuestion
             ? _workspaceViewModel.AiStageLabel : null;
         var localPreparation = CurrentLocalChatPreparation;
-        var showLocalChatSeparately = localPreparation != ChatLocalPreparation.None && activeChatCalls.Length > 0;
+        var hasReadingLanes = act.ReadLanes.Count > 0;
+        var hasConcurrentLocalPreparation = localPreparation != ChatLocalPreparation.None && activeChatCalls.Length > 0;
+        var showLocalChatSeparately = hasConcurrentLocalPreparation && !hasReadingLanes && act.ActiveCallCount < 3;
         var chatPreparingMaterial = localPreparation switch
         {
             ChatLocalPreparation.CheckingArchive => (ModelMaterialKind?)ModelMaterialKind.QqMessages,
             ChatLocalPreparation.PreparingAttachments => ModelMaterialKind.Images,
             _ => null
         };
-        var chatActive = activeChatCalls.Length > 0 || pendingQuestion;
+        var chatActive = activeChatCalls.Length > 0 || pendingQuestion || hasReadingLanes;
         var totalVisualActive = activeAcademicCalls.Length + activeMemoryCalls.Length + activeChatCalls.Length
             + (activeAcademicCalls.Length == 0 && liveAcad is { IsActive: true } ? 1 : 0)
             + (activeMemoryCalls.Length == 0 && acad?.IsBuildingGroupBackgrounds == true ? 1 : 0)
-            + (pendingQuestion && (activeChatCalls.Length == 0 || showLocalChatSeparately) ? 1 : 0);
+            + (pendingQuestion && !hasReadingLanes && (activeChatCalls.Length == 0 || showLocalChatSeparately) ? 1 : 0);
 
         var activeModel = !string.IsNullOrWhiteSpace(act.ActiveModelId)
             ? act.ActiveModelId
@@ -835,6 +837,7 @@ internal partial class ModelMonitorView : UserControl
         var demoPrefix = IsDemoMode ? "测试 · " : "";
         var status = totalVisualActive > 0 ? $"进行中 {totalVisualActive}"
             : isRateLimited ? limitLabel
+            : hasReadingLanes ? "等待下一批"
             : paused ? "后台已暂停"
             : quietWaitingCount > 0 ? $"缓冲中 · {quietWaitingCount} 条"
             : sealedWaitingCount > 0 ? $"已封批 · {sealedWaitingCount} 条待整理" : "空闲";
@@ -848,6 +851,7 @@ internal partial class ModelMonitorView : UserControl
                 ? $"{limitLabel} · 上游提示 {FormatBeijingStamp(rt, now)} 后可再试"
                 : $"{limitLabel} · 上游未返回重试时间")
             : act.ActiveCallCount > 0 ? $"调用中 {act.ActiveCallCount}"
+            : hasReadingLanes ? "等待下一批"
             : currentChatStage is not null ? currentChatStage
             : totalVisualActive > 0 ? "处理中" : "待机";
 
@@ -877,14 +881,15 @@ internal partial class ModelMonitorView : UserControl
 
         var chatCallSub = activeChatCalls.Length > 0
             ? $"{ShortStage(activeChatCalls[0].Stage)} · {activeChatCalls.Length}路"
+            : hasReadingLanes ? "等待下一批"
             : pendingQuestion ? currentChatStage ?? "其他对话处理中"
             : "空闲";
-        var chatSub = showLocalChatSeparately ? currentChatStage! : chatCallSub;
+        var chatSub = hasConcurrentLocalPreparation ? currentChatStage! : chatCallSub;
 
         UpdateStatusLane(AcademicLane, AcademicIndicator, AcademicStatusSummary, ModelPlanetKind.Academic, academicActive, academicSub, activeAcademicCalls);
         UpdateStatusLane(MemoryLane, MemoryIndicator, MemoryStatusSummary, ModelPlanetKind.Memory, memoryActive, memorySub, activeMemoryCalls);
         UpdateStatusLane(ChatLane, ChatIndicator, ChatStatusSummary, ModelPlanetKind.Chat, chatActive, chatSub,
-            showLocalChatSeparately ? [] : activeChatCalls);
+            hasConcurrentLocalPreparation ? [] : activeChatCalls);
         RenderControlPanel(acad, now, paused, pendingCount, quietWaitingCount, isRateLimited, isAccountQuota, effectiveRetryUtc);
 
         var showLedger = MonitorLedgerHost.Visibility == Visibility.Visible;
@@ -897,7 +902,11 @@ internal partial class ModelMonitorView : UserControl
             academicActive, !paused, isRateLimited && !academicActive && pendingCount > 0, academicSub, academicMaterials);
         AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Memory, "群聊记忆", activeMemoryCalls,
             memoryActive, true, false, memorySub, memoryMaterials);
-        if (showLocalChatSeparately)
+        if (hasReadingLanes)
+        {
+            AppendReadingLaneVisuals(visualPlanets, act, activeChatCalls);
+        }
+        else if (showLocalChatSeparately)
         {
             AppendPlanetVisualNodes(visualPlanets, ModelPlanetKind.Chat, "主对话", [], true, true, false,
                 currentChatStage!, [], chatPreparingMaterial);
@@ -955,6 +964,22 @@ internal partial class ModelMonitorView : UserControl
     private void StatusLane_OnClick(object sender, RoutedEventArgs e)
     {
         if (sender is Button { Tag: MonitorSelection selection }) OpenDetail(selection);
+    }
+
+    internal static void AppendReadingLaneVisuals(List<MonitorPlanetVisualState> planets,
+        ModelActivitySnapshot activity, ModelActivityCallSnapshot[] chatCalls)
+    {
+        var remaining = chatCalls.ToDictionary(call => call.CallId, StringComparer.Ordinal);
+        foreach (var lane in activity.ReadLanes)
+        {
+            ModelActivityCallSnapshot? call = null;
+            if (lane.CallId is { } id) remaining.Remove(id, out call);
+            planets.Add(new MonitorPlanetVisualState(lane.NodeKey, ModelPlanetKind.Chat, call?.CallId,
+                $"主对话 {lane.Number}", call is not null, call is not null, false, call is null ? 0 : 1,
+                call is null ? "等待下一批" : ShortStage(call.Stage), call?.Materials ?? []) { IsReadingLane = true });
+        }
+        AppendPlanetVisualNodes(planets, ModelPlanetKind.Chat, "主对话", remaining.Values.ToArray(),
+            true, true, false, "", [], laneNumberOffset: activity.ReadLanes.Count);
     }
 
     private static void AppendPlanetVisualNodes(

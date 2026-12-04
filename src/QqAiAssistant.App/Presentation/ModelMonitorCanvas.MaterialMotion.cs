@@ -13,6 +13,11 @@ public sealed partial class ModelMonitorCanvas
     private bool _orbitCanvasLoaded;
     private ModelMonitorMaterialOrbits.Track[]? _materialTracks;
     private static readonly Pen SharedOrbitPen = FreezeDashedPen(Color.FromArgb(0xAF, 0xC8, 0xA4, 0x60), 1.0, 3.5, 4.5);
+    private StreamGeometry? _readingOrbitGuide;
+    private ModelMonitorMaterialOrbits.Path? _readingOrbit;
+    private ModelMonitorMaterialOrbits.Body[] _readingGuideHosts = [];
+    private PlanetNode[] _trefoilPlanets = [];
+    private Rect _readingGuideBounds;
     private StreamGeometry? _sharedOrbitGuide;
     private readonly HashSet<PlanetNode> _sharedGuideHosts = [];
     private bool _hasMovingMaterialTrack;
@@ -110,12 +115,15 @@ public sealed partial class ModelMonitorCanvas
             bodies.Add(planet, new(new(planet.X, planet.Y), planet.Radius + PlanetHitPadding));
 
         var materials = new ModelMonitorMaterialOrbits.Material[_materials.Length];
+        var usesReadingHosts = new bool[materials.Length];
         for (var i = 0; i < materials.Length; i++)
         {
             var material = _materials[i];
             var center = new Point(material.X, material.Y);
             materials[i] = new(center, material.Radius + MaterialHitPadding,
                 material.CapturedBy.Select(host => bodies[host]).ToArray(), GetMaterialMotionBounds(material));
+            usesReadingHosts[i] = _trefoilPlanets.Length == 3 && material.CapturedBy.Count == 3 &&
+                material.CapturedBy.All(_trefoilPlanets.Contains);
             material.Vx = material.Vy = 0;
         }
 
@@ -123,10 +131,12 @@ public sealed partial class ModelMonitorCanvas
         var plan = _materialPlan = new CancellationTokenSource();
         var revision = _materialLayoutRevision;
         var obstacles = bodies.Values.ToArray();
+        var readingOrbit = _readingOrbit;
+        var readingHosts = _trefoilPlanets.Select(planet => bodies[planet]).ToArray();
         _ = Task.Run(() =>
         {
             ModelMonitorMaterialOrbits.Track[]? tracks = null;
-            try { tracks = ModelMonitorMaterialOrbits.Plan(materials, obstacles, plan.Token); }
+            try { tracks = ModelMonitorMaterialOrbits.Plan(materials, obstacles, plan.Token, readingOrbit, readingHosts); }
             catch (OperationCanceledException) when (plan.IsCancellationRequested) { }
             catch (Exception error)
             {
@@ -134,7 +144,10 @@ public sealed partial class ModelMonitorCanvas
                 tracks = materials.Select(material => new ModelMonitorMaterialOrbits.Track(material.Rest)).ToArray();
             }
 
-            var guide = tracks is null || plan.IsCancellationRequested ? null : CreateSharedOrbitGuide(tracks);
+            var readingTrack = tracks?.Where((track, index) => usesReadingHosts[index] && track.HostCount == 3)
+                .FirstOrDefault().Orbit;
+            var guide = tracks is null || plan.IsCancellationRequested ? null : CreateSharedOrbitGuide(
+                tracks.Where(track => !ReferenceEquals(track.Orbit, readingTrack)));
             if (Dispatcher.HasShutdownStarted) return;
             _ = Dispatcher.InvokeAsync(() =>
             {
@@ -146,6 +159,7 @@ public sealed partial class ModelMonitorCanvas
                     _materialTracks = tracks;
                     _hasMovingMaterialTrack = tracks.Any(track => track.IsMoving);
                     _sharedOrbitGuide = guide;
+                    if (readingTrack is not null) SetReadingOrbit(readingTrack);
                     for (var i = 0; i < tracks.Length; i++)
                         if (tracks[i].HostCount is 2 or 3)
                             _sharedGuideHosts.UnionWith(_materials[i].CapturedBy);
@@ -157,17 +171,19 @@ public sealed partial class ModelMonitorCanvas
         return false;
     }
 
-    private static StreamGeometry? CreateSharedOrbitGuide(ModelMonitorMaterialOrbits.Track[] tracks)
+    private static StreamGeometry? CreateSharedOrbitGuide(IEnumerable<ModelMonitorMaterialOrbits.Track> tracks)
     {
         var paths = tracks.Where(track => track.HostCount is 2 or 3).DistinctBy(track => track.Orbit).ToArray();
-        if (paths.Length == 0) return null;
+        return paths.Length == 0 ? null : CreateOrbitGuide(paths.Select(track => track.GuidePoints));
+    }
 
+    private static StreamGeometry CreateOrbitGuide(IEnumerable<IReadOnlyList<Point>> paths)
+    {
         var geometry = new StreamGeometry();
         using (var context = geometry.Open())
         {
-            foreach (var track in paths)
+            foreach (var points in paths)
             {
-                var points = track.GuidePoints;
                 context.BeginFigure(points[0], isFilled: false, isClosed: true);
                 for (var i = 1; i < points.Count - 1; i++)
                     context.LineTo(points[i], isStroked: true, isSmoothJoin: true);
@@ -175,6 +191,32 @@ public sealed partial class ModelMonitorCanvas
         }
         geometry.Freeze();
         return geometry;
+    }
+
+    private void UpdateTrefoilOrbitGuide(PlanetNode[] planets, double width, double height)
+    {
+        _trefoilPlanets = planets;
+        var bounds = new Rect(new Point(0, _starDepth + 8), new Point(width, Math.Max(_starDepth + 8, height)));
+        var hosts = planets.Select(planet => new ModelMonitorMaterialOrbits.Body(
+            new Point(planet.TargetX, planet.TargetY), planet.Radius + PlanetHitPadding)).ToArray();
+        if (_readingGuideBounds == bounds && _readingGuideHosts.SequenceEqual(hosts)) return;
+        _readingGuideBounds = bounds;
+        _readingGuideHosts = hosts;
+        SetReadingOrbit(ModelMonitorMaterialOrbits.ReadingTrefoilGuide(hosts, bounds));
+    }
+
+    private void SetReadingOrbit(ModelMonitorMaterialOrbits.Path? orbit)
+    {
+        if (ReferenceEquals(_readingOrbit, orbit)) return;
+        _readingOrbit = orbit;
+        _readingOrbitGuide = orbit is null ? null : CreateOrbitGuide([orbit.GuidePoints]);
+    }
+
+    private void ClearTrefoilOrbitGuide()
+    {
+        _trefoilPlanets = [];
+        SetReadingOrbit(null);
+        _readingGuideHosts = [];
     }
 
     private void DrawMaterialOrbitGuides(DrawingContext dc, PlanetNode[] activePlanets)
@@ -185,9 +227,10 @@ public sealed partial class ModelMonitorCanvas
             _materials.Any(material => material.CapturedBy.Count is 2 or 3))
             PrepareMaterialOrbits(forStaticGuide: true);
 
+        if (_readingOrbitGuide is not null) dc.DrawGeometry(null, SharedOrbitPen, _readingOrbitGuide);
         foreach (var planet in activePlanets)
         {
-            if (_sharedGuideHosts.Contains(planet)) continue;
+            if (_sharedGuideHosts.Contains(planet) || (_readingOrbitGuide is not null && _trefoilPlanets.Contains(planet))) continue;
             var radius = planet.Radius + NearOrbitOffset;
             dc.DrawEllipse(null, NearOrbitDashedPen, new Point(planet.X, planet.Y), radius, radius);
         }

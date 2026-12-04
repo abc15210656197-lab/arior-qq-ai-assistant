@@ -9,6 +9,181 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed partial class GroupMemoryManagementRenderTests
 {
     [Fact]
+    public void Reading_trefoil_stays_in_place_during_an_empty_slot_and_batch_replacement() => host.Run(() =>
+    {
+        var canvas = new ModelMonitorCanvas { Width = 1060, Height = 660 };
+        var first = Lane(1, "one", ModelMaterialKind.QqMessages);
+        var second = Lane(2, "two", ModelMaterialKind.Images);
+        var third = Lane(3, "three", ModelMaterialKind.ChatHistory);
+        var background = new MonitorPlanetVisualState("memory", ModelPlanetKind.Memory, "other", "群聊记忆",
+            true, true, false, 1, "处理中", []);
+        var state = new MonitorCanvasState("test", 4, false, "test", "处理中", [background, first, second, third]);
+        using var window = new HwndSource(new HwndSourceParameters("Stable full read orbit guide", 1160, 720)
+        {
+            PositionX = -10000, PositionY = -10000, WindowStyle = unchecked((int)0x80000000)
+        });
+        window.RootVisual = canvas;
+        try
+        {
+            Assert.True(PumpMonitorMotionUntil(() => canvas.IsLoaded && canvas.RenderSize == new Size(1060, 660)));
+            Apply(state);
+            var guide = Assert.Single(RenderedSharedGuides(canvas));
+            Assert.True(Assert.Single(PathGeometry.CreateFromGeometry(guide).Figures).IsClosed);
+            var centers = new[] { first, second, third }.Select(Anchor).ToArray();
+            Assert.True(centers[0].X < centers[1].X && centers[1].X < centers[2].X);
+            Assert.True(centers[1].Y < centers[0].Y);
+            Assert.Equal(centers[0].Y, centers[2].Y);
+
+            Apply(state with
+            {
+                TotalActiveCalls = 3,
+                Planets = [background, first, second with { CallId = null, IsActive = false, ActiveCallCount = 0, Materials = [] }, third]
+            });
+            Assert.Same(guide, Assert.Single(RenderedSharedGuides(canvas)));
+            Assert.Null(canvas.GetSelectionAt(centers[1]));
+            Assert.Equal(centers[0], Anchor(first));
+            Assert.Equal(centers[2], Anchor(third));
+
+            var replacement = Lane(2, "four", ModelMaterialKind.Profile);
+            Apply(state with { Planets = [background, first, replacement, third] });
+            Assert.Same(guide, Assert.Single(RenderedSharedGuides(canvas)));
+            Assert.Equal(centers[1], Anchor(replacement));
+            Assert.Equal("four", canvas.GetSelectionAt(centers[1])?.CallId);
+
+            Apply(state with { TotalActiveCalls = 1, Planets = [background] });
+            Assert.Empty(RenderedSharedGuides(canvas));
+        }
+        finally { window.RootVisual = null; }
+
+        void Apply(MonitorCanvasState next)
+        {
+            canvas.UpdateState(next);
+            canvas.SettleLayoutForTest();
+            canvas.AdvanceMotionFrame(0.03);
+        }
+
+        Point Anchor(MonitorPlanetVisualState planet) => canvas.GetSelectionAnchor(
+            new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet.Kind, CallId: planet.CallId)).Center;
+
+        static MonitorPlanetVisualState Lane(int slot, string callId, ModelMaterialKind kind) => new(
+            $"read:{slot}", ModelPlanetKind.Chat, callId, $"主对话 {slot}", true, true, false, 1,
+            "处理中", [new ModelActivityMaterial(kind, kind.ToString(), "材料", 1, 1, 100, "")]) { IsReadingLane = true };
+    });
+
+    [Fact]
+    public void Material_shared_by_three_reading_slots_follows_the_only_trefoil_guide() => host.Run(() =>
+    {
+        var canvas = new ModelMonitorCanvas { Width = 1440, Height = 960 };
+        var qq = new ModelActivityMaterial(ModelMaterialKind.QqMessages, "QQ消息", "原消息", 1, 1, 100, "");
+        var lanes = Enumerable.Range(1, 3).Select(slot => new MonitorPlanetVisualState(
+            $"read:{slot}", ModelPlanetKind.Chat, $"call:{slot}", $"主对话 {slot}", true, true, false,
+            1, "处理中", [qq]) { IsReadingLane = true }).ToArray();
+        var state = new MonitorCanvasState("test", 3, false, "test", "处理中", lanes);
+        using var window = new HwndSource(new HwndSourceParameters("Shared reading guide", 1500, 1000)
+        {
+            PositionX = -10000, PositionY = -10000, WindowStyle = unchecked((int)0x80000000)
+        });
+        window.RootVisual = canvas;
+        try
+        {
+            Assert.True(PumpMonitorMotionUntil(() => canvas.IsLoaded && canvas.RenderSize == new Size(1440, 960)));
+            canvas.UpdateState(state);
+            canvas.SettleLayoutForTest();
+            canvas.AdvanceMotionFrame(0.03);
+            Assert.Single(RenderedSharedGuides(canvas));
+            Assert.True(PumpMonitorMotionUntil(() => canvas.IsMaterialMotionReady, 10_000));
+            var guide = Assert.Single(RenderedSharedGuides(canvas));
+            Assert.True(Assert.Single(PathGeometry.CreateFromGeometry(guide).Figures).IsClosed);
+            if (!SystemParameters.ClientAreaAnimation) return;
+
+            var selection = new MonitorSelection(MonitorSelectionKind.Material, Material: qq.Kind);
+            var pen = new Pen(Brushes.Black, 3);
+            canvas.AdvanceMotionFrame(20);
+            for (var i = 0; i < 8; i++)
+            {
+                Assert.True(guide.StrokeContains(pen, canvas.GetSelectionAnchor(selection).Center));
+                canvas.AdvanceMotionFrame(3);
+            }
+        }
+        finally { window.RootVisual = null; }
+    });
+
+    [Fact]
+    public void Three_live_tools_keep_the_trefoil_as_material_sharing_changes() => host.Run(() =>
+    {
+        var canvas = new ModelMonitorCanvas { Width = 1060, Height = 660 };
+        var academic = Planet(ModelPlanetKind.Academic, true, ModelMaterialKind.Rules);
+        var memory = Planet(ModelPlanetKind.Memory, true, ModelMaterialKind.Profile);
+        var chat = Planet(ModelPlanetKind.Chat, true, ModelMaterialKind.QqMessages);
+        var state = new MonitorCanvasState("test", 3, false, "test", "处理中", [academic, memory, chat]);
+        using var window = new HwndSource(new HwndSourceParameters("Three live tools", 1160, 720)
+        {
+            PositionX = -10000, PositionY = -10000, WindowStyle = unchecked((int)0x80000000)
+        });
+        window.RootVisual = canvas;
+        try
+        {
+            Assert.True(PumpMonitorMotionUntil(() => canvas.IsLoaded && canvas.RenderSize == new Size(1060, 660)));
+            Apply(state);
+            var centers = canvas.GetActivePlanetPositions();
+            Assert.True(centers[0].X < centers[1].X && centers[1].X < centers[2].X);
+            Assert.True(centers[1].Y < centers[0].Y);
+            Assert.Equal(centers[0].Y, centers[2].Y);
+            var initialGuide = Assert.Single(RenderedSharedGuides(canvas));
+
+            Apply(state with { Planets = [academic with { Materials = chat.Materials }, memory with { Materials = chat.Materials }, chat] });
+            Assert.Equal(centers, canvas.GetActivePlanetPositions());
+            Assert.Same(initialGuide, Assert.Single(RenderedSharedGuides(canvas)));
+            Assert.True(PumpMonitorMotionUntil(() => canvas.IsMaterialMotionReady, 10_000));
+            var sharedGuide = Assert.Single(RenderedSharedGuides(canvas));
+            Assert.True(Assert.Single(PathGeometry.CreateFromGeometry(sharedGuide).Figures).IsClosed);
+
+            Apply(state);
+            Assert.Equal(centers, canvas.GetActivePlanetPositions());
+            Assert.Same(sharedGuide, Assert.Single(RenderedSharedGuides(canvas)));
+        }
+        finally { window.RootVisual = null; }
+
+        void Apply(MonitorCanvasState next)
+        {
+            canvas.UpdateState(next);
+            canvas.SettleLayoutForTest();
+            canvas.AdvanceMotionFrame(0.03);
+        }
+    });
+
+    [Fact]
+    public void Three_ordinary_calls_keep_their_lobes_when_one_call_is_replaced() => host.Run(() =>
+    {
+        var canvas = new ModelMonitorCanvas();
+        var size = new Size(1060, 660);
+        canvas.Measure(size);
+        canvas.Arrange(new Rect(size));
+        var chat = Planet(ModelPlanetKind.Chat, true);
+        var first = chat with { NodeKey = "Chat-A", CallId = "A" };
+        var second = chat with { NodeKey = "Chat-B", CallId = "B" };
+        var third = chat with { NodeKey = "Chat-C", CallId = "C" };
+        var replacement = chat with { NodeKey = "Chat-D", CallId = "D" };
+        var state = new MonitorCanvasState("test", 3, false, "test", "处理中", [first, second, third]);
+
+        canvas.UpdateState(state);
+        canvas.SettleLayoutForTest();
+        var left = Anchor(first);
+        var top = Anchor(second);
+        var right = Anchor(third);
+        Assert.True(left.X < top.X && top.X < right.X && top.Y < left.Y);
+
+        canvas.UpdateState(state with { Planets = [second, third, replacement] });
+        canvas.SettleLayoutForTest();
+        Assert.Equal(left, Anchor(replacement));
+        Assert.Equal(top, Anchor(second));
+        Assert.Equal(right, Anchor(third));
+
+        Point Anchor(MonitorPlanetVisualState planet) => canvas.GetSelectionAnchor(
+            new MonitorSelection(MonitorSelectionKind.Planet, Planet: planet.Kind, CallId: planet.CallId)).Center;
+    });
+
+    [Fact]
     public void Shared_route_is_drawn_under_the_moving_material_and_cleared_when_sharing_ends() => host.Run(() =>
     {
         var canvas = new ModelMonitorCanvas { Width = 1060, Height = 660 };
@@ -178,11 +353,6 @@ public sealed partial class GroupMemoryManagementRenderTests
         }
         finally { window.RootVisual = null; }
 
-        static MonitorPlanetVisualState Planet(ModelPlanetKind kind, bool active, params ModelMaterialKind[] materials) =>
-            new(kind.ToString(), kind, active ? $"{kind}-call" : null, kind.ToString(), active, true,
-                false, active ? 1 : 0, "处理中", materials.Select(material =>
-                    new ModelActivityMaterial(material, material.ToString(), material.ToString(), 900, 12, 12, "")).ToArray());
-
         static int Winding(IReadOnlyList<Point> points, Point center)
         {
             var previous = points[^1] - center;
@@ -196,6 +366,11 @@ public sealed partial class GroupMemoryManagementRenderTests
             return (int)Math.Round(angle / Math.Tau);
         }
     });
+
+    private static MonitorPlanetVisualState Planet(ModelPlanetKind kind, bool active, params ModelMaterialKind[] materials) =>
+        new(kind.ToString(), kind, active ? $"{kind}-call" : null, kind.ToString(), active, true,
+            false, active ? 1 : 0, "处理中", materials.Select(material =>
+                new ModelActivityMaterial(material, material.ToString(), material.ToString(), 900, 12, 12, "")).ToArray());
 
     private static IEnumerable<StreamGeometry> RenderedSharedGuides(ModelMonitorCanvas canvas) =>
         Drawings(VisualTreeHelper.GetDrawing(canvas))

@@ -52,13 +52,15 @@ internal static partial class ModelMonitorMaterialOrbits
     }
 
     internal static Track[] Plan(IReadOnlyList<Material> materials, IReadOnlyList<Body> obstacles,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, Path? readingOrbit = null,
+        IReadOnlyList<Body>? readingHosts = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         obstacles = obstacles.Concat(materials.SelectMany(material => material.Hosts)).Distinct().ToArray();
+        var preferredReadingHosts = readingHosts is { Count: 3 } ? HostSet.From(SortHosts(readingHosts)) : (HostSet?)null;
         materials = materials.Select(material => material with
         {
-            Hosts = material.Hosts.OrderBy(host => host.Center.X).ThenBy(host => host.Center.Y).ThenBy(host => host.Radius).ToArray()
+            Hosts = SortHosts(material.Hosts)
         }).ToArray();
         var tracks = materials.Select(material => new Track(material.Rest)).ToArray();
         var freeToDepart = GetDepartureClearance(materials, obstacles);
@@ -158,12 +160,18 @@ internal static partial class ModelMonitorMaterialOrbits
                     IReadOnlyList<Body>[]? satellites = hosts.Count == 2 && !hasIntersectingSharedTracks
                         ? hosts.Select(host => (IReadOnlyList<Body>)exclusiveSatellites[host].ToArray()).ToArray()
                         : null;
-                    paths = HostPaths(hosts, radius, satellites).ToArray();
+                    var candidates = HostPaths(hosts, radius, satellites);
+                    paths = readingOrbit is not null && key == preferredReadingHosts
+                        ? candidates.Prepend(readingOrbit).ToArray()
+                        : candidates.ToArray();
                     sharedPathCache.Add(key, paths);
                 }
             }
             return paths.Where(path => FitsMaterial(path, index)).ToArray();
         }
+
+        static Body[] SortHosts(IReadOnlyList<Body> hosts) =>
+            hosts.OrderBy(host => host.Center.X).ThenBy(host => host.Center.Y).ThenBy(host => host.Radius).ToArray();
 
         bool FitsMaterial(Path path, int index)
         {

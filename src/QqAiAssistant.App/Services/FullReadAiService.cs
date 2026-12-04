@@ -366,6 +366,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
         var noFindingsAnswerNotice = string.Empty;
         var maxConcurrency = _client is IConcurrentLocalAiClient concurrent && _beforeModelRequest is null
             ? Math.Clamp(concurrent.MaxConcurrentTurns, 1, 4) : 1;
+        using var monitorReadRun = maxConcurrency == 3 ? ModelActivityHub.Current?.BeginReadRun() : null;
 
         // A long original message may span several batches. Count it as processed only
         // after all of its fragments have completed, not once per fragment or at first sight.
@@ -436,6 +437,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
 
             async ValueTask ReadPreparedBatchAsync(int index, CancellationToken token)
             {
+                using var monitorLane = monitorReadRun?.EnterLane();
                 EnsureCurrent(plan, token);
                 var batch = plan.Batches[index];
                 ReportReadProgress(batch.Index, "reading");
@@ -457,6 +459,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                 batchResults[index] = read;
             }
         }
+        monitorReadRun?.Dispose();
         readPhaseSw.Stop();
 
         if (readTiming.ExtractionRequests > 0)
@@ -653,6 +656,7 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
             async Task<(int Index, BatchReadResult Read)> ReadBatchAsync(FullReadBatch batch,
                 int countForPrompt, bool wholeRange, AiRequest request, RetryReadIdentity? identity, CancellationToken token)
             {
+                using var monitorLane = monitorReadRun?.EnterLane();
                 try
                 {
                     ReportReadProgress(batch.Index, "reading");

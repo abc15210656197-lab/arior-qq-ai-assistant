@@ -7,6 +7,9 @@ internal static partial class ModelMonitorMaterialOrbits
     private const double BlendAngle = 0.32;
     private const double TangentRadiusScale = 1.016;
 
+    internal static Path? ReadingTrefoilGuide(IReadOnlyList<Body> hosts, Rect bounds) =>
+        TrefoilPaths(hosts, 18.0, null).FirstOrDefault(path => bounds.Contains(path.Bounds));
+
     private static IEnumerable<Path> DoublePaths(IReadOnlyList<Body> hosts, double radius,
         IReadOnlyList<Body>[]? satellites)
     {

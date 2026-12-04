@@ -292,7 +292,7 @@ public sealed class ModelMonitorOrbitTests
     });
 
     [Fact]
-    public void A_preparing_third_host_forms_the_shared_triangle_and_keeps_it_when_reporting_the_same_kind() => InSta(() =>
+    public void A_preparing_third_host_keeps_the_triangle_when_material_sharing_changes() => InSta(() =>
     {
         var canvas = new ModelMonitorCanvas();
         var size = new Size(1160, 720);
@@ -318,8 +318,7 @@ public sealed class ModelMonitorOrbitTests
         canvas.UpdateState(state with { Planets = [academic, memory, chat with { PreparingMaterial = null }] });
         Assert.Equal(1, layoutChanges);
         canvas.SettleLayoutForTest();
-        var unshared = canvas.GetActivePlanetPositions();
-        Assert.True(unshared[1].Y > unshared[0].Y);
+        Assert.Equal(positions, canvas.GetActivePlanetPositions());
     });
 
     private static void InSta(Action action)

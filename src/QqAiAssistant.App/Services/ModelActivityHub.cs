@@ -110,6 +110,7 @@ public sealed record ModelActivitySnapshot(
 {
     public int ActiveCallCount => ActiveCalls.Count;
     public bool IsAccountQuotaLimited { get; init; }
+    public IReadOnlyList<ModelActivityReadLane> ReadLanes { get; init; } = [];
 }
 
 internal readonly record struct ModelActivityStatus(
@@ -124,7 +125,7 @@ internal readonly record struct ModelActivityStatus(
 /// Full context previews, live streaming reasoning/output, and raw replies are kept strictly in memory
 /// (never written as plaintext to disk) and bounded to the most recent 80 calls.
 /// </summary>
-public sealed class ModelActivityHub
+public sealed partial class ModelActivityHub
 {
     internal const int MaximumRecentCalls = 80;
     private const int MaximumReasoningChars = 12_000;
@@ -249,6 +250,7 @@ public sealed class ModelActivityHub
         lock (_gate)
         {
             _active.Add(entry);
+            TrackReadLaneCall(entry);
             if (!string.IsNullOrWhiteSpace(resolvedModel)) _lastModelId = resolvedModel;
             _version++;
         }
@@ -283,7 +285,8 @@ public sealed class ModelActivityHub
                 status.RateLimitMessage,
                 _version)
             {
-                IsAccountQuotaLimited = status.IsAccountQuotaLimited
+                IsAccountQuotaLimited = status.IsAccountQuotaLimited,
+                ReadLanes = CaptureReadLanes()
             };
         }
     }
@@ -496,6 +499,7 @@ public sealed class ModelActivityHub
         lock (_gate)
         {
             if (!_active.Remove(entry)) return;
+            ForgetReadLaneCall(entry);
             entry.Outcome = outcome;
             entry.FinishedAtUtc = _clock.GetUtcNow();
             entry.Usage = usage;

@@ -17,6 +17,49 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed partial class GroupMemoryManagementRenderTests
 {
     [Fact]
+    public void Reading_lanes_keep_their_names_across_handoffs_and_only_display_current_call_materials()
+    {
+        var hub = new ModelActivityHub();
+        using var reader = hub.BeginCall(TokenAuditProvider.CodexCli, new AiRequest("test", "读取", []),
+            "test", null, 100, 0, 0, null, false, false, CancellationToken.None, out _);
+        var first = Assert.Single(hub.GetSnapshot().ActiveCalls);
+        var second = first with { CallId = "replacement" };
+        var unrelated = first with { CallId = "other-chat" };
+
+        var before = Project(first);
+        var gap = Project(null);
+        var after = Project(second);
+        Assert.Equal(before.Select(p => p.NodeKey), after.Select(p => p.NodeKey));
+        Assert.Equal(before.Select(p => p.Name), gap.Select(p => p.Name));
+        Assert.Equal("主对话 2", before[1].Name);
+        Assert.Equal(first.CallId, before[1].CallId);
+        Assert.True(before[1].IsActive);
+        Assert.False(gap[1].IsActive);
+        Assert.False(gap[1].IsEnabled);
+        Assert.Null(gap[1].CallId);
+        Assert.Empty(gap[1].Materials);
+        Assert.Equal("等待下一批", gap[1].SubLabel);
+        Assert.Equal(second.CallId, after[1].CallId);
+        Assert.Same(second.Materials, after[1].Materials);
+        Assert.All(after.Take(3), node => Assert.True(node.IsReadingLane));
+        Assert.False(after[3].IsReadingLane);
+        Assert.Equal(unrelated.CallId, after[3].CallId);
+
+        List<MonitorPlanetVisualState> Project(ModelActivityCallSnapshot? occupant)
+        {
+            ModelActivityCallSnapshot[] active = occupant is null ? [unrelated] : [unrelated, occupant];
+            var snapshot = hub.GetSnapshot() with
+            {
+                ActiveCalls = active,
+                ReadLanes = [new("run:1", 1, null), new("run:2", 2, occupant?.CallId), new("run:3", 3, null)]
+            };
+            var result = new List<MonitorPlanetVisualState>();
+            ModelMonitorView.AppendReadingLaneVisuals(result, snapshot, active);
+            return result;
+        }
+    }
+
+    [Fact]
     public void ModelMonitorLiveChat_reopens_during_a_provider_call_a_reading_gap_and_arrangement() => host.Run(() =>
     {
         const string groupId = "10001";

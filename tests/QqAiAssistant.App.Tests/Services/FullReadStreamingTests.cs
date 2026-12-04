@@ -4,15 +4,124 @@ using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Catalog;
 
 namespace QqAiAssistant.App.Tests.Services;
 
+[CollectionDefinition("Global model activity", DisableParallelization = true)]
+public sealed class GlobalModelActivityCollection;
+
+[Collection("Global model activity")]
 public sealed class FullReadStreamingTests
 {
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(5);
     private static readonly DateTimeOffset Start = new(2026, 10, 8, 0, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task ThreeReadLanesSurviveAnAttachmentGapUntilArrangementStarts()
+    {
+        var (active, planner) = Scope(4);
+        var hub = new ModelActivityHub();
+        var previousHub = ModelActivityHub.Current;
+        var threeStarted = Gate();
+        var allowFirstThreeToFinish = Gate();
+        var firstThreeCompleted = Gate();
+        var allowFourthMaterial = Gate();
+        var fourthStarted = Gate();
+        var allowFourthToFinish = Gate();
+        var startedCount = 0;
+        var completedCount = 0;
+        using var cancellation = new CancellationTokenSource(Deadline);
+        var progress = new InlineProgress(update =>
+        {
+            if (update.Kind == FullReadProgressKind.BatchCompleted && Interlocked.Increment(ref completedCount) == 3)
+                firstThreeCompleted.SetResult();
+        });
+        var client = new ConcurrentClient(3, async (request, token) =>
+        {
+            using var call = hub.BeginCall(TokenAuditProvider.CodexCli, request, request.ModelId, null, 100, 0, 0,
+                null, false, true, token, out var effectiveToken);
+            AiCompletion result;
+            if (request.FullReadResponse == FullReadResponseKind.Arrangement)
+            {
+                var arranging = hub.GetSnapshot();
+                Assert.Empty(arranging.ReadLanes);
+                Assert.Equal(TokenAuditCallKind.ChatFullReadArrangement, Assert.Single(arranging.ActiveCalls).CallKind);
+                result = Arrange(request, out _);
+            }
+            else
+            {
+                if (Group(request) == "group-4")
+                {
+                    fourthStarted.SetResult();
+                    await allowFourthToFinish.Task.WaitAsync(effectiveToken);
+                }
+                else
+                {
+                    if (Interlocked.Increment(ref startedCount) == 3) threeStarted.SetResult();
+                    await allowFirstThreeToFinish.Task.WaitAsync(effectiveToken);
+                }
+                result = Finding(request);
+            }
+            call.CompleteSucceeded(result);
+            return result;
+        });
+
+        ModelActivityHub.Current = hub;
+        Task<FullReadAiResult>? reading = null;
+        try
+        {
+            reading = new FullReadAiService(client, planner).AnswerStreamingAsync(active.Generation, "test", "总结",
+                progress, cancellation.Token, prepareForMessage: PrepareAsync);
+            await threeStarted.Task.WaitAsync(Deadline);
+            var original = hub.GetSnapshot().ReadLanes;
+            Assert.Equal(new[] { 1, 2, 3 }, original.Select(lane => lane.Number));
+            Assert.All(original, lane => Assert.NotNull(lane.CallId));
+            Assert.Equal(3, original.Select(lane => lane.CallId).Distinct().Count());
+
+            allowFirstThreeToFinish.SetResult();
+            await firstThreeCompleted.Task.WaitAsync(Deadline);
+            var gap = hub.GetSnapshot();
+            Assert.Empty(gap.ActiveCalls);
+            Assert.Equal(original.Select(lane => lane.NodeKey), gap.ReadLanes.Select(lane => lane.NodeKey));
+            Assert.All(gap.ReadLanes, lane => Assert.Null(lane.CallId));
+
+            allowFourthMaterial.SetResult();
+            await fourthStarted.Task.WaitAsync(Deadline);
+            var resumed = hub.GetSnapshot();
+            Assert.Equal(original.Select(lane => lane.NodeKey), resumed.ReadLanes.Select(lane => lane.NodeKey));
+            var replacement = Assert.Single(resumed.ReadLanes, lane => lane.CallId is not null);
+            Assert.Equal(Assert.Single(resumed.ActiveCalls).CallId, replacement.CallId);
+            Assert.DoesNotContain(original, lane => lane.CallId == replacement.CallId);
+
+            allowFourthToFinish.SetResult();
+            var result = await reading.WaitAsync(Deadline);
+            Assert.Equal(4, result.ProcessedMessages);
+            Assert.Equal(5, result.RequestCount);
+            Assert.Empty(hub.GetSnapshot().ReadLanes);
+            Assert.Empty(hub.GetSnapshot().ActiveCalls);
+        }
+        finally
+        {
+            ModelActivityHub.Current = previousHub;
+            if (reading is { IsCompleted: false })
+            {
+                cancellation.Cancel();
+                try { await reading.WaitAsync(Deadline); }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            }
+        }
+
+        async IAsyncEnumerable<AiEvidence> PrepareAsync(AiEvidence message,
+            [EnumeratorCancellation] CancellationToken token)
+        {
+            if (message.Metadata?.GroupId == "group-4")
+                await allowFourthMaterial.Task.WaitAsync(token);
+            yield break;
+        }
+    }
 
     [Fact]
     public async Task ReadyArchiveReadsStartBeforeLaterMediaAndKeepFindingsInSegmentOrder()

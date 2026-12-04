@@ -27,7 +27,10 @@ public sealed record MonitorPlanetVisualState(
     int ActiveCallCount,
     string SubLabel,
     IReadOnlyList<ModelActivityMaterial> Materials,
-    ModelMaterialKind? PreparingMaterial = null);
+    ModelMaterialKind? PreparingMaterial = null)
+{
+    public bool IsReadingLane { get; init; }
+}
 
 public sealed record MonitorCanvasState(
     string ModelId,
@@ -63,6 +66,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         public double Vx { get; set; }
         public double Vy { get; set; }
         public bool IsActive { get; set; }
+        public bool IsReadingLane { get; set; }
         public bool IsEnabled { get; set; } = true;
         public bool IsAlert { get; set; }
         public int ActiveCalls { get; set; }
@@ -236,6 +240,11 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
     public void UpdateState(MonitorCanvasState state)
     {
         _state = state ?? throw new ArgumentNullException(nameof(state));
+        if (_dragPlanet is { } dragged &&
+            !state.Planets.Any(planet => planet.NodeKey == dragged.NodeKey &&
+                planet.IsActive == dragged.IsActive && planet.CallId == dragged.CallId))
+            ReleaseMouseCapture();
+
         if (HasSameOrbitLayout(state.Planets))
         {
             for (var i = 0; i < _planets.Count; i++)
@@ -262,7 +271,9 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             var current = _planets[i];
             var incoming = planets[i];
             if (current.NodeKey != incoming.NodeKey || current.Kind != incoming.Kind ||
-                current.CallId != incoming.CallId || current.IsActive != incoming.IsActive ||
+                current.IsReadingLane != incoming.IsReadingLane ||
+                (!incoming.IsReadingLane && current.CallId != incoming.CallId) ||
+                current.IsActive != incoming.IsActive ||
                 (incoming.IsActive && CapturedMaterialKinds(current.Materials, current.PreparingMaterial) !=
                     CapturedMaterialKinds(incoming.Materials, incoming.PreparingMaterial)))
                 return false;
@@ -289,7 +300,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         foreach (var incoming in planets)
         {
             var (homeX, homeY, baseR) = DefaultHomeFor(incoming.Kind);
-            var radius = incoming.IsActive && activeTotal >= 4 ? Math.Min(baseR, 38.0)
+            var radius = incoming.IsReadingLane ? baseR
+                : incoming.IsActive && activeTotal >= 4 ? Math.Min(baseR, 38.0)
                 : incoming.IsActive && activeTotal == 3 ? Math.Min(baseR, 42.0)
                 : baseR;
             seenKindIndex.TryGetValue(incoming.Kind, out var sibIdx);
@@ -311,12 +323,6 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                     node.X = homeX * ActualWidth;
                     node.Y = homeY * ActualHeight;
                 }
-            }
-            else if (ReferenceEquals(node, _dragPlanet) &&
-                     (node.IsActive != incoming.IsActive || node.CallId != incoming.CallId))
-            {
-                // The gesture belongs to the call that was under the pointer on mouse down.
-                ReleaseMouseCapture();
             }
             node.Radius = radius;
             UpdatePlanetVisuals(node, incoming);
@@ -341,6 +347,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         node.CallId = state.CallId;
         node.Name = state.Name;
         node.IsActive = state.IsActive;
+        node.IsReadingLane = state.IsReadingLane;
         node.IsEnabled = state.IsEnabled;
         node.IsAlert = state.IsAlert;
         node.ActiveCalls = state.ActiveCallCount;
@@ -562,6 +569,26 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         return _starArcCy + Math.Sqrt(inside);
     }
 
+    private PlanetNode[] KeepTrefoilSlots(PlanetNode[] activePlanets)
+    {
+        if (_trefoilPlanets.Length != 3 || _trefoilPlanets.Any(planet => planet.IsReadingLane))
+            return activePlanets;
+
+        var remaining = activePlanets.ToList();
+        var slots = new PlanetNode?[_trefoilPlanets.Length];
+        for (var i = 0; i < slots.Length; i++)
+        {
+            var previous = _trefoilPlanets[i];
+            var match = remaining.Find(planet => planet.NodeKey == previous.NodeKey)
+                ?? remaining.Find(planet => previous.CallId is not null && planet.CallId == previous.CallId);
+            if (match is null) continue;
+            slots[i] = match;
+            remaining.Remove(match);
+        }
+        var replacements = new Queue<PlanetNode>(remaining);
+        return slots.Select(planet => planet ?? replacements.Dequeue()).ToArray();
+    }
+
     private void SyncTargets(bool immediate, bool viewportChanged = false)
     {
         ResetMaterialTracks();
@@ -571,6 +598,12 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
 
         var activePlanets = _planets.Where(p => p.IsActive).ToArray();
         var idlePlanets = _planets.Where(p => !p.IsActive).ToArray();
+        var readingPlanets = _planets.Where(p => p.IsReadingLane)
+            .OrderBy(p => p.NodeKey, StringComparer.Ordinal).ToArray();
+        var readingTrefoil = readingPlanets.Length == 3;
+        var trefoilPlanets = readingTrefoil ? readingPlanets
+            : activePlanets.Length == 3 ? KeepTrefoilSlots(activePlanets) : [];
+        var showTrefoil = trefoilPlanets.Length == 3;
         var activeMaterialKinds = activePlanets.Select(p => CapturedMaterialKinds(p.Materials, p.PreparingMaterial)).ToArray();
         var allActiveSharedKinds = activeMaterialKinds.Length is 2 or 3
             ? activeMaterialKinds.Aggregate((common, kinds) => common & kinds)
@@ -581,34 +614,57 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
               (activeMaterialKinds[1] & activeMaterialKinds[2]) |
               (activeMaterialKinds[0] & activeMaterialKinds[2])
             : 0;
-        var mixedSharedOrbits = threeSharedHosts && (allActiveSharedKinds & (allActiveSharedKinds - 1)) != 0 &&
+        var mixedSharedOrbits = !readingTrefoil && threeSharedHosts &&
+            (allActiveSharedKinds & (allActiveSharedKinds - 1)) != 0 &&
             (pairSharedKinds & ~allActiveSharedKinds) != 0 && activeMaterialKinds.Any(kinds => (kinds & ~pairSharedKinds) != 0);
         var triangleBase = Math.Min(420.0, Math.Min(w * 0.48, h * 0.58));
         var triangleTop = Math.Max(_starDepth + 105.0, h * 0.29);
         var triangleHeight = triangleBase * 0.72;
-        if (mixedSharedOrbits)
+        if (showTrefoil && trefoilPlanets.Select(planet => planet.Kind).Distinct().Count() == 3)
         {
-            var materialRadius = _materials.Where(material => (allActiveSharedKinds & (1 << (int)material.Kind)) != 0)
-                .Max(material => material.Radius + MaterialHitPadding);
-            var hostRadius = activePlanets.Max(planet => planet.Radius + PlanetHitPadding);
+            var materialRadius = _materials.Max(material => material.Radius + MaterialHitPadding);
+            var hostRadius = trefoilPlanets.Max(planet => planet.Radius + PlanetHitPadding);
             // The lobes and the radius of a ball following them both need to
             // fit between the horizon and the bottom of the canvas.
             var lobeClearance = hostRadius + 2 * materialRadius + 79;
             var topLimit = _starDepth + 8 + lobeClearance;
             var bottomLimit = h - lobeClearance - 1;
             var mixedHeight = triangleBase * 0.522;
-            if (topLimit + mixedHeight <= bottomLimit)
+            if (triangleTop + triangleHeight + 16 > bottomLimit && topLimit + mixedHeight <= bottomLimit)
             {
                 triangleTop = Math.Max(triangleTop, topLimit);
                 triangleHeight = mixedHeight;
             }
         }
 
-        for (var a = 0; a < activePlanets.Length; a++)
+        if (showTrefoil)
         {
-            var p = activePlanets[a];
+            for (var i = 0; i < trefoilPlanets.Length; i++)
+            {
+                var planet = trefoilPlanets[i];
+                PlacePlanet(planet, w * 0.50 + (i - 1) * triangleBase / 2,
+                    i == 1 ? triangleTop : triangleTop + triangleHeight);
+            }
+            UpdateTrefoilOrbitGuide(trefoilPlanets, w, h);
+        }
+        else ClearTrefoilOrbitGuide();
+
+        var otherActive = readingTrefoil ? activePlanets.Where(p => !p.IsReadingLane).ToArray()
+            : showTrefoil ? [] : activePlanets;
+        var occupiedReadingSlots = readingTrefoil
+            ? readingPlanets.Select(p => (Center: new Point(p.TargetX, p.TargetY), Radius: p.Radius + PlanetHitPadding)).ToList()
+            : null;
+        for (var a = 0; a < otherActive.Length; a++)
+        {
+            var p = otherActive[a];
             double hx, hy;
-            if (activePlanets.Length == 1)
+            if (readingTrefoil)
+            {
+                var t = (a / 2) / (double)Math.Max(1, (otherActive.Length - 1) / 2);
+                hx = w * (a % 2 == 0 ? 0.14 : 0.86);
+                hy = h * (0.45 + 0.27 * t);
+            }
+            else if (activePlanets.Length == 1)
             {
                 hx = p.Kind == ModelPlanetKind.Chat ? w * 0.5 : w * 0.5 + (p.HomeX * w - w * 0.5) * 0.42;
                 hy = Math.Max(_starDepth + 136, h * 0.38);
@@ -617,19 +673,6 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             {
                 hx = a == 0 ? w * 0.30 : w * 0.70;
                 hy = Math.Max(_starDepth + 142, h * 0.40);
-            }
-            else if (threeSharedHosts)
-            {
-                hx = w * 0.50 + (a - 1) * triangleBase / 2;
-                hy = a == 1 ? triangleTop : triangleTop + triangleHeight;
-            }
-            else if (activePlanets.Length == 3)
-            {
-                // Independently active tools stay spread out so their individual materials have space.
-                hx = a switch { 0 => w * 0.21, 1 => w * 0.50, _ => w * 0.79 };
-                hy = a == 1
-                    ? Math.Max(_starDepth + 164, h * 0.45)
-                    : Math.Max(_starDepth + 136, h * 0.38);
             }
             else
             {
@@ -640,37 +683,53 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                     : Math.Max(_starDepth + 134, h * 0.37);
             }
 
+            PlacePlanet(p, hx, hy, occupiedReadingSlots);
+        }
+
+        void PlacePlanet(PlanetNode p, double hx, double hy, List<(Point Center, double Radius)>? occupied = null)
+        {
             var minPx = p.Radius + 24.0;
             var maxPx = Math.Max(minPx, w - p.Radius - 24.0);
             var minPy = _starDepth + p.Radius + 30.0;
             var maxPy = Math.Max(minPy, h - p.Radius - 36.0);
-            p.TargetX = Math.Clamp(hx, minPx, maxPx);
-            p.TargetY = Math.Clamp(hy, minPy, maxPy);
+            var preferred = new Point(hx, hy);
+            var bounds = new Rect(new Point(minPx, minPy), new Point(maxPx, maxPy));
+            var center = ClampToBounds(preferred, bounds);
+            if (occupied is not null)
+            {
+                var radius = p.Radius + PlanetHitPadding;
+                (center, _) = FindUnoccupiedPosition(preferred, bounds, radius, MaterialGap, occupied);
+                occupied.Add((center, radius));
+            }
+            p.TargetX = center.X;
+            p.TargetY = center.Y;
             if (immediate && !p.Dragging)
             {
                 p.X = p.TargetX; p.Y = p.TargetY; p.Vx = 0; p.Vy = 0;
             }
         }
 
-        var dualSharedKinds = activePlanets.Length == 2 ? allActiveSharedKinds : 0;
+        var dualSharedKinds = !readingTrefoil && activePlanets.Length == 2 ? allActiveSharedKinds : 0;
         var dualSharedRadius = _materials.Where(material => (dualSharedKinds & (1 << (int)material.Kind)) != 0)
             .Select(material => material.Radius + MaterialHitPadding).DefaultIfEmpty(0).Max();
-        var occupiedPlanets = threeSharedHosts
-            ? activePlanets.Select(p => (Center: new Point(p.TargetX, p.TargetY), Radius: p.Radius + PlanetHitPadding)).ToList()
+        var occupiedPlanets = showTrefoil
+            ? activePlanets.Concat(trefoilPlanets).Distinct()
+                .Select(p => (Center: new Point(p.TargetX, p.TargetY), Radius: p.Radius + PlanetHitPadding)).ToList()
             : null;
 
-        for (var idx = 0; idx < idlePlanets.Length; idx++)
+        var otherIdle = readingTrefoil ? idlePlanets.Where(p => !p.IsReadingLane).ToArray() : idlePlanets;
+        for (var idx = 0; idx < otherIdle.Length; idx++)
         {
-            var p = idlePlanets[idx];
+            var p = otherIdle[idx];
             double hx = p.HomeX * w;
             double hy = p.HomeY * h;
             // When 3+ active planets occupy the upper-middle stage, idle planets gently step to the lower calm rim
-            if (activePlanets.Length >= 3)
+            if (readingTrefoil || activePlanets.Length >= 3)
             {
-                var side = threeSharedHosts ? 0.18 : 0.24;
-                hx = idlePlanets.Length == 1
+                var side = showTrefoil ? 0.18 : 0.24;
+                hx = otherIdle.Length == 1
                     ? w * 0.50
-                    : w * (side + (1 - 2 * side) * (idx / (double)(idlePlanets.Length - 1)));
+                    : w * (side + (1 - 2 * side) * (idx / (double)(otherIdle.Length - 1)));
                 hy = Math.Max(h * 0.84, h - p.Radius - 48.0);
             }
             var minPx = p.Radius + 24.0;
@@ -1458,6 +1517,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             return new MonitorSelection(MonitorSelectionKind.Star);
         foreach (var p in _planets)
         {
+            if (p.IsReadingLane && p.CallId is null) continue;
             if (double.Hypot(pt.X - p.X, pt.Y - p.Y) <= p.Radius + PlanetHitPadding)
             {
                 hitPlanet = p;
