@@ -1240,6 +1240,22 @@
                   </StackPanel>
                 </Border>
               </DataTemplate>
+              <DataTemplate x:Key="ProposalReasonTemplate">
+                <StackPanel>
+                  <TextBlock p:LinkText.Text="{Binding Reason}" p:LinkText.LinkForeground="#8A602B"
+                             TextWrapping="Wrap" FontSize="11" Foreground="#7D5218"/>
+                  <StackPanel Visibility="{Binding HasConflict, Converter={StaticResource BooleanVisibility}}">
+                    <TextBlock Text="{Binding OriginalSchedule}" TextWrapping="Wrap" FontSize="11"
+                               Foreground="{StaticResource InkBrush}" Margin="0,4,0,0"/>
+                    <TextBlock Text="{Binding SuggestedSchedule}" TextWrapping="Wrap" FontSize="11"
+                               Foreground="{StaticResource InkBrush}" Margin="0,2,0,0"/>
+                    <Button Content="查看当前安排" Click="OpenProposalOriginal_OnClick"
+                            Style="{StaticResource AcademicEvidenceRowAction}" HorizontalAlignment="Left" Margin="0,4,0,0"
+                            Visibility="{Binding CanOpenOriginal, Converter={StaticResource BooleanVisibility}}"/>
+                  </StackPanel>
+                </StackPanel>
+              </DataTemplate>
+
               <DataTemplate x:Key="ChecklistItemTemplate">
                 <StackPanel>
                   <Border CornerRadius="7" Background="#EDE1C9" BorderBrush="#D8C5A2" BorderThickness="1"
@@ -1599,8 +1615,7 @@
                                           </Grid>
                                           <TextBlock Text="{Binding QuotedScheduleLine}" FontSize="11.5" FontWeight="SemiBold"
                                                      Foreground="#5E4622" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                                          <TextBlock p:LinkText.Text="{Binding Reason}" p:LinkText.LinkForeground="#8A602B"
-                                                     FontSize="11" Foreground="#7D5218" TextWrapping="Wrap" Margin="0,3,0,0"/>
+                                          <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ProposalReasonTemplate}" Margin="0,3,0,0"/>
                                         </StackPanel>
                                       </Border>
                                     </DataTemplate>
@@ -1987,8 +2002,7 @@
 
                               <Border Background="#FBF3E2" BorderBrush="#E7CF9D" BorderThickness="1" CornerRadius="6"
                                       Padding="8,5" Margin="-14,7,0,0">
-                                <TextBlock p:LinkText.Text="{Binding Reason}" p:LinkText.LinkForeground="#8A602B"
-                                           TextWrapping="Wrap" FontSize="11" Foreground="#7D5218"/>
+                                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ProposalReasonTemplate}"/>
                               </Border>
                             </StackPanel>
                           </Grid>
@@ -2078,8 +2092,7 @@
                         <ColumnDefinition Width="Auto"/>
                       </Grid.ColumnDefinitions>
                       <Grid Grid.Column="0" VerticalAlignment="Center">
-                        <TextBlock p:LinkText.Text="{Binding Reason}" p:LinkText.LinkForeground="#8A602B"
-                                   FontSize="11" Foreground="#7D5218" TextWrapping="Wrap"/>
+                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ProposalReasonTemplate}"/>
                       </Grid>
                       <Border Grid.Column="1" Width="1" Background="{StaticResource AcademicGoldLine}" Margin="8,6"/>
                       <StackPanel Grid.Column="2" MinWidth="104" VerticalAlignment="Center" HorizontalAlignment="Right">

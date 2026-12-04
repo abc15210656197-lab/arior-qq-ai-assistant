@@ -74,6 +74,88 @@ public sealed class AcademicScheduleProposalMergeTests : IDisposable
     }
 
     [Fact]
+    public void EndTimeConflictShowsTheExistingCardAndAcceptsInPlaceWithHistory()
+    {
+        var store = Open();
+        store.Enable([College], Start);
+        var source = new AcademicSource("diao-20", College, "2026级健雄书院通知群", Start.AddMinutes(1));
+        var notice = new AcademicCandidate("第二十届“大挑”宣传动员会", AcademicItemKind.Event,
+            "12月6日19:00–20:30举行第二十届“大挑”宣传动员会。", Date: new DateOnly(2026, 12, 6),
+            Time: new(19, 0), EndTime: new(20, 30), Location: "仙林校区杜厦图书馆报告厅", DateRole: AcademicDateRole.Start);
+        var id = Receive(store, source, notice).Id;
+        store.SetItemDisposition(id, AcademicItemDisposition.Read);
+        var revised = notice with { EndTime = new(21, 0), Evidence = "12月6日19:00–21:00举行第二十届“大挑”宣传动员会。" };
+        Recheck(store, id, revised, conflicts: 1);
+
+        store = Open();
+        var before = Assert.Single(store.Snapshot().Items);
+        var proposal = Assert.Single(before.PendingScheduleProposals);
+        Assert.Contains("结束时间", proposal.Reason);
+        var conflict = Assert.IsType<AcademicScheduleProposalConflict>(before.GetScheduleProposalConflict(proposal));
+        Assert.Equal(id, conflict.OriginalItemId);
+        Assert.Equal(notice.Title, conflict.OriginalTitle);
+        Assert.Equal(notice.Date, conflict.OriginalDate);
+        Assert.Equal(notice.Time, conflict.OriginalTime);
+        Assert.Equal(notice.EndTime, conflict.OriginalEndTime);
+        Assert.Equal(notice.Location, conflict.OriginalLocation);
+        Assert.Equal("结束时间", Assert.Single(conflict.ChangedFields));
+
+        store.ResolveScheduleProposal(id, proposal.Id, accept: true, Visible);
+        var after = Assert.Single(Open().Snapshot().Items);
+        Assert.Equal(id, after.Id);
+        Assert.Equal(revised.EndTime, after.Value.EndTime);
+        Assert.Equal(notice.EndTime, after.PreviousValues![0].Value.EndTime);
+        Assert.Equal(AcademicItemDisposition.Read, after.GetDisposition());
+        Assert.Empty(after.PendingScheduleProposals);
+    }
+
+    [Fact]
+    public void LegacyConflictFillsTheVenueOnTheSameRegistrationSlot()
+    {
+        var store = Open();
+        store.Enable([College], Start);
+        var source = new AcademicSource("diao-20-registration", College, "2026级健雄书院通知群", Start.AddMinutes(1));
+        var title = "第二十届“大挑”宣传动员会";
+        var date = new DateOnly(2026, 12, 6);
+        var evidence = new AcademicScheduleEvidence(source, "12月6日19:00–20:30拟举行第二十届“大挑”宣传动员会。");
+        var slot = new AcademicRegistrationSession(date, new(19, 0), new(20, 30), null, null, evidence) { Title = title };
+        var updatedEvidence = new AcademicScheduleEvidence(source, "12月6日19:00–21:00在仙林校区杜厦图书馆报告厅举行。");
+        var proposal = new AcademicScheduleProposal(true, title, date, new(19, 0), new(21, 0),
+            "仙林校区杜厦图书馆报告厅", updatedEvidence, "这条安排和已有时间或地点不同，请核对。");
+        var notice = new AcademicCandidate(title + "报名", AcademicItemKind.Task, "请在11月9日前报名。",
+            Date: Day, DateRole: AcademicDateRole.Deadline)
+        {
+            Registration = new(title) { Sessions = [slot] },
+            ScheduleProposals = [proposal]
+        };
+        var id = Receive(store, source, notice).Id;
+        store.SetParticipation(id, true);
+        store.SetRegistrationSession(id, slot, true);
+
+        store = Open();
+        var before = Assert.Single(store.Snapshot().Items);
+        var pending = Assert.Single(before.PendingScheduleProposals);
+        var conflict = Assert.IsType<AcademicScheduleProposalConflict>(before.GetScheduleProposalConflict(pending));
+        Assert.Equal(id, conflict.OriginalItemId);
+        Assert.Equal(title, conflict.OriginalTitle);
+        Assert.Equal(date, conflict.OriginalDate);
+        Assert.Equal(slot.EndTime, conflict.OriginalEndTime);
+        Assert.Null(conflict.OriginalLocation);
+        Assert.Equal("结束时间", Assert.Single(conflict.ChangedFields));
+
+        store.ResolveScheduleProposal(id, proposal.Id, accept: true, Visible);
+        var after = Assert.Single(Open().Snapshot().Items);
+        Assert.Equal(id, after.Id);
+        Assert.Equal(Day, after.Value.Date);
+        var accepted = Assert.Single(after.GetRegistrationSessions());
+        Assert.Equal(proposal.EndTime, accepted.EndTime);
+        Assert.Equal(proposal.Location, accepted.Location);
+        Assert.True(after.IsRegistrationSessionSelected(accepted));
+        Assert.Equal(slot.EndTime, Assert.Single(after.PreviousValues![0].Value.Registration!.GetSessions()).EndTime);
+        Assert.Empty(after.PendingScheduleProposals);
+    }
+
+    [Fact]
     public void MergedNoticesShowOnlySuggestionsFromVisibleGroups()
     {
         var store = Open();

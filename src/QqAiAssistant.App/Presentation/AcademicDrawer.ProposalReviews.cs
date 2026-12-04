@@ -19,10 +19,26 @@ internal partial class AcademicDrawer
             .SelectMany(item => item.PendingScheduleProposals
                 .Where(proposal => !_committedProposalResolutions.Contains((item.Id, proposal.Id)))
                 .Select(proposal =>
-            new ProposalRow(item.Id, proposal.IsRegistrationSession ? AcademicItemKind.Event : item.Value.Kind,
-                proposal, _resolvingProposals.Contains((item.Id, proposal.Id)), item.Value.Registration?.ActivityTitle,
-                modelReason: !proposal.IsRegistrationSession && proposal.Reason == item.Value.ReviewReason
-                    ? item.Value.ModelReason : null))).ToArray();
+                {
+                    var conflict = item.GetScheduleProposalConflict(proposal);
+                    return new ProposalRow(item.Id, proposal.IsRegistrationSession ? AcademicItemKind.Event : item.Value.Kind,
+                        proposal, _resolvingProposals.Contains((item.Id, proposal.Id)), item.Value.Registration?.ActivityTitle,
+                        modelReason: !proposal.IsRegistrationSession && proposal.Reason == item.Value.ReviewReason
+                            ? item.Value.ModelReason : null,
+                        conflict: conflict,
+                        canOpenOriginal: conflict is not null && FindNavigableProposalOriginal(conflict.OriginalItemId) is not null);
+                })).ToArray();
+
+    private AcademicItem? FindNavigableProposalOriginal(string itemId) =>
+        _snapshot.Workflow?.Items.FirstOrDefault(item => item.Id == itemId &&
+            CanNavigateRelatedItem(_snapshot, item) && (item.Sources.Count == 0 || item.Sources.Any(CanReadRelatedSource)));
+
+    private void OpenProposalOriginal_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is Button { DataContext: ProposalRow { Conflict: { } conflict } } &&
+            FindNavigableProposalOriginal(conflict.OriginalItemId) is { } original)
+            FocusItem(original.Id);
+    }
 
     private static IEnumerable<object> ProposalTimelineRows(IReadOnlyList<ProposalRow> proposals)
     {
@@ -310,7 +326,8 @@ internal partial class AcademicDrawer
     }
 
     internal sealed partial class ProposalRow(string itemId, AcademicItemKind kind, AcademicScheduleProposal proposal, bool saving,
-        string? registrationTitle = null, string? groupedHeading = null, string? modelReason = null)
+        string? registrationTitle = null, string? groupedHeading = null, string? modelReason = null,
+        AcademicScheduleProposalConflict? conflict = null, bool canOpenOriginal = false)
         : INotifyPropertyChanged
     {
         public string ItemId => itemId;
@@ -329,10 +346,30 @@ internal partial class AcademicDrawer
         internal string? RegistrationTitle => registrationTitle;
         internal ProposalRow ForRegistrationGroup() => new(ItemId, Kind, Proposal, !CanResolve, RegistrationTitle,
             proposal.IsRegistrationSession ? (proposal.Title == RegistrationTitle ? "活动场次" : proposal.Title) :
-            proposal.DateRole == AcademicDateRole.Deadline ? "报名截止" : proposal.Title, modelReason);
-        internal ProposalRow Ungrouped(bool isSaving) => new(ItemId, Kind, Proposal, isSaving, RegistrationTitle, modelReason: modelReason);
-        public string Reason => modelReason ?? proposal.Reason;
-        internal bool SameContent(ProposalRow other) => Proposal == other.Proposal && Kind == other.Kind && Reason == other.Reason;
+            proposal.DateRole == AcademicDateRole.Deadline ? "报名截止" : proposal.Title, modelReason, conflict, canOpenOriginal);
+        internal ProposalRow Ungrouped(bool isSaving) => new(ItemId, Kind, Proposal, isSaving, RegistrationTitle,
+            modelReason: modelReason, conflict: conflict, canOpenOriginal: canOpenOriginal);
+        internal AcademicScheduleProposalConflict? Conflict => conflict;
+        public bool HasConflict => conflict is not null;
+        public bool CanOpenOriginal => canOpenOriginal;
+        public string Reason => conflict is { ChangedFields.Count: > 0 }
+            ? $"新建议的{string.Join("、", conflict.ChangedFields)}与当前安排不同，请核对。"
+            : modelReason ?? proposal.Reason;
+        public string? OriginalSchedule => conflict is null ? null :
+            $"当前安排：{conflict.OriginalTitle} · {DescribeSchedule(conflict.OriginalDate, conflict.OriginalTime, conflict.OriginalEndTime, conflict.OriginalLocation)}";
+        public string? SuggestedSchedule => conflict is null ? null :
+            $"新建议：{DescribeSchedule(proposal.Date, proposal.Time, proposal.EndTime, proposal.Location)}";
+        internal bool SameContent(ProposalRow other) => Proposal == other.Proposal && Kind == other.Kind &&
+            Reason == other.Reason && OriginalSchedule == other.OriginalSchedule && SuggestedSchedule == other.SuggestedSchedule &&
+            Conflict?.OriginalItemId == other.Conflict?.OriginalItemId && CanOpenOriginal == other.CanOpenOriginal;
+
+        private static string DescribeSchedule(DateOnly? date, TimeOnly? start, TimeOnly? end, string? location)
+        {
+            var time = start is { } startTime ? FormatInputTime(startTime) : "时刻未注明";
+            if (end is { } endTime)
+                time = start is null ? $"结束 {FormatInputTime(endTime)}" : $"{time}–{FormatInputTime(endTime)}";
+            return $"{(date is null ? "日期未注明" : FormatDay(date))} {time} · {(string.IsNullOrWhiteSpace(location) ? "地点未注明" : location)}";
+        }
         public string EvidenceText => proposal.Evidence.Quote;
         public string EvidenceDisplayText => LinkDisplayFormatter.ReplaceRawUrlsWithCompactLabels(proposal.Evidence.Quote);
         public AcademicDrawerEvidence SourceLink => new(proposal.Evidence.Source);

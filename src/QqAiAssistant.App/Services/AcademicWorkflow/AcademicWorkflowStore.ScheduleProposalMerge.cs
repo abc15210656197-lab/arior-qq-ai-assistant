@@ -63,12 +63,19 @@ public sealed partial class AcademicWorkflowStore
         if (!CompatibleRegistrationSubjects(original.Registration, incoming.Registration))
             return incoming with { ScheduleProposals = null };
         var added = ImmutableArray.CreateBuilder<AcademicScheduleProposal>();
-        const string reason = "这条安排和已有时间或地点不同，请核对。";
         if (PrimaryScheduleConflicts(original, incoming) && (incoming.Date is not null || incoming.Time is not null ||
                 !string.IsNullOrWhiteSpace(incoming.Location)) && !string.IsNullOrWhiteSpace(incoming.Evidence))
+        {
+            var fields = AcademicScheduleProposalConflict.Compare(original.Date, original.Time, original.EndTime,
+                original.Location, incoming.Date, incoming.Time, incoming.EndTime,
+                ModelReportsLocationConflict(original.Location, incoming.Location, incoming.ConflictingSavedLocation)
+                    ? incoming.Location : null);
+            var reason = ConflictReason(fields, original.DateOptions is not null ? "日期选项" :
+                original.UnrepresentableRange is not null ? "日期或时段范围" : "日期或时间");
             added.Add(new(false, incoming.DisplayTitle ?? incoming.Title, incoming.Date, incoming.Time, incoming.EndTime,
                 incoming.Location, incoming.ScheduleEvidence ?? incoming.LocationEvidence ?? new(source, incoming.Evidence), reason)
                 { DateRole = incoming.DateRole, LocationEvidence = incoming.LocationEvidence });
+        }
         if (original.Registration is { } prior && incoming.Registration is { } registration)
         {
             var old = prior.GetSessions();
@@ -78,12 +85,21 @@ public sealed partial class AcademicWorkflowStore
             {
                 var session = next[index];
                 if (matches[index] is { } match && SessionSchedulesConflict(old[match], session))
+                {
+                    var saved = old[match];
+                    var fields = AcademicScheduleProposalConflict.Compare(saved.Date, saved.Time, saved.EndTime,
+                        saved.Location, session.Date, session.Time, session.EndTime, session.Location);
                     added.Add(new(true, session.Title ?? registration.ActivityTitle, session.Date, session.Time, session.EndTime,
-                        session.Location, session.Evidence, reason) { LocationEvidence = session.LocationEvidence });
+                        session.Location, session.Evidence, ConflictReason(fields, "日期或时间"))
+                        { LocationEvidence = session.LocationEvidence });
+                }
             }
         }
         return added.Count == 0 ? incoming : incoming with
         { ScheduleProposals = MergeScheduleProposals(incoming.ScheduleProposals, added.ToImmutable()) };
+
+        static string ConflictReason(IReadOnlyList<string> fields, string fallback) =>
+            $"与已有安排的{(fields.Count > 0 ? string.Join("、", fields) : fallback)}不同，请对照来源。";
     }
 
     private static AcademicCandidate ScopeScheduleProposals(AcademicCandidate value, IReadOnlySet<string> groups)

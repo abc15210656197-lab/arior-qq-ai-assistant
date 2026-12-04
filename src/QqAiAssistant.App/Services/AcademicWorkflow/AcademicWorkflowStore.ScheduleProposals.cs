@@ -65,14 +65,15 @@ public sealed partial class AcademicWorkflowStore
                 if (proposal.IsRegistrationSession)
                 {
                     var change = WithAcceptedSession(value, chosen, evidence,
-                        proposal.Location == chosen.Location ? locationEvidence : null);
+                        proposal.Location == chosen.Location ? locationEvidence : null,
+                        item.GetScheduleProposalConflict(proposal));
                     value = change.Value;
                     var slotId = (item with { Value = value }).RegistrationSessionId(change.Session);
                     if (change.Previous is { } priorSlot && item.RegistrationSessionId(priorSlot) != slotId)
                         item = item.ClearUserTime(item.RegistrationSessionId(priorSlot));
                     if (userEnteredTime || change.Previous is null || change.Previous.EndTime != change.Session.EndTime)
                         item = item.WithSessionUserTime(slotId, userEnteredTime);
-                    // This explicit decision amends the end of a slot the user already chose.
+                    // This explicit decision amends the end or fills the missing venue of a slot the user already chose.
                     // A different start, venue or date is a new occurrence and receives no choice.
                     if (change.Previous is { } prior && item.IsRegistrationSessionSelected(prior))
                     {
@@ -109,7 +110,8 @@ public sealed partial class AcademicWorkflowStore
                 }
                 ValidateCandidate(value, requireEvidence: !item.IsManual || !string.IsNullOrWhiteSpace(value.Evidence));
             }
-            items[index] = item with { Value = value, ReviewedScheduleProposalIds = reviewed.Add(proposalId) };
+            item = accept ? UpdateValue(item, value, item.Sources, DateTimeOffset.UtcNow) : item with { Value = value };
+            items[index] = item with { ReviewedScheduleProposalIds = reviewed.Add(proposalId) };
             Persist(_state with { Items = items });
         }
     }
@@ -143,7 +145,7 @@ public sealed partial class AcademicWorkflowStore
 
     private static (AcademicCandidate Value, AcademicRegistrationSession? Previous, AcademicRegistrationSession Session)
         WithAcceptedSession(AcademicCandidate value, AcademicScheduleCorrection chosen, AcademicScheduleEvidence evidence,
-            AcademicScheduleEvidence? locationEvidence)
+            AcademicScheduleEvidence? locationEvidence, AcademicScheduleProposalConflict? conflict)
     {
         if (value.Registration is not { } registration || value.Kind != AcademicItemKind.Task)
             throw new InvalidOperationException("这条报名事项已变化，请刷新后再操作。");
@@ -155,6 +157,14 @@ public sealed partial class AcademicWorkflowStore
             prior.Title is null ? prior with { Title = registration.ActivityTitle } : prior).ToList();
         var index = sessions.FindIndex(known => known.TitleIdentity(registration.ActivityTitle) == accepted.TitleIdentity(registration.ActivityTitle)
             && known.Date == accepted.Date && known.Time == accepted.Time && Normalize(known.Location) == Normalize(accepted.Location));
+        // A known occurrence with an unstated venue still has the same identity when the new source names it.
+        if (index < 0 && conflict is { OriginalLocation: null or "" } &&
+            conflict.OriginalDate == accepted.Date && conflict.OriginalTime == accepted.Time && accepted.Time is not null &&
+            Normalize(conflict.OriginalTitle) == accepted.TitleIdentity(registration.ActivityTitle))
+        {
+            index = sessions.FindIndex(known => known.Title == conflict.OriginalTitle && known.Date == conflict.OriginalDate &&
+                known.Time == conflict.OriginalTime && known.EndTime == conflict.OriginalEndTime && known.Location == conflict.OriginalLocation);
+        }
         var previous = index >= 0 ? registration.GetSessions()[index] : null;
         if (index >= 0) sessions[index] = accepted;
         else sessions.Add(accepted);

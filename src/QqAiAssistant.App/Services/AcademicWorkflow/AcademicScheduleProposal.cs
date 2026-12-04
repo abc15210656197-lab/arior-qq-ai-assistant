@@ -38,6 +38,23 @@ public sealed record AcademicScheduleProposal(bool IsRegistrationSession, string
     }
 }
 
+public sealed record AcademicScheduleProposalConflict(string OriginalItemId, string OriginalTitle,
+    DateOnly? OriginalDate, TimeOnly? OriginalTime, TimeOnly? OriginalEndTime, string? OriginalLocation,
+    IReadOnlyList<string> ChangedFields)
+{
+    internal static IReadOnlyList<string> Compare(DateOnly? date, TimeOnly? start, TimeOnly? end, string? location,
+        DateOnly? nextDate, TimeOnly? nextStart, TimeOnly? nextEnd, string? nextLocation)
+    {
+        var fields = new List<string>(4);
+        if (date is not null && nextDate is not null && date != nextDate) fields.Add("日期");
+        if (start is not null && nextStart is not null && start != nextStart) fields.Add("开始时间");
+        if (end is not null && nextEnd is not null && end != nextEnd) fields.Add("结束时间");
+        if (!string.IsNullOrWhiteSpace(location) && !string.IsNullOrWhiteSpace(nextLocation) &&
+            !string.Equals(location.Trim(), nextLocation.Trim(), StringComparison.Ordinal)) fields.Add("地点");
+        return fields;
+    }
+}
+
 public sealed partial record AcademicScheduleEvidence
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
@@ -57,6 +74,32 @@ public sealed partial record AcademicItem
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AcademicSource? UserConfirmedScheduleSource { get; init; }
+
+    public AcademicScheduleProposalConflict? GetScheduleProposalConflict(AcademicScheduleProposal proposal)
+    {
+        var stored = (Value.ScheduleProposals ?? []).FirstOrDefault(entry => entry.Id == proposal.Id);
+        if (stored is null || !(stored.Reason.StartsWith("与已有安排的", StringComparison.Ordinal) ||
+            stored.Reason is "这条安排和已有时间或地点不同，请核对。" or
+                "同一事项有不同的日期或时段，请对照来源。" or "同一事项有不同的地点，请对照来源。"))
+            return null;
+
+        if (!stored.IsRegistrationSession)
+            return Describe(Value.DisplayTitle ?? Value.Title, Value.Date, Value.Time, Value.EndTime, Value.Location);
+
+        if (Value.Registration is not { } registration) return null;
+        var sameTitle = registration.GetSessions().Where(session =>
+            string.Equals((session.Title ?? registration.ActivityTitle).Trim(), stored.Title.Trim(),
+                StringComparison.OrdinalIgnoreCase)).ToArray();
+        var sameStart = sameTitle.Where(session => session.Date == stored.Date && session.Time == stored.Time).ToArray();
+        var matches = sameStart.Length > 0 ? sameStart : sameTitle;
+        return matches.Length == 1 ? Describe(matches[0].Title ?? registration.ActivityTitle,
+            matches[0].Date, matches[0].Time, matches[0].EndTime, matches[0].Location) : null;
+
+        AcademicScheduleProposalConflict Describe(string title, DateOnly? date, TimeOnly? start, TimeOnly? end,
+            string? location) => new(Id, title, date, start, end, location,
+                AcademicScheduleProposalConflict.Compare(date, start, end, location,
+                    stored.Date, stored.Time, stored.EndTime, stored.Location));
+    }
 
     [JsonIgnore]
     public IReadOnlyList<AcademicScheduleProposal> PendingScheduleProposals

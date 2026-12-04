@@ -6,6 +6,27 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed class AcademicDrawerProposalReviewTests
 {
     [Fact]
+    public void ConflictComparisonShowsBothSchedulesAndSurvivesGrouping()
+    {
+        var day = new DateOnly(2026, 12, 8);
+        var evidence = new AcademicScheduleEvidence(new("source", "group", "通知群", DateTimeOffset.UnixEpoch), "原文");
+        var proposal = new AcademicScheduleProposal(true, "宣传动员会", day, new(19, 0), new(21, 0),
+            "仙林校区杜厦图书馆报告厅", evidence, "请核对");
+        var conflict = new AcademicScheduleProposalConflict("saved", "宣传动员会", day, new(19, 0), new(20, 30),
+            null, ["结束时间"]);
+        var row = new AcademicDrawer.ProposalRow("saved", AcademicItemKind.Event, proposal, false,
+            registrationTitle: proposal.Title, conflict: conflict, canOpenOriginal: true);
+
+        Assert.Equal("新建议的结束时间与当前安排不同，请核对。", row.Reason);
+        Assert.Contains("2026-12-08", row.OriginalSchedule);
+        Assert.Contains("19:00–20:30 · 地点未注明", row.OriginalSchedule);
+        Assert.Contains("2026-12-08", row.SuggestedSchedule);
+        Assert.Contains("19:00–21:00 · 仙林校区杜厦图书馆报告厅", row.SuggestedSchedule);
+        Assert.True(row.ForRegistrationGroup().CanOpenOriginal);
+        Assert.Equal(row.OriginalSchedule, row.ForRegistrationGroup().Ungrouped(false).OriginalSchedule);
+    }
+
+    [Fact]
     public void ProposalsShareTheTimelineAndPreserveTheirOwnAcceptedItem()
     {
         var day = new DateOnly(2026, 11, 21);
