@@ -1,3 +1,6 @@
+using QqAiAssistant.Search.Authorization;
+using QqAiAssistant.Search.Catalog;
+
 namespace QqAiAssistant.App.Services;
 
 /// <summary>Purely local preview. It neither grants AI scope nor starts QQ or model requests.</summary>
@@ -7,27 +10,29 @@ public interface ILocalSelectionEstimateSource
         SelectionCostEstimateRequest request, CancellationToken cancellationToken);
 }
 
-public sealed partial class LiveDesktopSession : ILocalSelectionEstimateSource
+internal interface ISelectionMaterialRevisionSource
+{
+    long ReadKnownSelectionMaterialRevision(QueryScope scope);
+}
+
+public sealed partial class LiveDesktopSession : ILocalSelectionEstimateSource, ISelectionMaterialRevisionSource
 {
     private readonly SemaphoreSlim _selectionEstimateGate = new(1, 1);
-    private long _selectionEstimateRevision;
+    private readonly SelectionCostMaterialCache _selectionEstimateCache = new();
     private bool _selectionEstimateSubscribed;
-    private SelectionMaterialMemo? _selectionMaterialMemo;
-
-    private sealed record SelectionMaterialMemo(SelectionCostEstimateRequest Identity, long Revision, SelectionCostEstimate Material);
 
     public async Task<SelectionCostEstimate> ReadSelectionCostEstimateAsync(
         SelectionCostEstimateRequest request, CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ArgumentNullException.ThrowIfNull(request);
-        EnsureTimelineNotifications();
         lock (_timelineState)
         {
             if (!_selectionEstimateSubscribed)
             {
                 _selectionEstimateSubscribed = true;
-                CoverageTimelineChanged += () => Interlocked.Increment(ref _selectionEstimateRevision);
+                _archive.SelectionMaterialChanged += OnSelectionMaterialChanged;
+                _lifetime.Token.Register(() => _archive.SelectionMaterialChanged -= OnSelectionMaterialChanged);
             }
         }
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
@@ -35,27 +40,41 @@ public sealed partial class LiveDesktopSession : ILocalSelectionEstimateSource
         await _selectionEstimateGate.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            var revision = Interlocked.Read(ref _selectionEstimateRevision);
-            return await Task.Run(() =>
-            {
-                token.ThrowIfCancellationRequested();
-                var memo = _selectionMaterialMemo;
-                if (request.AttachmentEvidence is not { Count: > 0 } && memo is not null && memo.Revision == revision && memo.Material.CanRecalculateDialogue &&
-                    SameSelectionMaterial(memo.Identity, request))
-                    return SelectionCostEstimator.RecalculateDialogue(memo.Material, request, token);
-                var result = SelectionCostEstimator.Estimate(_archive, request, token);
-                token.ThrowIfCancellationRequested();
-                // Keep aggregate numbers only. Never retain questions, dialogue or archived text.
-                if (request.AttachmentEvidence is not { Count: > 0 } && revision == Interlocked.Read(ref _selectionEstimateRevision))
-                    _selectionMaterialMemo = new(request with { Question = string.Empty, ConversationTurns = null }, revision, result);
-                return result;
-            }, token).ConfigureAwait(false);
+            return await Task.Run(() => _selectionEstimateCache.Estimate(_archive, request,
+                () => _archive.ReadSelectionMaterialRevision(request.Scope, verifyExternalWrites: true), token), token).ConfigureAwait(false);
         }
         finally { _selectionEstimateGate.Release(); }
     }
 
-    private static bool SameSelectionMaterial(SelectionCostEstimateRequest left, SelectionCostEstimateRequest right) =>
-        left.Provider == right.Provider && left.ModelId == right.ModelId &&
-        left.Scope.StartUtcInclusive == right.Scope.StartUtcInclusive && left.Scope.EndUtcExclusive == right.Scope.EndUtcExclusive &&
-        left.Scope.GroupIds.Count == right.Scope.GroupIds.Count && left.Scope.GroupIds.All(right.Scope.GroupIds.Contains);
+    long ISelectionMaterialRevisionSource.ReadKnownSelectionMaterialRevision(QueryScope scope) =>
+        _archive.ReadSelectionMaterialRevision(scope);
+
+    private void OnSelectionMaterialChanged() => NotifyTimelineChanged(progress: true);
+}
+
+/// <summary>Single-entry, session-local cache. Calls are serialized by the estimate reader.</summary>
+internal sealed class SelectionCostMaterialCache
+{
+    private sealed record Memo(long Revision, SelectionCostEstimate Aggregate);
+    private Memo? _memo;
+
+    internal SelectionCostEstimate Estimate(IMessageQueryStore store, SelectionCostEstimateRequest request,
+        Func<long> readRevision, CancellationToken token = default)
+    {
+        var material = SelectionCostEstimator.CaptureMaterialInputs(request, token);
+        var revision = readRevision();
+        if (_memo is { } memo && memo.Revision == revision && memo.Aggregate.MaterialIdentity == material.Identity)
+        {
+            var cachedEstimate = SelectionCostEstimator.RecalculateDialogue(memo.Aggregate, request, material.Identity, token);
+            var currentRevision = readRevision();
+            if (currentRevision == revision) return cachedEstimate;
+            revision = currentRevision;
+        }
+        var estimate = SelectionCostEstimator.Estimate(store, request, material, token);
+        token.ThrowIfCancellationRequested();
+        // Keep counts, estimates and hashes only. A revision observed mid-read cannot
+        // make this snapshot the cached material for a later request.
+        if (readRevision() == revision) _memo = new(revision, estimate);
+        return estimate;
+    }
 }

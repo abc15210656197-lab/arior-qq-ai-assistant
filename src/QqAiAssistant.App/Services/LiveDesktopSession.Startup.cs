@@ -18,13 +18,13 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
         var coverage = _archive.GetCoverage().Where(receipt =>
             receipt.Kind is ArchiveRangeReadinessPlanner.FinishedRequestKind or "napcat-conversation-backfill" or "coverage-timeline-outcome-v1")
             .ToLookup(receipt => receipt.GroupId, StringComparer.Ordinal);
+        var firstMessages = _archive.ReadEarliestMessageTimes();
         var earliest = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
         foreach (var item in snapshot.Where(item => item.Conversation?.IsCurrent == true))
         {
-            var first = _archive.GetSelectedGroupRangeSummary([item.GroupId]).FirstMessageUtc;
             var previousAttempt = coverage[item.GroupId]
                 .Select(receipt => (DateTimeOffset?)receipt.StartUtc).Min();
-            var start = first is { } stored ? stored : captured.AddHours(-24);
+            var start = firstMessages.TryGetValue(item.GroupId, out var stored) ? stored : captured.AddHours(-24);
             if (previousAttempt is { } attempted && attempted < start) start = attempted;
             earliest[item.GroupId] = start;
         }

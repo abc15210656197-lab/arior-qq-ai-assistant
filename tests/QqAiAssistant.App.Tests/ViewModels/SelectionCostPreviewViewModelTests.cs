@@ -41,6 +41,51 @@ public sealed class SelectionCostPreviewViewModelTests
     }
 
     [Fact]
+    public async Task QuestionEditsKeepThePublishedEstimateWhileTheNewDraftIsDebouncedAndRead()
+    {
+        using var fixture = Create();
+        var latest = new TaskCompletionSource<SelectionCostEstimate>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new Source((call, _) => call == 1 ? Task.FromResult(Estimate(37, "当前费用")) : latest.Task);
+        fixture.Vm.ConfigureSelectionCostEstimates(source.ReadAsync);
+        await source.NextAsync();
+        await fixture.Vm.SelectionCostRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
+        var oldText = fixture.Vm.SelectionCostText;
+        var oldDetails = fixture.Vm.SelectionCostDetails;
+
+        fixture.Vm.AiQuestion = "新增问题";
+        Assert.Equal(oldText, fixture.Vm.SelectionCostText);
+        Assert.Equal(oldDetails, fixture.Vm.SelectionCostDetails);
+        Assert.Equal("新增问题", (await source.NextAsync()).Request.Question);
+        Assert.Equal(oldText, fixture.Vm.SelectionCostText);
+
+        latest.SetResult(Estimate(42, "更新费用"));
+        await fixture.Vm.SelectionCostRefreshTask.WaitAsync(TimeSpan.FromSeconds(4));
+        Assert.Contains("42", fixture.Vm.SelectionCostText, StringComparison.Ordinal);
+        Assert.Equal("更新费用", fixture.Vm.SelectionCostDetails);
+    }
+
+    [Fact]
+    public async Task ArchiveChangesOnlyQueueAPreviewForConversationsInTheSelectedScope()
+    {
+        var session = new ScopedRevisionSession();
+        using var fixture = Create(session: session);
+        var source = new Source((_, _) => Task.FromResult(Estimate(37, "当前费用")));
+        fixture.Vm.ConfigureSelectionCostEstimates(source.ReadAsync);
+        var first = fixture.Vm.SelectionCostRefreshTask;
+        await first.WaitAsync(TimeSpan.FromSeconds(4));
+
+        session.ArchiveChanged("10002");
+        Assert.Same(first, fixture.Vm.SelectionCostRefreshTask);
+        Assert.Single(source.Calls);
+
+        session.ArchiveChanged("10001");
+        var refresh = fixture.Vm.SelectionCostRefreshTask;
+        Assert.NotSame(first, refresh);
+        fixture.Vm.Dispose();
+        await refresh.WaitAsync(TimeSpan.FromSeconds(4));
+    }
+
+    [Fact]
     public async Task DraggingCancelsQueuedWorkAndReadsOnlyTheFinalRangeOnceAfterRelease()
     {
         using var fixture = Create();
@@ -259,9 +304,9 @@ public sealed class SelectionCostPreviewViewModelTests
         token.Register(() => observed.TrySetResult());
         return observed.Task;
     }
-    private static Fixture Create(bool configureQwen = false)
+    private static Fixture Create(bool configureQwen = false, Session? session = null)
     {
-        var session = new Session();
+        session ??= new Session();
         var store = new LocalStore();
         var client = new Client();
         var vm = new MainWindowViewModel(new LocalMessageQueryService(store),
@@ -296,7 +341,7 @@ public sealed class SelectionCostPreviewViewModelTests
         public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         { CompletionCalls++; throw new InvalidOperationException("Local estimates must not send an AI request."); }
     }
-    private sealed class Session : ILiveDesktopSession, ICoverageTimelineSource
+    private class Session : ILiveDesktopSession, ICoverageTimelineSource
     {
         public ActiveQueryScopeManager ScopeManager { get; } = new();
         public int ConnectCalls { get; private set; }
@@ -313,6 +358,18 @@ public sealed class SelectionCostPreviewViewModelTests
         public void StopCollection() { }
         public Task<CoverageTimelineSnapshot> ReadCoverageTimelineAsync(QueryScope scope, int buckets, CancellationToken token) =>
             throw new InvalidOperationException("Only the source-changed event is used by this fixture.");
+    }
+    private sealed class ScopedRevisionSession : Session, ISelectionMaterialRevisionSource
+    {
+        private readonly ConcurrentDictionary<string, long> _revisions = new(StringComparer.Ordinal);
+        private long _sequence;
+        public long ReadKnownSelectionMaterialRevision(QueryScope scope) =>
+            scope.GroupIds.Max(group => _revisions.GetValueOrDefault(group));
+        public void ArchiveChanged(string group)
+        {
+            _revisions[group] = Interlocked.Increment(ref _sequence);
+            EmitSourceChanged();
+        }
     }
     private sealed record Call(SelectionCostEstimateRequest Request, CancellationToken Token, long Timestamp);
     private sealed class Source(Func<int, CancellationToken, Task<SelectionCostEstimate>> read)

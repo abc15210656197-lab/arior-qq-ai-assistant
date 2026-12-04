@@ -147,6 +147,58 @@ public sealed class SelectionCostEstimatorTests
     }
 
     [Fact]
+    public void MaterialCacheReusesVerifiedAttachmentsAndRecomputesWhenTheirContentsOrScopeRevisionChanges()
+    {
+        var store = new Store([Message("one", "合成归档原文")]);
+        var cache = new SelectionCostMaterialCache();
+        var revision = 1L;
+        var attachment = new AiEvidence($"attachment_{new string('A', 64)}_1", "合成附加正文", "用户附件 · 文件.txt");
+        var request = Request() with { AttachmentEvidence = [attachment] };
+        var first = cache.Estimate(store, request, () => revision);
+        var editedQuestion = request with { Question = new string('问', 300), AttachmentEvidence = [attachment with { }] };
+
+        var reused = cache.Estimate(store, editedQuestion, () => revision);
+        Assert.Equal(1, store.Reads);
+        Assert.Equal(1, reused.AttachmentUnitCount);
+        Assert.Equal(first.MaterialInputTokenEstimateUpper, reused.MaterialInputTokenEstimateUpper);
+        Assert.True(reused.InputTokenEstimateUpper > first.InputTokenEstimateUpper);
+
+        var changedAttachment = editedQuestion with { AttachmentEvidence = [attachment with { Text = new string('文', 1000) }] };
+        var updated = cache.Estimate(store, changedAttachment, () => revision);
+        Assert.Equal(2, store.Reads);
+        Assert.Equal(SelectionCostEstimator.Estimate(new Store(store.Messages), changedAttachment), updated);
+
+        revision++;
+        cache.Estimate(store, changedAttachment, () => revision);
+        Assert.Equal(3, store.Reads);
+    }
+
+    [Fact]
+    public void MaterialCacheCountsCurrentMemoryAndReusesItOnlyWhenThePackingInputsMatch()
+    {
+        var store = new Store([Message("one", "合成归档原文")]);
+        var cache = new SelectionCostMaterialCache();
+        var request = Request();
+        var first = cache.Estimate(store, request, () => 1);
+        var withWorkspace = request with { WorkspaceMemory = new string('课', 300) };
+        var reused = cache.Estimate(store, withWorkspace, () => 1);
+        Assert.Equal(1, store.Reads);
+        Assert.True(reused.InputTokenEstimateUpper > first.InputTokenEstimateUpper);
+        Assert.Equal(SelectionCostEstimator.Estimate(new Store(store.Messages), withWorkspace), reused);
+
+        var withBindings = withWorkspace with { DynamicContextMemory = "user_group_note: 合成背景" };
+        var bound = cache.Estimate(store, withBindings, () => 1);
+        Assert.Equal(2, store.Reads);
+        Assert.Equal(SelectionCostEstimator.Estimate(new Store(store.Messages), withBindings), bound);
+
+        var largerMemory = withBindings with { DynamicContextMemory = withBindings.DynamicContextMemory + new string('背', 24_000) };
+        var expanded = cache.Estimate(store, largerMemory, () => 1);
+        Assert.Equal(3, store.Reads);
+        Assert.True(expanded.InputTokenEstimateUpper > bound.InputTokenEstimateUpper);
+        Assert.Equal(SelectionCostEstimator.Estimate(new Store(store.Messages), largerMemory), expanded);
+    }
+
+    [Fact]
     public void MaterialCacheCannotBeAppliedToAnotherScopeOrModel()
     {
         var material = SelectionCostEstimator.Estimate(new Store([Message("one", "原文")]), Request());

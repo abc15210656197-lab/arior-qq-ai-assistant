@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Catalog;
 
 namespace QqAiAssistant.App.ViewModels;
@@ -16,6 +17,8 @@ public sealed partial class MainWindowViewModel
     private bool _selectionCostReading;
     private bool _selectionCostObservedAiBusy;
     private DateTimeOffset _selectionCostLastRead;
+    private QueryScope? _selectionCostObservedScope;
+    private long? _selectionCostObservedRevision;
     private string _selectionCostText = "选择会话和时段，查看消息数与预计输入费用";
     private string _selectionCostDetails = "仅在本机估算，不会调用模型。";
 
@@ -55,7 +58,15 @@ public sealed partial class MainWindowViewModel
     }
 
     private void SelectionCostRangeChanged(object? sender, EventArgs args) => QueueSelectionCostRefresh(true);
-    private void SelectionCostSourceChanged() => QueueSelectionCostRefresh(false);
+    private void SelectionCostSourceChanged()
+    {
+        if (_liveSession is ISelectionMaterialRevisionSource revisions)
+        {
+            if (_selectionCostObservedScope is not { } scope ||
+                _selectionCostObservedRevision == revisions.ReadKnownSelectionMaterialRevision(scope)) return;
+        }
+        QueueSelectionCostRefresh(false);
+    }
     private void SelectionCostChatChanged(object? sender, System.Collections.Specialized.NotifyCollectionChangedEventArgs args) =>
         QueueSelectionCostRefresh(true);
     private void SelectionCostTimeRangeChanged(object? sender, PropertyChangedEventArgs args)
@@ -73,12 +84,14 @@ public sealed partial class MainWindowViewModel
             QueueSelectionCostRefresh(true);
             return;
         }
-        if (args.PropertyName is nameof(SelectedCount) or nameof(SelectedAiProvider) or nameof(SelectedAiModel)
-            or nameof(AiQuestion) or nameof(CurrentChatSessionId))
+        if (args.PropertyName == nameof(AiQuestion))
+            QueueSelectionCostRefresh(inputsChanged: true, keepCurrentText: true);
+        else if (args.PropertyName is nameof(SelectedCount) or nameof(SelectedAiProvider) or nameof(SelectedAiModel)
+            or nameof(CurrentChatSessionId))
             QueueSelectionCostRefresh(true);
     }
 
-    private void QueueSelectionCostRefresh(bool inputsChanged)
+    private void QueueSelectionCostRefresh(bool inputsChanged, bool keepCurrentText = false)
     {
         if (_disposed || _readSelectionCost is null) return;
         _selectionCostDirty = true;
@@ -88,9 +101,12 @@ public sealed partial class MainWindowViewModel
             _selectionCostVersion++;
             _selectionCostDebounce?.Cancel();
             _selectionCostRead?.Cancel();
-            SelectionCostText = TimeRange.IsTimelineInteracting ? "松手后更新消息数与预计输入费用" :
-                _aiBusy ? "回答处理中，结束后更新选区费用预估" : "正在估算所选消息与输入费用…";
-            SelectionCostDetails = "仅在本机估算；尚未发送给模型。";
+            if (!keepCurrentText)
+            {
+                SelectionCostText = TimeRange.IsTimelineInteracting ? "松手后更新消息数与预计输入费用" :
+                    _aiBusy ? "回答处理中，结束后更新选区费用预估" : "正在估算所选消息与输入费用…";
+                SelectionCostDetails = "仅在本机估算；尚未发送给模型。";
+            }
         }
         if (TimeRange.IsTimelineInteracting || _aiBusy || _selectionCostReading) return;
         SelectionCostRefreshTask = RefreshSelectionCostLoopAsync();
@@ -124,6 +140,9 @@ public sealed partial class MainWindowViewModel
                     continue;
                 }
                 var version = _selectionCostVersion;
+                var revisions = _liveSession as ISelectionMaterialRevisionSource;
+                _selectionCostObservedScope = scope;
+                _selectionCostObservedRevision = revisions?.ReadKnownSelectionMaterialRevision(scope);
                 var request = new SelectionCostEstimateRequest(scope, SelectedAiProvider,
                     SelectedAiModel ?? string.Empty, AiQuestion, GetConversationContext(scope));
                 using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
@@ -148,6 +167,11 @@ public sealed partial class MainWindowViewModel
                     var result = await _readSelectionCost!(request, cancellation.Token);
                     cancellation.Token.ThrowIfCancellationRequested();
                     if (_disposed || version != _selectionCostVersion || TimeRange.IsTimelineInteracting || _aiBusy) continue;
+                    if (revisions?.ReadKnownSelectionMaterialRevision(scope) != _selectionCostObservedRevision)
+                    {
+                        QueueSelectionCostRefresh(false);
+                        continue;
+                    }
                     var tokens = result.InputTokenEstimateLower == result.InputTokenEstimateUpper
                         ? $"{result.InputTokenEstimateLower:N0}" : $"{result.InputTokenEstimateLower:N0}–{result.InputTokenEstimateUpper:N0}";
                     var cost = result.InputPriceLowerCny is { } lower && result.InputPriceUpperCny is { } upper

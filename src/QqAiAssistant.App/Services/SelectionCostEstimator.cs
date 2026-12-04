@@ -30,14 +30,16 @@ public sealed record SelectionCostEstimate(int MessageCount, long InputTokenEsti
     public DateOnly? PricingVerifiedOn { get; init; }
     public long MaterialInputTokenEstimateLower { get; init; }
     public long MaterialInputTokenEstimateUpper { get; init; }
-    internal string? MaterialProvider { get; init; }
-    internal string? MaterialModelId { get; init; }
-    internal string? MaterialScopeHash { get; init; }
-    internal string? MaterialAttachmentHash { get; init; }
-    public bool CanRecalculateDialogue => MaterialScopeHash is not null;
+    internal SelectionMaterialIdentity? MaterialIdentity { get; init; }
+    public bool CanRecalculateDialogue => MaterialIdentity is not null;
     public long InputTokenEstimateMidpoint => InputTokenEstimateLower +
         (InputTokenEstimateUpper - InputTokenEstimateLower) / 2;
 }
+
+internal readonly record struct SelectionMaterialIdentity(string Provider, string ModelId, string ScopeHash,
+    string? MaterialAttachmentHash, int FramingBytes, bool IncludeBackgroundBindings);
+
+internal readonly record struct SelectionMaterialInputs(SelectionMaterialIdentity Identity, AiEvidence[] Attachments);
 
 /// <summary>
 /// Reads one complete local scope and estimates the original-input requests only. It has no client,
@@ -62,14 +64,37 @@ public static class SelectionCostEstimator
         SelectionCostEstimateRequest request, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(store);
+        return Estimate(store, request, CaptureMaterialInputs(request, token), token);
+    }
+
+    internal static SelectionMaterialInputs CaptureMaterialInputs(SelectionCostEstimateRequest request, CancellationToken token)
+    {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentNullException.ThrowIfNull(request.Scope);
         token.ThrowIfCancellationRequested();
+        var attachments = FullReadPlanner.CaptureAttachmentEvidence(request.AttachmentEvidence);
+        var modelId = request.ModelId ?? string.Empty;
+        var baseline = new AiRequest(modelId, string.Empty, [])
+        {
+            WorkspaceMemory = request.WorkspaceMemory,
+            DynamicContextMemory = request.DynamicContextMemory
+        };
+        // Memory affects packing through the framing budget and group bindings.
+        // Its current text is counted separately with the dialogue, even on a cache hit.
+        var framingBytes = Math.Max(LocalAiRequestSizer.GetInputUtf8ByteUpperBound(baseline),
+            FullReadPlanner.StableMaterialFramingReserveBytes);
+        var identity = new SelectionMaterialIdentity(request.Provider, modelId, ScopeHash(request.Scope),
+            AttachmentHash(attachments, token), framingBytes, BackgroundGroupBindingTransport.NeedsBindings(request.DynamicContextMemory));
+        return new(identity, attachments);
+    }
+
+    internal static SelectionCostEstimate Estimate(IMessageQueryStore store, SelectionCostEstimateRequest request,
+        SelectionMaterialInputs material, CancellationToken token)
+    {
         var question = (request.Question ?? string.Empty).Trim();
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
             throw new ArgumentException($"问题最多{LocalAiEvidenceBuilder.MaximumQuestionCharacters}个字符。", nameof(request));
-        var attachments = FullReadPlanner.CaptureAttachmentEvidence(request.AttachmentEvidence);
-        var attachmentHash = AttachmentHash(attachments, token);
+        var attachments = material.Attachments;
         var candidates = store is IFullScopeMessageQueryStore full
             ? full.ReadFullScope(request.Scope, token) : store.SnapshotMessages(request.Scope);
         var unique = new Dictionary<string, CanonicalMessage>(StringComparer.Ordinal);
@@ -107,14 +132,17 @@ public static class SelectionCostEstimator
             ? availability.GetMessagesWithUnavailableSourceContent(request.Scope, token)
             : new HashSet<string>(StringComparer.Ordinal);
         var budget = isQwen ? QwenAiDefaults.InputByteBudget : FullReadPlanner.DefaultInputByteBudget;
-        var baseline = new AiRequest(request.ModelId ?? string.Empty, string.Empty, []);
-        var baselineSize = LocalAiRequestSizer.GetInputUtf8ByteUpperBound(baseline with { WorkspaceMemory = request.WorkspaceMemory,
-            DynamicContextMemory = request.DynamicContextMemory });
-        // Fixed framing room stabilizes this local approximate batch count while
-        // a draft changes. This byte allowance is never added to estimated tokens.
-        baselineSize = Math.Max(baselineSize, FullReadPlanner.StableMaterialFramingReserveBytes);
+        var baselineSize = material.Identity.FramingBytes;
         var currentSize = baselineSize + CompactEvidenceTransport.HeaderReserveBytes;
-        var includeBackgroundBindings = BackgroundGroupBindingTransport.NeedsBindings(request.DynamicContextMemory);
+        var includeBackgroundBindings = material.Identity.IncludeBackgroundBindings;
+        var baseline = new AiRequest(request.ModelId ?? string.Empty, string.Empty, []);
+        // Activate the wire's group bindings without adding private memory to
+        // material accounting. Its fixed framing is subtracted below.
+        var bindingBaseline = baseline with { DynamicContextMemory = includeBackgroundBindings ? "user_group_note" : null };
+        var bindingFraming = includeBackgroundBindings
+            ? EstimateWire(BuildWire(bindingBaseline), token) : default;
+        var ordinaryFraming = includeBackgroundBindings
+            ? EstimateWire(BuildWire(baseline), token) : default;
         var packing = new CompactEvidenceTransport.PackingSizer(includeBackgroundBindings);
         var current = new List<AiEvidence>();
         var currentIds = new HashSet<string>(StringComparer.Ordinal);
@@ -147,7 +175,7 @@ public static class SelectionCostEstimator
             (batches > 1 ? "原文预计分多段；后续汇总的输入尚未知，未计入此数。" : "") +
             "未含输出费用；按未命中的输入原价估算，不预测缓存、免费额度或优惠抵扣。" +
             (pricing?.Description ?? "当前入口或模型没有已核实的适用按量价格，因此费用显示未知。"));
-        return RecalculateDialogue(materialResult, request, token);
+        return RecalculateDialogue(materialResult, request, material.Identity, token);
 
         void AddOriginal(AiEvidence original)
         {
@@ -184,10 +212,7 @@ public static class SelectionCostEstimator
                 PricingVerifiedOn = pricing?.VerifiedOn,
                 MaterialInputTokenEstimateLower = lo,
                 MaterialInputTokenEstimateUpper = hi,
-                MaterialProvider = request.Provider,
-                MaterialModelId = request.ModelId,
-                MaterialScopeHash = ScopeHash(request.Scope),
-                MaterialAttachmentHash = attachmentHash
+                MaterialIdentity = material.Identity
             };
 
         bool Fits(int additional) => (long)currentSize + additional + (current.Count == 0 ? 0 : 1) <=
@@ -218,22 +243,9 @@ public static class SelectionCostEstimator
         {
             if (current.Count == 0) return;
             token.ThrowIfCancellationRequested();
-            var modelRequest = new AiRequest(request.ModelId ?? string.Empty, string.Empty, current.AsReadOnly());
-            IReadOnlyList<LocalAiRequestSizer.AiWireMessage> wire;
-            if (isQwen)
-            {
-                var nonce = 0;
-                var aliases = CitationAliasTransport.Create(modelRequest,
-                    () => (nonce++).ToString("x12", CultureInfo.InvariantCulture));
-                wire = QwenWireCachePolicy.BuildMessages(aliases.WireRequest);
-            }
-            else wire = LocalAiRequestSizer.BuildMessages(modelRequest);
-            foreach (var message in wire)
-            {
-                var range = EstimateText(message.content, token);
-                lower = checked(lower + range.Lower + 4);
-                upper = checked(upper + range.Upper + 12);
-            }
+            var estimate = EstimateWire(BuildWire(bindingBaseline with { Evidence = current.AsReadOnly() }), token);
+            lower = checked(lower + estimate.Lower - bindingFraming.Lower + ordinaryFraming.Lower);
+            upper = checked(upper + estimate.Upper - bindingFraming.Upper + ordinaryFraming.Upper);
             // OriginalQuestion adds question-dependent reading/presentation instructions.
             // This is an explicit approximate allowance, never the execution ledger's 8192 reserve.
             lower = checked(lower + 250);
@@ -242,6 +254,14 @@ public static class SelectionCostEstimator
             current = []; currentIds.Clear(); packing = new(includeBackgroundBindings);
             currentSize = baselineSize + CompactEvidenceTransport.HeaderReserveBytes;
         }
+        IReadOnlyList<LocalAiRequestSizer.AiWireMessage> BuildWire(AiRequest requestToMeasure)
+        {
+            if (!isQwen) return LocalAiRequestSizer.BuildMessages(requestToMeasure);
+            var nonce = 0;
+            var aliases = CitationAliasTransport.Create(requestToMeasure,
+                () => (nonce++).ToString("x12", CultureInfo.InvariantCulture));
+            return QwenWireCachePolicy.BuildMessages(aliases.WireRequest);
+        }
     }
 
     /// <summary>Reuses only aggregate material counts; it retains no archived plaintext and performs no store read.</summary>
@@ -249,12 +269,14 @@ public static class SelectionCostEstimator
         SelectionCostEstimateRequest request, CancellationToken token = default)
     {
         ArgumentNullException.ThrowIfNull(material);
-        ArgumentNullException.ThrowIfNull(request);
-        ArgumentNullException.ThrowIfNull(request.Scope);
+        return RecalculateDialogue(material, request, CaptureMaterialInputs(request, token).Identity, token);
+    }
+
+    internal static SelectionCostEstimate RecalculateDialogue(SelectionCostEstimate material,
+        SelectionCostEstimateRequest request, SelectionMaterialIdentity identity, CancellationToken token)
+    {
         token.ThrowIfCancellationRequested();
-        if (!material.CanRecalculateDialogue || material.MaterialProvider != request.Provider ||
-            material.MaterialModelId != request.ModelId || material.MaterialScopeHash != ScopeHash(request.Scope) ||
-            material.MaterialAttachmentHash != AttachmentHash(FullReadPlanner.CaptureAttachmentEvidence(request.AttachmentEvidence), token))
+        if (material.MaterialIdentity != identity)
             throw new ArgumentException("预估材料与当前会话、时段或模型不一致，需要重新读取本地范围。", nameof(material));
         var question = (request.Question ?? string.Empty).Trim();
         if (question.Length > LocalAiEvidenceBuilder.MaximumQuestionCharacters)
@@ -294,12 +316,27 @@ public static class SelectionCostEstimator
             token.ThrowIfCancellationRequested();
             Append(item.MessageId);
             Append(item.Text);
-            Append(item.SourceLabel!);
+            Append(item.SourceLabel);
+            if (item.Metadata is { } metadata)
+            {
+                Append(metadata.GroupId);
+                Append(metadata.GroupDisplayName);
+                Append(metadata.SenderDisplayName);
+                Append(metadata.ServerTimestampUtc.ToString("O", CultureInfo.InvariantCulture));
+            }
+            else { Append(null); Append(null); Append(null); Append(null); }
+            hash.AppendData(BitConverter.GetBytes(item.ReplyToMessageIds.Count));
+            foreach (var replyId in item.ReplyToMessageIds) Append(replyId);
         }
         return Convert.ToHexString(hash.GetHashAndReset());
 
-        void Append(string value)
+        void Append(string? value)
         {
+            if (value is null)
+            {
+                hash.AppendData(BitConverter.GetBytes(-1));
+                return;
+            }
             var bytes = Encoding.UTF8.GetBytes(value);
             hash.AppendData(BitConverter.GetBytes(bytes.Length));
             hash.AppendData(bytes);

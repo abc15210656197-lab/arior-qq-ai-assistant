@@ -250,9 +250,9 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
     {
         var coverage = _archive.GetCoverage().Select(entry => new McpCoverageEvent(
             entry.GroupId, entry.ObservedAtUtc ?? default, entry.Kind, entry.Status, entry.StartUtc, entry.EndUtc)).ToArray();
-        var conversations = _archive.GetConversations().Select(row => new McpConversation(
-            row.Descriptor.Identity.ScopeKey, row.Descriptor.DisplayName,
-            row.Descriptor.Identity.Kind, row.Descriptor.Identity.PeerId)).ToArray();
+        var conversations = _archive.GetConversationDescriptors().Select(descriptor => new McpConversation(
+            descriptor.Identity.ScopeKey, descriptor.DisplayName,
+            descriptor.Identity.Kind, descriptor.Identity.PeerId)).ToArray();
         lock (_statusLock) return new(coverage, [], _syncStates.Values.ToArray(), conversations);
     }
 
