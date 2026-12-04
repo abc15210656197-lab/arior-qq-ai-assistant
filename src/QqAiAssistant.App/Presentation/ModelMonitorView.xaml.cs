@@ -71,6 +71,7 @@ internal partial class ModelMonitorView : UserControl
     private bool _academicReadInProgress;
     private bool _groupMemoryCompletionPending;
     private int _hubRefreshQueued;
+    private int _workspaceRefreshQueued;
     private bool _busy;
     private bool _groupMemoryStarting;
     private bool _detached;
@@ -392,19 +393,19 @@ internal partial class ModelMonitorView : UserControl
 
     private void OnWorkspacePropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (_detached || Dispatcher.HasShutdownStarted) return;
-        if (e.PropertyName is nameof(MainWindowViewModel.AutoReceiveEnabled)
-            or nameof(MainWindowViewModel.WorkspaceStatus)
-            or nameof(MainWindowViewModel.IsAiBusy)
-            or nameof(MainWindowViewModel.RunningChatSessionIds)
-            or nameof(MainWindowViewModel.SelectedAiModel)
-            or nameof(MainWindowViewModel.ReceptionHealthExplanation))
+        if (!_academicSnapshotVisible || Dispatcher.HasShutdownStarted) return;
+        if (!string.IsNullOrEmpty(e.PropertyName) && e.PropertyName is not (
+            nameof(MainWindowViewModel.AutoReceiveEnabled) or nameof(MainWindowViewModel.WorkspaceStatus)
+            or nameof(MainWindowViewModel.IsAiBusy) or nameof(MainWindowViewModel.RunningChatSessionIds)
+            or nameof(MainWindowViewModel.SelectedAiModel) or nameof(MainWindowViewModel.ReceptionHealthExplanation)))
+            return;
+        if (Interlocked.Exchange(ref _workspaceRefreshQueued, 1) != 0) return;
+        _ = Dispatcher.InvokeAsync(() =>
         {
-            _ = Dispatcher.InvokeAsync(() =>
-            {
-                if (!_detached && IsVisible) RefreshView();
-            }, DispatcherPriority.Background);
-        }
+            // Read the latest state after releasing the flag so a change during refresh can queue a follow-up.
+            Interlocked.Exchange(ref _workspaceRefreshQueued, 0);
+            if (!_detached && IsVisible) RefreshView();
+        }, DispatcherPriority.Background);
     }
 
     private void QueueAcademicRefresh()

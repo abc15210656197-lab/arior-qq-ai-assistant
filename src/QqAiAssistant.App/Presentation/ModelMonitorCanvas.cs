@@ -76,6 +76,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         public double DragY { get; set; }
         public IReadOnlyList<ModelActivityMaterial> Materials { get; set; } = [];
         public ModelMaterialKind? PreparingMaterial { get; set; }
+        public PinchedBundle? Bundle { get; set; }
 
         public bool CanAbort => IsActive && (Kind != ModelPlanetKind.Chat || CallId is not null);
     }
@@ -105,6 +106,19 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
     private const double PlanetHitPadding = 4.0;
     private const double MaterialHitPadding = 5.0;
     private const double MaterialGap = 6.0;
+    private const int MaximumCachedLabels = 128;
+    private const int MaximumCachedLabelLength = 384;
+    private const int MaximumCachedBundles = 32;
+    private const int BundleStrandCount = 9;
+
+    private readonly record struct LabelKey(string Text, Typeface Typeface, double Size, Brush Brush,
+        double PixelsPerDip, CultureInfo Culture);
+    private readonly record struct BundleKey(double Width, double StarDepth, Point Center, double Radius, int ActiveCount);
+    private sealed record PinchedBundle(BundleKey Key, BundleStrand[] Strands);
+    private readonly record struct BundleStrand(Pen Pen, StreamGeometry Geometry, Point Start,
+        Point FirstControl, Point SecondControl, Point Waist, Point ThirdControl, Point FourthControl, Point End,
+        double GlintSpeed);
+
     private static readonly FontFamily ReadingFont = new("Noto Serif SC, Source Han Serif SC, Songti SC, SimSun, Georgia");
     private static readonly FontFamily MonoFont = new("Cascadia Code, Consolas, Segoe UI");
     private static readonly Typeface SerifSemiBold = new(ReadingFont, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
@@ -164,6 +178,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
 
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly DrawingGroup _orbitFrame = new();
+    private readonly Dictionary<LabelKey, FormattedText> _labels = [];
     private MonitorCanvasState _state;
     private MonitorSelection[] _openDetailTargets = [];
     private MonitorSelection? _hover;
@@ -252,6 +267,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         }
         else
         {
+            ClearDrawingCaches();
             ReconcileOrbitLayout(state.Planets);
             SyncTargets(immediate: !_hasLaidOut || !SystemParameters.ClientAreaAnimation);
             _orbitIsSettling = HasMovingNodes();
@@ -389,6 +405,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
     protected override void OnRenderSizeChanged(SizeChangedInfo sizeInfo)
     {
         base.OnRenderSizeChanged(sizeInfo);
+        ClearDrawingCaches();
         if (ActualWidth > 40 && ActualHeight > 40 && RenderSize != _orbitLayoutSize &&
             _renderWindow?.WindowState != WindowState.Minimized)
         {
@@ -401,6 +418,20 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             InvalidateVisual();
         }
         UpdateRenderingSubscription();
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        ClearDrawingCaches();
+        InvalidateVisual();
+    }
+
+    private void ClearDrawingCaches()
+    {
+        _labels.Clear();
+        foreach (var planet in _planets)
+            planet.Bundle = null;
     }
 
     internal (Point Planet, Point Material) GetNodePositions(ModelPlanetKind planet, ModelMaterialKind material)
@@ -1228,8 +1259,28 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
 
     private void DrawPinchedGoldBundle(DrawingContext dc, PlanetNode planet, double w, int activeCount, double timeSec)
     {
-        const int strandCount = 9;
-        const double halfCount = (strandCount - 1) / 2.0;
+        var key = new BundleKey(w, _starDepth, new Point(planet.X, planet.Y), planet.Radius, activeCount);
+        var bundle = planet.Bundle;
+        if (bundle is null || bundle.Key != key)
+        {
+            bundle = new PinchedBundle(key, BuildBundleStrands(planet, w, activeCount));
+            if (activeCount <= MaximumCachedBundles && !planet.Dragging) planet.Bundle = bundle;
+            else planet.Bundle = null;
+        }
+
+        for (var i = 0; i < bundle.Strands.Length; i++)
+        {
+            var strand = bundle.Strands[i];
+            dc.DrawGeometry(null, strand.Pen, strand.Geometry);
+
+            // Keep the motion on three rays so the flow reads as a direction, with fewer paths to redraw.
+            if (strand.GlintSpeed > 0) DrawBundleGlint(dc, strand, i, timeSec);
+        }
+    }
+
+    private BundleStrand[] BuildBundleStrands(PlanetNode planet, double w, int activeCount)
+    {
+        const double halfCount = (BundleStrandCount - 1) / 2.0;
 
         // Top anchor tracks planet horizontally so bundles flow organically from the luminous horizon without colliding
         var trackFactor = activeCount >= 3 ? 0.78 : activeCount == 2 ? 0.72 : 0.54;
@@ -1266,7 +1317,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         var hMid = spanLen * 0.21;
         var hBot = spanLen * 0.23;
 
-        for (var i = 0; i < strandCount; i++)
+        var strands = new BundleStrand[BundleStrandCount];
+        for (var i = 0; i < strands.Length; i++)
         {
             var s = (i - halfCount) / halfCount; // -1 (left) .. +1 (right)
             var absS = Math.Abs(s);
@@ -1329,57 +1381,58 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 gc.BezierTo(c3, c4, p3, isStroked: true, isSmoothJoin: true);
             }
             geo.Freeze();
-            dc.DrawGeometry(null, strandPen, geo);
+            strands[i] = new BundleStrand(strandPen, geo, p0, c1, c2, pw, c3, c4, p3,
+                i % 3 == 1 ? 0.30 + (1.0 - absS) * 0.12 : 0.0);
+        }
+        return strands;
+    }
 
-            // Keep the motion on three rays so the flow reads as a direction, with fewer paths to redraw.
-            if (i % 3 != 1) continue;
-            var speed = 0.30 + (1.0 - absS) * 0.12;
-            var phase = (timeSec * speed + i * 0.19) % 1.0;
-            const double segLen = 0.14;
-            var headU = phase;
-            var tailU = Math.Max(0.0, phase - segLen);
-            if (headU > 0.08 && tailU < 0.98)
+    private static void DrawBundleGlint(DrawingContext dc, BundleStrand strand, int index, double timeSec)
+    {
+        var headU = (timeSec * strand.GlintSpeed + index * 0.19) % 1.0;
+        var tailU = Math.Max(0.0, headU - 0.14);
+        if (headU <= 0.08 || tailU >= 0.98) return;
+
+        Point PointAt(double u) => EvalBundle(strand.Start, strand.FirstControl, strand.SecondControl,
+            strand.Waist, strand.ThirdControl, strand.FourthControl, strand.End, u);
+
+        var edgeFade = Math.Clamp(Math.Min((headU - 0.08) / 0.15, (1.0 - headU) / 0.18), 0.0, 1.0);
+        var ptTail = PointAt(tailU);
+        var ptHead = PointAt(headU);
+        var glintBrush = new LinearGradientBrush
+        {
+            MappingMode = BrushMappingMode.Absolute,
+            StartPoint = ptTail,
+            EndPoint = ptHead
+        };
+        glintBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0xA0, 0x79, 0x3C), 0.0));
+        glintBrush.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(0xD8 * edgeFade), 0x9B, 0x73, 0x34), 1.0));
+        glintBrush.Freeze();
+
+        var glintPen = new Pen(glintBrush, strand.Pen.Thickness + 0.45)
+        {
+            StartLineCap = PenLineCap.Round,
+            EndLineCap = PenLineCap.Round
+        };
+        glintPen.Freeze();
+
+        var glintGeo = new StreamGeometry();
+        using (var ggc = glintGeo.Open())
+        {
+            ggc.BeginFigure(ptTail, isFilled: false, isClosed: false);
+            const int segSteps = 8;
+            for (var k = 1; k <= segSteps; k++)
             {
-                var edgeFade = Math.Clamp(Math.Min((headU - 0.08) / 0.15, (1.0 - headU) / 0.18), 0.0, 1.0);
-                var ptTail = EvalBundle(p0, c1, c2, pw, c3, c4, p3, tailU);
-                var ptHead = EvalBundle(p0, c1, c2, pw, c3, c4, p3, headU);
-
-                var glintBrush = new LinearGradientBrush
-                {
-                    MappingMode = BrushMappingMode.Absolute,
-                    StartPoint = ptTail,
-                    EndPoint = ptHead
-                };
-                glintBrush.GradientStops.Add(new GradientStop(Color.FromArgb(0x00, 0xA0, 0x79, 0x3C), 0.0));
-                glintBrush.GradientStops.Add(new GradientStop(Color.FromArgb((byte)(0xD8 * edgeFade), 0x9B, 0x73, 0x34), 1.0));
-                glintBrush.Freeze();
-
-                var glintPen = new Pen(glintBrush, strokeWidth + 0.45)
-                {
-                    StartLineCap = PenLineCap.Round,
-                    EndLineCap = PenLineCap.Round
-                };
-                glintPen.Freeze();
-
-                var glintGeo = new StreamGeometry();
-                using (var ggc = glintGeo.Open())
-                {
-                    ggc.BeginFigure(ptTail, isFilled: false, isClosed: false);
-                    const int segSteps = 8;
-                    for (var k = 1; k <= segSteps; k++)
-                    {
-                        var u = tailU + (headU - tailU) * (k / (double)segSteps);
-                        ggc.LineTo(EvalBundle(p0, c1, c2, pw, c3, c4, p3, u), isStroked: true, isSmoothJoin: true);
-                    }
-                }
-                glintGeo.Freeze();
-                dc.DrawGeometry(null, glintPen, glintGeo);
-
-                var tipBrush = new SolidColorBrush(Color.FromArgb((byte)(0xDF * edgeFade), 0x92, 0x6C, 0x30));
-                tipBrush.Freeze();
-                dc.DrawEllipse(tipBrush, null, ptHead, 1.35, 1.35);
+                var u = tailU + (headU - tailU) * (k / (double)segSteps);
+                ggc.LineTo(PointAt(u), isStroked: true, isSmoothJoin: true);
             }
         }
+        glintGeo.Freeze();
+        dc.DrawGeometry(null, glintPen, glintGeo);
+
+        var tipBrush = new SolidColorBrush(Color.FromArgb((byte)(0xDF * edgeFade), 0x92, 0x6C, 0x30));
+        tipBrush.Freeze();
+        dc.DrawEllipse(tipBrush, null, ptHead, 1.35, 1.35);
     }
 
     private bool MatchesPlanetNode(MonitorSelection sel, PlanetNode p) =>
@@ -1697,12 +1750,22 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             uuu * p0.Y + 3.0 * uu * t * p1.Y + 3.0 * u * tt * p2.Y + ttt * p3.Y);
     }
 
-    private static void DrawCenteredText(DrawingContext dc, string text, Typeface typeface, double size,
+    private void DrawCenteredText(DrawingContext dc, string text, Typeface typeface, double size,
         Brush brush, double cx, double cy, double dpi)
     {
         if (string.IsNullOrEmpty(text)) return;
-        var ft = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-            typeface, size, brush, dpi);
+        var culture = CultureInfo.CurrentUICulture;
+        var canCache = brush.IsFrozen && text.Length <= MaximumCachedLabelLength;
+        var key = new LabelKey(text, typeface, size, brush, dpi, culture);
+        if (!canCache || !_labels.TryGetValue(key, out var ft))
+        {
+            ft = new FormattedText(text, culture, FlowDirection.LeftToRight, typeface, size, brush, dpi);
+            if (canCache)
+            {
+                if (_labels.Count >= MaximumCachedLabels) _labels.Clear();
+                _labels.Add(key, ft);
+            }
+        }
         dc.DrawText(ft, new Point(cx - ft.Width * 0.5, cy - ft.Height * 0.5));
     }
 

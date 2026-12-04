@@ -55,9 +55,22 @@ public sealed partial class ModelMonitorCanvas
 
     private void OnOrbitSystemParametersChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName != nameof(SystemParameters.ClientAreaAnimation)) return;
-        if (Dispatcher.CheckAccess()) RefreshOrbitAnimationPreference();
-        else if (!Dispatcher.HasShutdownStarted) _ = Dispatcher.InvokeAsync(RefreshOrbitAnimationPreference);
+        Action? refresh = e.PropertyName switch
+        {
+            nameof(SystemParameters.ClientAreaAnimation) => RefreshOrbitAnimationPreference,
+            nameof(SystemParameters.UxThemeName) or nameof(SystemParameters.UxThemeColor) or
+                nameof(SystemParameters.HighContrast) or nameof(SystemParameters.WindowGlassColor) => RefreshOrbitTheme,
+            _ => null
+        };
+        if (refresh is null) return;
+        if (Dispatcher.CheckAccess()) refresh();
+        else if (!Dispatcher.HasShutdownStarted) _ = Dispatcher.InvokeAsync(refresh);
+    }
+
+    private void RefreshOrbitTheme()
+    {
+        ClearDrawingCaches();
+        InvalidateVisual();
     }
 
     private void RefreshOrbitAnimationPreference()
@@ -71,6 +84,7 @@ public sealed partial class ModelMonitorCanvas
         _orbitCanvasLoaded = false;
         _materialPlan?.Cancel();
         SystemParameters.StaticPropertyChanged -= OnOrbitSystemParametersChanged;
+        ClearDrawingCaches();
         if (_renderWindow is { } window)
         {
             window.Activated -= OnRenderWindowChanged;

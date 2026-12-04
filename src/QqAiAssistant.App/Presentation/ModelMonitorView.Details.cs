@@ -18,6 +18,7 @@ internal partial class ModelMonitorView
 
     private readonly List<DetailPane> _detailPanes = [];
     private readonly HashSet<Border> _retiringDetailSurfaces = [];
+    private readonly Dictionary<Border, DetailClip> _detailClips = [];
     private DetailPane? _activeDetailPane;
     // Material details use the previous planet as a fallback for their return button.
     private MonitorSelection _detailNavigationContext = new(MonitorSelectionKind.Planet, Planet: ModelPlanetKind.Academic);
@@ -26,6 +27,8 @@ internal partial class ModelMonitorView
     {
         public Rect Bounds { get; set; } = Rect.Empty;
     }
+
+    private sealed record DetailClip(Size Size, Rect[] Obstructions);
 
     internal bool HasAcademicSource => _academicSource is not null;
     internal bool InspectorBusy => _busy;
@@ -239,22 +242,41 @@ internal partial class ModelMonitorView
 
     private void UpdateDetailClips()
     {
-        var footprints = _detailPanes.Select(pane => OrbitCanvas.GetDetailAnchor(pane.View.Selection).Footprint).ToArray();
+        var count = _detailPanes.Count;
+        Span<Rect> footprints = count <= 16 ? stackalloc Rect[count] : new Rect[count];
+        Span<Rect> intersections = count <= 16 ? stackalloc Rect[count] : new Rect[count];
+        for (var i = 0; i < count; i++)
+            footprints[i] = OrbitCanvas.GetDetailAnchor(_detailPanes[i].View.Selection).Footprint;
+
         // Retiring panes stay in the host while they fade and must also clear the open anchors.
         foreach (Border surface in OrbitDetailHost.Children)
         {
             if (surface.Visibility != Visibility.Visible) continue;
             var bounds = new Rect(Canvas.GetLeft(surface), Canvas.GetTop(surface), surface.Width, surface.Height);
-            Geometry? remaining = null;
+            var obstructionCount = 0;
             foreach (var footprint in footprints)
             {
                 var obstruction = Rect.Intersect(bounds, footprint);
                 if (obstruction.IsEmpty || obstruction.Width == 0 || obstruction.Height == 0) continue;
                 obstruction.Offset(-bounds.Left, -bounds.Top);
-                remaining ??= new RectangleGeometry(new Rect(bounds.Size));
-                remaining = Geometry.Combine(remaining, new RectangleGeometry(obstruction), GeometryCombineMode.Exclude, null);
+                intersections[obstructionCount++] = obstruction;
             }
-            if (surface.Clip != remaining) surface.Clip = remaining;
+            if (obstructionCount == 0)
+            {
+                if (_detailClips.Remove(surface)) surface.Clip = null;
+                continue;
+            }
+
+            var obstructions = intersections[..obstructionCount];
+            if (_detailClips.TryGetValue(surface, out var previous) && previous.Size == bounds.Size &&
+                obstructions.SequenceEqual(previous.Obstructions)) continue;
+
+            Geometry remaining = new RectangleGeometry(new Rect(bounds.Size));
+            foreach (var obstruction in obstructions)
+                remaining = Geometry.Combine(remaining, new RectangleGeometry(obstruction), GeometryCombineMode.Exclude, null);
+            remaining.Freeze();
+            surface.Clip = remaining;
+            _detailClips[surface] = new(bounds.Size, obstructions.ToArray());
         }
     }
 
@@ -294,6 +316,7 @@ internal partial class ModelMonitorView
         if (_detailPanes.Count == 0) DetachOrbitLayout();
         if (!animate)
         {
+            _detailClips.Remove(pane.Surface);
             OrbitDetailHost.Children.Remove(pane.Surface);
             return;
         }
@@ -303,6 +326,7 @@ internal partial class ModelMonitorView
         Animate(pane.Surface, OpacityProperty, pane.Surface.Opacity, 0, () =>
         {
             if (!_retiringDetailSurfaces.Remove(pane.Surface)) return;
+            _detailClips.Remove(pane.Surface);
             OrbitDetailHost.Children.Remove(pane.Surface);
             UpdateOpenDetailTargets();
         });
@@ -312,6 +336,7 @@ internal partial class ModelMonitorView
     {
         _detailPanes.Clear();
         _retiringDetailSurfaces.Clear();
+        _detailClips.Clear();
         _activeDetailPane = null;
         UpdateOpenDetailTargets();
         DetachOrbitLayout();
