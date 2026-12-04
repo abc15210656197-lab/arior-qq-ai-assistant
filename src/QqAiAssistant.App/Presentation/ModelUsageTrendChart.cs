@@ -206,11 +206,8 @@ public sealed class ModelUsageTrendChart : FrameworkElement
                 var yOk = padT + plotH - okH;
                 if (okH > 0)
                     dc.DrawRoundedRectangle(UncachedBrush, null, new Rect(barX, yOk, barW, okH), 3, 3);
-                if (failed > 0)
-                {
-                    var h = Math.Max(3, failH);
-                    dc.DrawRoundedRectangle(FailedBrush, null, new Rect(barX, Math.Max(padT, yOk - h), barW, h), 2, 2);
-                }
+                if (failH > 0)
+                    dc.DrawRoundedRectangle(FailedBrush, null, new Rect(barX, yOk - failH, barW, failH), 2, 2);
             }
             else if (b.TotalTokens > 0)
             {
@@ -219,12 +216,11 @@ public sealed class ModelUsageTrendChart : FrameworkElement
                 var hO = (b.OutputTokens / maxVal) * plotH;
                 var yU = padT + plotH - hU;
                 var yC = yU - hC;
-                var outH = b.OutputTokens > 0 ? Math.Max(2.5, hO) : 0;
-                var yO = Math.Max(padT, yC - outH);
+                var yO = yC - hO;
 
                 if (hU > 0) dc.DrawRoundedRectangle(UncachedBrush, null, new Rect(barX, yU, barW, hU), 2.5, 2.5);
                 if (hC > 0) dc.DrawRectangle(CachedBrush, null, new Rect(barX, yC, barW, hC));
-                if (outH > 0) dc.DrawRoundedRectangle(OutputBrush, null, new Rect(barX, yO, barW, outH), 2, 2);
+                if (hO > 0) dc.DrawRoundedRectangle(OutputBrush, null, new Rect(barX, yO, barW, hO), 2, 2);
             }
 
             // Subtle incident dot at top of column when there were failures/cancellations

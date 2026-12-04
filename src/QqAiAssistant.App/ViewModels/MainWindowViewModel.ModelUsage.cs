@@ -461,6 +461,7 @@ public sealed partial class MainWindowViewModel
                 ? $"未命中输入：{b.UncachedInputTokens:N0}"
                 : $"模型输入：{b.InputTokens:N0}（未区分缓存）";
             var tip = $"{b.Label} · {b.Calls:N0} 次调用{failSuffix}\n" +
+                      "按调用结果记录时间统计（北京时间）\n" +
                       $"{inputLine}\n" +
                       $"{cacheLine}\n" +
                       $"模型输出：{b.OutputTokens:N0}\n" +
