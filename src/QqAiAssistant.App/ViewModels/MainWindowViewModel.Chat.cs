@@ -348,7 +348,8 @@ public sealed partial class MainWindowViewModel
         ObservableCollection<AcademicChatReferenceChip>? referencedAcademicItems = null,
         bool isAcademicChatContext = false, ObservableCollection<KnowledgeChatProposalViewModel>? knowledgeProposals = null,
         IReadOnlyList<AttachedDocumentViewModel>? questionImages = null, bool allowScopedHistory = true,
-        FullReadAiResult? fullRead = null, CodexCliScopedMedia.AnswerSourceMap? sourceMap = null)
+        FullReadAiResult? fullRead = null, CodexCliScopedMedia.AnswerSourceMap? sourceMap = null,
+        ChatHistoryAcademicImport? academicImport = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (generation.HasValue) _chatScopeManager!.GetActive(generation.Value);
@@ -383,6 +384,7 @@ public sealed partial class MainWindowViewModel
             AcademicScopeRecorded = isAcademicChatContext,
             AcademicScope = isAcademicChatContext ? _chatScopeManager?.GetCurrent()?.Scope : null,
             AcademicProposals = academicProposals,
+            AcademicImport = academicImport,
             QuestionImages = questionImages ?? [],
             KnowledgeProposals = knowledgeProposals,
             ReferencedAcademicItems = referencedAcademicItems,

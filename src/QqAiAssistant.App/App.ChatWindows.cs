@@ -114,7 +114,7 @@ public partial class App
                 ReferenceEquals(entry, _workspaceReturnThread) || entry.OpeningSessionId is not null || !entry.Preparation.IsCompleted ||
                 !viewModel.HasStartedChat || viewModel.HasActiveQuestion || viewModel.IsAiBusy || viewModel.HasAttachments ||
                 viewModel.IsStorageManagementBusy || viewModel.IsFileLibraryBusy || viewModel.HasSharedChatMaterialUse ||
-                !viewModel.ChatHistorySaveTask.IsCompleted) continue;
+                viewModel.HasPendingAcademicProposalCommit || !viewModel.ChatHistorySaveTask.IsCompleted) continue;
             _chatThreads.Remove(entry);
             viewModel.PropertyChanged -= OnChatThreadStateChanged;
             viewModel.HistorySessions.CollectionChanged -= OnChatHistorySessionsChanged;

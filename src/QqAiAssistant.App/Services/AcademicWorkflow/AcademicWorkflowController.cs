@@ -1512,11 +1512,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     internal async Task<AcademicItem> ApplyChatImportProposalAsync(AcademicChatImportProposal proposal,
         AcademicItemDisposition targetDisposition, string? modelId = null,
-        string? rawModelOutput = null, string? contextSummary = null)
+        string? rawModelOutput = null, string? contextSummary = null, string? expectedAccount = null)
     {
         AcademicItem? saved = null;
         await ChangeAsync(store =>
         {
+            if (expectedAccount is not null && _account != expectedAccount)
+                throw new InvalidOperationException("QQ 账号已变化，请重新打开录入对话。");
             saved = store.ApplyChatImportProposal(proposal, targetDisposition, DateTimeOffset.UtcNow, modelId, rawModelOutput, contextSummary);
         }).ConfigureAwait(false);
         return saved!;

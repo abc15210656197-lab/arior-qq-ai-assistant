@@ -87,9 +87,10 @@ public sealed partial class EncryptedMessageArchive
             // These older tables have no separately persisted byte counters. Unknown is
             // explicit, never a fabricated zero or an uninterruptible full-body scan.
             var chats = _connection.Query("""
-                SELECT count(*),coalesce(sum(t.payload_bytes+coalesce(p.payload_bytes,0)),0)
+                SELECT count(*),coalesce(sum(t.payload_bytes+coalesce(p.payload_bytes,0)+coalesce(a.payload_bytes,0)),0)
                 FROM chat_turns t JOIN chat_sessions s ON s.session_id=t.session_id
-                LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence WHERE s.account_id=?
+                LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence
+                LEFT JOIN chat_turn_academic a ON a.turn_sequence=t.sequence WHERE s.account_id=?
                 """, accountId)[0];
             var parsedUnits = ParseLong(_connection.Query("SELECT count(*) FROM attachment_units u JOIN attachments a ON a.id=u.attachment_id WHERE a.account_id=?", accountId)[0][0]!);
             token.ThrowIfCancellationRequested();
@@ -283,9 +284,10 @@ public sealed partial class EncryptedMessageArchive
         // Source-reference membership is part of the exact preview, not only the final count.
         foreach (var source in protectedSources.Order(StringComparer.Ordinal)) Add([source]);
         var chatRows = chats ? _connection.Query("""
-            SELECT s.session_id,s.updated_ticks,count(t.sequence),coalesce(sum(t.payload_bytes+coalesce(p.payload_bytes,0)),0)
+            SELECT s.session_id,s.updated_ticks,count(t.sequence),coalesce(sum(t.payload_bytes+coalesce(p.payload_bytes,0)+coalesce(a.payload_bytes,0)),0)
             FROM chat_sessions s LEFT JOIN chat_turns t ON t.session_id=s.session_id
             LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence
+            LEFT JOIN chat_turn_academic a ON a.turn_sequence=t.sequence
             WHERE s.account_id=? AND s.updated_ticks<? AND (? IS NULL OR s.session_id<>?)
             GROUP BY s.session_id ORDER BY s.session_id
             """,
@@ -295,8 +297,9 @@ public sealed partial class EncryptedMessageArchive
             token.ThrowIfCancellationRequested(); Add(row); bytes += ParseLong(row[3]!);
             // Hash locally to distinguish same-length edited answers. No payload enters a plan or UI.
             foreach (var turn in _connection.Query("""
-                SELECT t.sequence,t.turn_id,t.payload,p.payload FROM chat_turns t
-                LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence WHERE t.session_id=? ORDER BY t.sequence
+                SELECT t.sequence,t.turn_id,t.payload,p.payload,a.payload FROM chat_turns t
+                LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence
+                LEFT JOIN chat_turn_academic a ON a.turn_sequence=t.sequence WHERE t.session_id=? ORDER BY t.sequence
                 """, row[0]!))
             {
                 token.ThrowIfCancellationRequested();

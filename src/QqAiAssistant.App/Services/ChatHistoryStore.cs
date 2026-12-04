@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using QqAiAssistant.App.Presentation;
+using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Authorization;
@@ -87,10 +88,40 @@ public sealed record ChatHistoryTurn(string TurnId, string Question, string Answ
     // Stored beside the version-1 turn payload so installed older clients can still read history.
     [JsonIgnore]
     internal ChatHistoryFullReadProgress? FullReadProgress { get; init; }
+    [JsonIgnore]
+    internal ChatHistoryAcademicImport? AcademicImport { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public FullReadAnswerDraft? AnswerDraft { get; init; }
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReviewFeedback { get; init; }
+}
+
+internal enum ChatHistoryAcademicProposalStatus { Pending, Dismissed, SavedPending, SavedHeld, Updated }
+
+internal sealed record ChatHistoryAcademicProposal(AcademicChatImportProposal Proposal,
+    ChatHistoryAcademicProposalStatus Status = ChatHistoryAcademicProposalStatus.Pending,
+    string? SavedItemId = null, string? SavedItemTitle = null);
+
+internal sealed record ChatHistoryAcademicReference(string ItemId, string Title);
+
+internal sealed record ChatHistoryAcademicImport(string ModelId, string? RawModelOutput, string? ContextSummary,
+    ChatHistoryAcademicProposal[] Proposals, ChatHistoryAcademicReference[] References)
+{
+    internal bool IsValid() =>
+        !string.IsNullOrWhiteSpace(ModelId) && ModelId.Length <= 256 &&
+        (RawModelOutput is null || RawModelOutput.Length <= AcademicProcessingLedgerBuilder.MaximumRawOutputLength + 80) &&
+        (ContextSummary is null || ContextSummary.Length <= AcademicProcessingLedgerBuilder.MaximumContextSummaryLength + 80) &&
+        Proposals is { Length: > 0 and <= AcademicChatImportService.MaximumProposalsPerReply } &&
+        References is { Length: <= 8 } &&
+        References.All(item => item is not null && !string.IsNullOrWhiteSpace(item.ItemId) && item.Title is not null) &&
+        Proposals.All(item => item is { Proposal: { } proposal } && Enum.IsDefined(item.Status) &&
+            !string.IsNullOrWhiteSpace(proposal.Id) && !string.IsNullOrWhiteSpace(proposal.Title) &&
+            proposal.Evidence is not null && Enum.IsDefined(proposal.Action) && Enum.IsDefined(proposal.Kind) &&
+            (proposal.Action != AcademicChatProposalAction.Update || !string.IsNullOrWhiteSpace(proposal.TargetItemId)) &&
+            (item.Status is ChatHistoryAcademicProposalStatus.Pending or ChatHistoryAcademicProposalStatus.Dismissed
+                ? item.SavedItemId is null && item.SavedItemTitle is null
+                : !string.IsNullOrWhiteSpace(item.SavedItemId) && item.SavedItemTitle is not null)) &&
+        Proposals.Select(item => item.Proposal.Id).Distinct(StringComparer.Ordinal).Count() == Proposals.Length;
 }
 
 public sealed record ChatHistoryMediaScope(string[] AttachmentIds, bool QqImages, bool QqFiles)
@@ -154,7 +185,7 @@ public sealed class EncryptedArchiveChatHistoryStore(EncryptedMessageArchive arc
         var page = _archive.ReadChatHistoryTurns(AccountId, sessionId, beforeSequence, count);
         return new(page.Turns.Select(item =>
         {
-            var turn = ChatHistoryCodec.Decode(item.Payload, AccountId, item.ProgressPayload);
+            var turn = ChatHistoryCodec.Decode(item.Payload, AccountId, item.ProgressPayload, item.AcademicPayload);
             if (turn.TurnId != item.TurnId) throw new InvalidDataException("Chat turn identity mismatch.");
             return turn;
         }).ToArray(), page.OlderSequence);
@@ -163,7 +194,7 @@ public sealed class EncryptedArchiveChatHistoryStore(EncryptedMessageArchive arc
     {
         var (payload, progress) = ChatHistoryCodec.EncodeWithProgress(turn, AccountId);
         _archive.SaveChatHistoryTurn(AccountId, session.SessionId, session.Title, session.CreatedAtUtc,
-            session.UpdatedAtUtc, turn.TurnId, payload, progress);
+            session.UpdatedAtUtc, turn.TurnId, payload, progress, ChatHistoryCodec.EncodeAcademic(turn));
     }
 }
 
@@ -238,7 +269,16 @@ internal static class ChatHistoryCodec
             throw new InvalidDataException("Chat history turn exceeds its storage budget.");
         return json;
     }
-    internal static ChatHistoryTurn Decode(string json, string accountId, string? progressPayload = null)
+    internal static string? EncodeAcademic(ChatHistoryTurn turn)
+    {
+        if (turn.AcademicImport is not { } academic) return null;
+        if (!turn.IsAcademicChatContext || turn.Status != ChatHistoryTurnStatus.Completed || !academic.IsValid())
+            throw new InvalidDataException("Invalid chat history academic proposals.");
+        return JsonSerializer.Serialize(academic, Options);
+    }
+
+    internal static ChatHistoryTurn Decode(string json, string accountId, string? progressPayload = null,
+        string? academicPayload = null)
     {
         if (Encoding.UTF8.GetByteCount(json) > EncryptedMessageArchive.MaximumChatTurnBytes)
             throw new InvalidDataException("Chat history turn exceeds its read budget.");
@@ -246,7 +286,24 @@ internal static class ChatHistoryCodec
         if (envelope.SchemaVersion != 1 || envelope.Turn is null) throw new InvalidDataException("Unsupported chat history version.");
         var turn = envelope.Turn;
         Validate(turn, accountId);
-        return DropInvalidAnswerDraft(turn with { FullReadProgress = DecodeProgress(progressPayload, turn.Status) });
+        return DropInvalidAnswerDraft(turn with
+        {
+            FullReadProgress = DecodeProgress(progressPayload, turn.Status),
+            AcademicImport = DecodeAcademic(academicPayload, turn)
+        });
+    }
+
+    private static ChatHistoryAcademicImport? DecodeAcademic(string? payload, ChatHistoryTurn turn)
+    {
+        if (payload is null || !turn.IsAcademicChatContext || turn.Status != ChatHistoryTurnStatus.Completed ||
+            Encoding.UTF8.GetByteCount(payload) > EncryptedMessageArchive.MaximumChatTurnBytes)
+            return null;
+        try
+        {
+            var academic = JsonSerializer.Deserialize<ChatHistoryAcademicImport>(payload, Options);
+            return academic?.IsValid() == true ? academic : null;
+        }
+        catch (Exception error) when (error is JsonException or ArgumentException) { return null; }
     }
 
     private static ChatHistoryFullReadProgress? DecodeProgress(string? payload, ChatHistoryTurnStatus status)

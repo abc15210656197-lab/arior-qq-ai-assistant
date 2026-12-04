@@ -1,5 +1,6 @@
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.App.Tests.Services;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Search.Authorization;
 using QqAiAssistant.Search.Catalog;
@@ -31,6 +32,48 @@ public sealed class PersistentChatHistoryTests
         scope ?? ChatHistoryScope.Capture("10001", new QueryScope(["synthetic-group"], Start, Start.AddDays(1))),
         Start.AddSeconds(number), Start.AddSeconds(number + 1), TimeSpan.FromSeconds(1).Ticks,
         new AiTokenUsage(10, 5, 15), 1, 1, ChatHistoryTurnStatus.Completed);
+
+    [Fact]
+    public async Task ReopeningAcademicTurnRestoresCardOrderReferencesAndResolutionWithoutSending()
+    {
+        var store = new FakeStore();
+        var session = store.Seed([Turn() with
+        {
+            Scope = null,
+            IsAcademicChatContext = true,
+            AcademicImport = ChatHistoryCodecTests.AcademicImport()
+        }]);
+        using (var vm = Create())
+        {
+            vm.ConfigureChatHistory(store);
+            await vm.HistoryRefreshTask;
+            vm.SelectedHistorySession = session;
+            await OpenHistoryAsync(vm);
+            var turn = Assert.Single(vm.ChatTurns);
+            var proposals = Assert.IsType<System.Collections.ObjectModel.ObservableCollection<AcademicChatProposalViewModel>>(
+                turn.AcademicProposals);
+            Assert.Equal(["合成考试", "合成问卷"], proposals.Select(card => card.Title));
+            Assert.Equal(["mentioned-item", "saved-item"], turn.ReferencedAcademicItems!.Select(chip => chip.ItemId));
+            Assert.True(proposals[0].IsPending);
+            Assert.Equal("✓ 已存入待确认", proposals[1].StatusText);
+            Assert.False(proposals[1].DismissCommand.CanExecute(null));
+            Assert.Equal(0, store.Writes);
+            proposals[0].DismissCommand.Execute(null);
+            await vm.ChatHistorySaveTask;
+            Assert.Equal(ChatHistoryAcademicProposalStatus.Dismissed,
+                Assert.Single(store.AllTurns).AcademicImport!.Proposals[0].Status);
+        }
+
+        using var reopened = Create();
+        reopened.ConfigureChatHistory(store);
+        await reopened.HistoryRefreshTask;
+        reopened.SelectedHistorySession = session;
+        await OpenHistoryAsync(reopened);
+        var cards = Assert.Single(reopened.ChatTurns).AcademicProposals!;
+        Assert.Equal("已放弃", cards[0].StatusText);
+        Assert.All(cards, card => Assert.False(card.IsPending));
+        Assert.Equal(1, store.Writes);
+    }
 
     [Fact]
     public async Task StartupKeepsANewChatAndAnExplicitHistoryOpenRestoresPagesWithoutDeletingAnything()

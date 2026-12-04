@@ -45,6 +45,7 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
     internal bool AcademicScopeRecorded { get; init; }
     internal QqAiAssistant.Search.Authorization.QueryScope? AcademicScope { get; init; }
     public ObservableCollection<AcademicChatProposalViewModel>? AcademicProposals { get; init; }
+    internal ChatHistoryAcademicImport? AcademicImport { get; init; }
     public bool HasAcademicProposals => AcademicProposals is { Count: > 0 };
     public ObservableCollection<KnowledgeChatProposalViewModel>? KnowledgeProposals { get; init; }
     public bool HasKnowledgeProposals => KnowledgeProposals is { Count: > 0 };

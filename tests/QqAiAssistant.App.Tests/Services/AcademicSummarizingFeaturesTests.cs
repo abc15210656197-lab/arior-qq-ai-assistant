@@ -13,6 +13,22 @@ public sealed class AcademicSummarizingFeaturesTests
     private static readonly DateTimeOffset BaseTime = new(2026, 11, 21, 10, 0, 0, TimeSpan.Zero);
 
     [Fact]
+    public void RetryingConfirmedProposalKeepsOneAcademicItemAndOneProcessingRun()
+    {
+        using var fixture = new TestArchive();
+        var store = fixture.Open();
+        var proposal = new AcademicChatImportProposal("prop-" + Guid.NewGuid().ToString("N"),
+            AcademicChatProposalAction.Create, null, null, AcademicItemKind.Task, "合成待办", null,
+            null, null, null, null, null, "合成原材料", null);
+        var first = store.ApplyChatImportProposal(proposal, AcademicItemDisposition.Pending, BaseTime);
+        var retry = store.ApplyChatImportProposal(proposal, AcademicItemDisposition.Held, BaseTime.AddMinutes(1));
+        Assert.Equal(first.Id, retry.Id);
+        Assert.Equal(AcademicItemDisposition.Pending, retry.GetDisposition());
+        Assert.Single(store.Snapshot().Items);
+        Assert.Single(store.ReadProcessingLedger());
+    }
+
+    [Fact]
     public void ScreenshotImportKeepsTheCitedClockWhenTheDateIsUncertain()
     {
         using var fixture = new TestArchive();

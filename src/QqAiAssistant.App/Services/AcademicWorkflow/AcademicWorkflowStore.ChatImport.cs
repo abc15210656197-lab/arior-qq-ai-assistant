@@ -13,6 +13,21 @@ public sealed partial class AcademicWorkflowStore
 
         lock (_sync)
         {
+            // A replay after the academic save succeeded but the chat status save did not must not apply twice.
+            var operationId = proposal.Id is { Length: 37 } id && id.StartsWith("prop-", StringComparison.Ordinal) &&
+                Guid.TryParseExact(id[5..], "N", out _) ? id[5..] : null;
+            var runId = operationId is null ? "run-" + NewId()[..12] : "run-chat-" + operationId;
+            if (operationId is not null)
+            {
+                var resultId = proposal.Action == AcademicChatProposalAction.Update ? proposal.TargetItemId : operationId;
+                var priorResult = _state.Items.FirstOrDefault(item => item.Id == resultId);
+                if (priorResult is not null && (proposal.Action == AcademicChatProposalAction.Create ||
+                    _state.ProcessingLedger?.Any(run => run.Id == runId) == true))
+                    return CopyItem(priorResult);
+                if (_state.ProcessingLedger?.Any(run => run.Id == runId) == true)
+                    throw new InvalidOperationException("这条预览已确认，对应事项已不存在。");
+            }
+
             AcademicItem saved;
             AcademicItem[] nextItems;
             AcademicProcessingEntryOutcome ledgerOutcome;
@@ -168,7 +183,7 @@ public sealed partial class AcademicWorkflowStore
                 }
 
                 saved = new AcademicItem(
-                    NewId(),
+                    operationId ?? NewId(),
                     candidate,
                     targetDisposition == AcademicItemDisposition.Held ? AcademicItemStatus.Active : AcademicItemStatus.Review,
                     [],
@@ -196,7 +211,7 @@ public sealed partial class AcademicWorkflowStore
                     : targetDisposition == AcademicItemDisposition.Held ? "通过对话框确认并直接挂起。" : "通过对话框确认存入待确认。",
                 [saved.Value.DisplayTitle ?? saved.Value.Title]);
             var ledgerRun = new AcademicProcessingRunRecord(
-                "run-" + NewId()[..12],
+                runId,
                 now.ToUniversalTime(),
                 now.ToUniversalTime(),
                 AcademicProcessingRunMode.ChatImport,

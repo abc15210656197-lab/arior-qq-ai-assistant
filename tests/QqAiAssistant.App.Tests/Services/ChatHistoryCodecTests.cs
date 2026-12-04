@@ -1,4 +1,5 @@
 using QqAiAssistant.App.Services;
+using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Core.Storage;
 using QqAiAssistant.Platform.Windows.Storage;
@@ -17,6 +18,72 @@ public sealed class ChatHistoryCodecTests
         ChatHistoryScope.Capture(account, new QueryScope(["synthetic-group"], Start, Start.AddDays(1))),
         Start.AddSeconds(number), Start.AddSeconds(number + 1), TimeSpan.FromSeconds(1).Ticks,
         new AiTokenUsage(10, 5, 15), 1, 1, ChatHistoryTurnStatus.Completed);
+
+    [Fact]
+    public void AcademicProposalsUseEncryptedCompanionWithoutChangingLegacyTurnPayload()
+    {
+        const string account = "10001";
+        var root = Path.Combine(@"D:\QQ-AI-Assistant\Temp\chat-history-codec-tests", Guid.NewGuid().ToString("N"));
+        var database = Path.Combine(root, "history.db");
+        ManagedPathGuard.ValidateExistingPathChain(FixedRuntimeLayout.CreateProduction(), root);
+        Directory.CreateDirectory(root);
+        var key = RandomNumberGenerator.GetBytes(32);
+        var session = new ChatHistorySession(Guid.NewGuid().ToString("N"), "Synthetic history", Start, Start.AddMinutes(1), 1);
+        var turn = Turn() with { Scope = null, IsAcademicChatContext = true, AcademicImport = AcademicImport() };
+        try
+        {
+            using (var archive = EncryptedMessageArchive.OpenForTests(database, key))
+            {
+                archive.BindAccount(account);
+                var store = new EncryptedArchiveChatHistoryStore(archive);
+                store.SaveTurn(session, turn);
+                var row = Assert.Single(archive.ReadChatHistoryTurns(account, session.SessionId).Turns);
+                Assert.Equal(ChatHistoryCodec.Encode(turn with { AcademicImport = null }, account), row.Payload);
+                Assert.Null(ChatHistoryCodec.Decode(row.Payload, account).AcademicImport);
+                Assert.NotNull(row.AcademicPayload);
+                Assert.Equal(turn.Answer, ChatHistoryCodec.Decode(row.Payload, account,
+                    academicPayload: "{\"modelId\":14}").Answer);
+            }
+            using (var archive = EncryptedMessageArchive.OpenForTests(database, key))
+            {
+                archive.BindAccount(account);
+                var store = new EncryptedArchiveChatHistoryStore(archive);
+                var saved = Assert.Single(store.ReadTurns(session.SessionId).Turns);
+                Assert.Equal(turn.AcademicImport!.Proposals, saved.AcademicImport!.Proposals);
+                Assert.Equal(turn.AcademicImport.References, saved.AcademicImport.References);
+                Assert.Equal(turn.AcademicImport.RawModelOutput, saved.AcademicImport.RawModelOutput);
+
+                var proposals = saved.AcademicImport.Proposals.ToArray();
+                proposals[0] = proposals[0] with { Status = ChatHistoryAcademicProposalStatus.Dismissed };
+                store.SaveTurn(session, saved with { AcademicImport = saved.AcademicImport with { Proposals = proposals } });
+                var updated = Assert.Single(store.ReadTurns(session.SessionId).Turns);
+                Assert.Equal(proposals, updated.AcademicImport!.Proposals);
+
+                archive.SaveChatHistoryTurn(account, session.SessionId, session.Title, session.CreatedAtUtc,
+                    session.UpdatedAtUtc, updated.TurnId, ChatHistoryCodec.Encode(updated with { Answer = "Edited text" }, account));
+                var edited = Assert.Single(store.ReadTurns(session.SessionId).Turns);
+                Assert.Equal("Edited text", edited.Answer);
+                Assert.Null(edited.AcademicImport);
+            }
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
+    internal static ChatHistoryAcademicImport AcademicImport()
+    {
+        var exam = new AcademicChatImportProposal("prop-" + Guid.NewGuid().ToString("N"),
+            AcademicChatProposalAction.Create, null, null, AcademicItemKind.Task, "合成考试", "合成课程",
+            new DateOnly(2027, 1, 25), new TimeOnly(15, 0), null, null, "核对考试安排", "原材料摘录", null)
+            { UserSpecifiedTime = true };
+        var questionnaire = exam with
+        {
+            Id = "prop-" + Guid.NewGuid().ToString("N"), Title = "合成问卷", Date = null, Time = null,
+            Details = "面向尚未填写的同学", UserSpecifiedTime = false
+        };
+        return new("synthetic-model", "synthetic raw output", "synthetic context",
+            [new(exam), new(questionnaire, ChatHistoryAcademicProposalStatus.SavedPending, "saved-item", "合成问卷")],
+            [new("mentioned-item", "合成参考事项")]);
+    }
 
     [Fact]
     public void CompletedTurnRoundTripPreservesQuestionAnswerScopeTokenTimeAndSources()

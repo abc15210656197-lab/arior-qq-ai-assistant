@@ -83,18 +83,26 @@ public sealed class AcademicChatProposalViewModel : ObservableObject
 {
     private readonly Func<AcademicChatImportProposal, AcademicItemDisposition, Task<AcademicItem>> _commit;
     private readonly Action<AcademicItem>? _onCommitted;
+    private readonly Func<bool> _canCommit;
     private bool _busy;
     private string _statusText = string.Empty;
     private bool _resolved;
+    internal event Action? ResolutionChanged;
 
     internal AcademicChatProposalViewModel(
         AcademicChatImportProposal proposal,
         Func<AcademicChatImportProposal, AcademicItemDisposition, Task<AcademicItem>> commit,
-        Action<AcademicItem>? onCommitted = null)
+        Action<AcademicItem>? onCommitted = null,
+        ChatHistoryAcademicProposal? savedState = null,
+        Func<bool>? canCommit = null)
     {
         Proposal = proposal;
         _commit = commit;
         _onCommitted = onCommitted;
+        _canCommit = canCommit ?? (() => true);
+        SavedState = savedState ?? new ChatHistoryAcademicProposal(proposal);
+        _resolved = SavedState.Status != ChatHistoryAcademicProposalStatus.Pending;
+        _statusText = ResolutionLabel(SavedState.Status, proposal, proposal.TargetDisposition);
         ActionBadge = proposal.Action == AcademicChatProposalAction.Update
             ? (proposal.PlaceOnCalendar ? "修改并挂载周历"
                 : proposal.TargetDisposition == AcademicItemDisposition.Held ? "修改并挂起"
@@ -132,29 +140,29 @@ public sealed class AcademicChatProposalViewModel : ObservableObject
         Details = proposal.Details ?? string.Empty;
         ChangeSummary = proposal.ChangeSummary ?? string.Empty;
 
-        SaveToPendingCommand = new AsyncRelayCommand(() => CommitAsync(AcademicItemDisposition.Pending, "✓ 已存入待确认"),
-            () => !_busy && !_resolved && IsCreate);
-        SaveToHeldCommand = new AsyncRelayCommand(() => CommitAsync(AcademicItemDisposition.Held,
-                proposal.PlaceOnCalendar ? "✓ 已挂起并挂载到周历" : "✓ 已直接挂起"),
-            () => !_busy && !_resolved && IsCreate);
-        ApplyUpdateCommand = new AsyncRelayCommand(() => CommitAsync(
+        SaveToPendingCommand = new AsyncRelayCommand(() => PendingCommit = CommitAsync(AcademicItemDisposition.Pending),
+            () => !_busy && !_resolved && IsCreate && _canCommit());
+        SaveToHeldCommand = new AsyncRelayCommand(() => PendingCommit = CommitAsync(AcademicItemDisposition.Held),
+            () => !_busy && !_resolved && IsCreate && _canCommit());
+        ApplyUpdateCommand = new AsyncRelayCommand(() => PendingCommit = CommitAsync(
                 proposal.TargetDisposition is AcademicItemDisposition.Held or AcademicItemDisposition.Pending
                     ? proposal.TargetDisposition.Value
-                    : AcademicItemDisposition.Pending,
-                proposal.PlaceOnCalendar ? "✓ 已更新并挂载到周历"
-                    : proposal.TargetDisposition == AcademicItemDisposition.Held ? "✓ 已更新并挂起"
-                    : "✓ 已更新原事项"),
-            () => !_busy && !_resolved && IsUpdate);
+                    : AcademicItemDisposition.Pending),
+            () => !_busy && !_resolved && IsUpdate && _canCommit());
         DismissCommand = new RelayCommand(() =>
         {
             if (_busy || _resolved) return;
             _resolved = true;
-            StatusText = "已放弃";
+            SavedState = new(Proposal, ChatHistoryAcademicProposalStatus.Dismissed);
+            StatusText = ResolutionLabel(SavedState.Status, Proposal, null);
+            ResolutionChanged?.Invoke();
             NotifyState();
         }, () => !_busy && !_resolved);
     }
 
     internal AcademicChatImportProposal Proposal { get; }
+    internal ChatHistoryAcademicProposal SavedState { get; private set; }
+    internal Task PendingCommit { get; private set; } = Task.CompletedTask;
     public string ActionBadge { get; }
     public string ApplyUpdateLabel { get; }
     public string SaveToHeldLabel { get; }
@@ -179,17 +187,23 @@ public sealed class AcademicChatProposalViewModel : ObservableObject
     public AsyncRelayCommand ApplyUpdateCommand { get; }
     public RelayCommand DismissCommand { get; }
 
-    private async Task CommitAsync(AcademicItemDisposition target, string doneText)
+    private async Task CommitAsync(AcademicItemDisposition target)
     {
-        if (_busy || _resolved) return;
+        if (_busy || _resolved || !_canCommit()) return;
         _busy = true;
         StatusText = "正在保存…";
         NotifyState();
         try
         {
             var saved = await _commit(Proposal, target);
+            var disposition = saved.GetDisposition();
+            var status = IsUpdate ? ChatHistoryAcademicProposalStatus.Updated
+                : disposition == AcademicItemDisposition.Held ? ChatHistoryAcademicProposalStatus.SavedHeld
+                : ChatHistoryAcademicProposalStatus.SavedPending;
             _resolved = true;
-            StatusText = doneText;
+            SavedState = new(Proposal, status, saved.Id, saved.Value.DisplayTitle ?? saved.Value.Title);
+            StatusText = ResolutionLabel(status, Proposal, disposition);
+            ResolutionChanged?.Invoke();
             _onCommitted?.Invoke(saved);
         }
         catch (Exception error)
@@ -202,6 +216,17 @@ public sealed class AcademicChatProposalViewModel : ObservableObject
             NotifyState();
         }
     }
+
+    private static string ResolutionLabel(ChatHistoryAcademicProposalStatus status, AcademicChatImportProposal proposal,
+        AcademicItemDisposition? disposition) => status switch
+    {
+        ChatHistoryAcademicProposalStatus.Dismissed => "已放弃",
+        ChatHistoryAcademicProposalStatus.SavedPending => "✓ 已存入待确认",
+        ChatHistoryAcademicProposalStatus.SavedHeld => proposal.PlaceOnCalendar ? "✓ 已挂起并挂载到周历" : "✓ 已直接挂起",
+        ChatHistoryAcademicProposalStatus.Updated => proposal.PlaceOnCalendar ? "✓ 已更新并挂载到周历"
+            : disposition == AcademicItemDisposition.Held ? "✓ 已更新并挂起" : "✓ 已更新原事项",
+        _ => string.Empty
+    };
 
     private void NotifyState()
     {
@@ -850,11 +875,12 @@ public sealed partial class MainWindowViewModel
 
             var referencedChips = new ObservableCollection<AcademicChatReferenceChip>(
                 mentionedItems.Select(item => CreateAcademicReferenceChip(item.Id, item.Value.DisplayTitle ?? item.Value.Title)));
+            var account = _chatHistoryStore?.AccountId;
             var proposalViewModels = new ObservableCollection<AcademicChatProposalViewModel>(
                 parsed.Proposals.Select(p => new AcademicChatProposalViewModel(
                     p,
                     (proposal, targetDisposition) => workflow.ApplyChatImportProposalAsync(
-                        proposal, targetDisposition, importModel, parsed.RawModelOutput, parsed.ContextSummary),
+                        proposal, targetDisposition, importModel, parsed.RawModelOutput, parsed.ContextSummary, account),
                     saved =>
                     {
                         var title = saved.Value.DisplayTitle ?? saved.Value.Title;
@@ -871,7 +897,11 @@ public sealed partial class MainWindowViewModel
             AddChatTurn(displayQuestion, $"{importModel} · {importEffortLabel} · 事项录入", null, token,
                 mediaScope: new ChatHistoryMediaScope(capturedAttachments.Select(item => item.Id).ToArray(), false, false),
                 includeInModelContext: false, academicProposals: proposalViewModels,
-                referencedAcademicItems: referencedChips, isAcademicChatContext: true, questionImages: questionImages);
+                referencedAcademicItems: referencedChips, isAcademicChatContext: true, questionImages: questionImages,
+                academicImport: proposalViewModels.Count == 0 ? null : new(
+                    importModel, parsed.RawModelOutput, parsed.ContextSummary,
+                    proposalViewModels.Select(card => card.SavedState).ToArray(),
+                    referencedChips.Select(chip => new ChatHistoryAcademicReference(chip.ItemId, chip.Title)).ToArray()));
         }
         finally
         {

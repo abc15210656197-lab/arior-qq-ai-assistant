@@ -232,7 +232,7 @@ internal static class AcademicChatImportService
                 : null;
 
             proposals.Add(new AcademicChatImportProposal(
-                "prop-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture)[..10],
+                "prop-" + Guid.NewGuid().ToString("N", CultureInfo.InvariantCulture),
                 action,
                 target?.Id,
                 target is null ? null : target.Value.DisplayTitle ?? target.Value.Title,

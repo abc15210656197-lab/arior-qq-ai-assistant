@@ -9,6 +9,7 @@ public sealed record ArchiveChatSession(string SessionId, string Title, DateTime
 public sealed record ArchiveChatTurn(long Sequence, string TurnId, string Payload)
 {
     public string? ProgressPayload { get; init; }
+    public string? AcademicPayload { get; init; }
 }
 public sealed record ArchiveChatTurnPage(IReadOnlyList<ArchiveChatTurn> Turns, long? OlderSequence);
 
@@ -33,6 +34,13 @@ public sealed partial class EncryptedMessageArchive
         _connection.Execute("CREATE TABLE IF NOT EXISTS chat_turns(sequence INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL REFERENCES chat_sessions(session_id), turn_id TEXT NOT NULL, payload TEXT NOT NULL, payload_bytes INTEGER NOT NULL, UNIQUE(session_id,turn_id))");
         _connection.Execute("CREATE INDEX IF NOT EXISTS chat_turns_session_sequence ON chat_turns(session_id,sequence DESC)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS chat_turn_progress(turn_sequence INTEGER PRIMARY KEY REFERENCES chat_turns(sequence) ON DELETE CASCADE, payload TEXT NOT NULL, payload_bytes INTEGER NOT NULL)");
+        _connection.Execute("CREATE TABLE IF NOT EXISTS chat_turn_academic(turn_sequence INTEGER PRIMARY KEY REFERENCES chat_turns(sequence) ON DELETE CASCADE, payload TEXT NOT NULL, payload_bytes INTEGER NOT NULL)");
+        _connection.Execute("""
+            CREATE TRIGGER IF NOT EXISTS chat_turn_academic_invalidate AFTER UPDATE OF payload ON chat_turns
+            BEGIN
+                DELETE FROM chat_turn_academic WHERE turn_sequence=OLD.sequence;
+            END
+            """);
         // An older client can update the original turn without writing a corresponding progress record.
         _connection.Execute("""
             CREATE TRIGGER IF NOT EXISTS chat_turn_progress_invalidate AFTER UPDATE OF payload ON chat_turns
@@ -48,7 +56,8 @@ public sealed partial class EncryptedMessageArchive
         SaveChatHistoryTurn(accountId, sessionId, title, createdAtUtc, updatedAtUtc, turnId, payload, progressPayload: null);
 
     public void SaveChatHistoryTurn(string accountId, string sessionId, string title,
-        DateTimeOffset createdAtUtc, DateTimeOffset updatedAtUtc, string turnId, string payload, string? progressPayload)
+        DateTimeOffset createdAtUtc, DateTimeOffset updatedAtUtc, string turnId, string payload, string? progressPayload,
+        string? academicPayload = null)
     {
         accountId = ConversationRef.RequireQqId(accountId, nameof(accountId));
         ValidateChatId(sessionId); ValidateChatId(turnId);
@@ -57,11 +66,14 @@ public sealed partial class EncryptedMessageArchive
             throw new ArgumentException("Invalid chat history metadata.");
         var bytes = Encoding.UTF8.GetByteCount(payload);
         var progressBytes = progressPayload is null ? 0 : Encoding.UTF8.GetByteCount(progressPayload);
-        if (progressBytes > MaximumChatTurnProgressBytes || bytes > MaximumChatTurnBytes - progressBytes)
+        var academicBytes = academicPayload is null ? 0 : Encoding.UTF8.GetByteCount(academicPayload);
+        if (progressBytes > MaximumChatTurnProgressBytes ||
+            (long)bytes + progressBytes + academicBytes > MaximumChatTurnBytes)
             throw new ArgumentException("Chat history turn exceeds its storage limit.");
         EnsureChatHistoryObject(payload);
         if (progressPayload is not null) EnsureChatHistoryObject(progressPayload);
-        var totalBytes = bytes + progressBytes;
+        if (academicPayload is not null) EnsureChatHistoryObject(academicPayload);
+        var totalBytes = bytes + progressBytes + academicBytes;
         Write(totalBytes * 3L + 65536, () =>
         {
             lock (_sync)
@@ -74,11 +86,14 @@ public sealed partial class EncryptedMessageArchive
                     if (prior is not null && (prior[0] != accountId || ParseLong(prior[1]!) != createdAtUtc.UtcTicks))
                         throw new InvalidDataException("Chat history identity does not match.");
                     var oldBytes = _connection.Query("""
-                        SELECT t.payload_bytes+coalesce(p.payload_bytes,0) FROM chat_turns t
-                        LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence WHERE t.session_id=? AND t.turn_id=?
+                        SELECT t.payload_bytes+coalesce(p.payload_bytes,0)+coalesce(a.payload_bytes,0) FROM chat_turns t
+                        LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence
+                        LEFT JOIN chat_turn_academic a ON a.turn_sequence=t.sequence
+                        WHERE t.session_id=? AND t.turn_id=?
                         """, sessionId, turnId).FirstOrDefault();
                     var totals = _connection.Query("""
                         SELECT count(*),coalesce(sum(payload_bytes),0)+(SELECT coalesce(sum(payload_bytes),0) FROM chat_turn_progress)
+                            +(SELECT coalesce(sum(payload_bytes),0) FROM chat_turn_academic)
                         FROM chat_turns
                         """)[0];
                     if ((oldBytes is null && ParseLong(totals[0]!) >= 100_000) ||
@@ -94,6 +109,12 @@ public sealed partial class EncryptedMessageArchive
                             INSERT INTO chat_turn_progress(turn_sequence,payload,payload_bytes)
                             SELECT sequence,?,? FROM chat_turns WHERE session_id=? AND turn_id=?
                             """, progressPayload, progressBytes, sessionId, turnId);
+                    if (academicPayload is not null)
+                        _connection.Execute("""
+                            INSERT INTO chat_turn_academic(turn_sequence,payload,payload_bytes)
+                            SELECT sequence,?,? FROM chat_turns WHERE session_id=? AND turn_id=?
+                            ON CONFLICT(turn_sequence) DO UPDATE SET payload=excluded.payload,payload_bytes=excluded.payload_bytes
+                            """, academicPayload, academicBytes, sessionId, turnId);
                     _connection.Execute("COMMIT");
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }
@@ -126,8 +147,10 @@ public sealed partial class EncryptedMessageArchive
             if (owner is null || owner[0] != accountId) throw new InvalidDataException("Chat history session is unavailable.");
             var rows = _connection.Query("""
                 SELECT t.sequence,t.turn_id,t.payload_bytes,length(CAST(t.payload AS BLOB)),
-                    coalesce(p.payload_bytes,0),coalesce(length(CAST(p.payload AS BLOB)),0)
+                    coalesce(p.payload_bytes,0),coalesce(length(CAST(p.payload AS BLOB)),0),
+                    coalesce(a.payload_bytes,0),coalesce(length(CAST(a.payload AS BLOB)),0)
                 FROM chat_turns t LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence
+                LEFT JOIN chat_turn_academic a ON a.turn_sequence=t.sequence
                 WHERE t.session_id=? AND t.sequence<? ORDER BY t.sequence DESC LIMIT ?
                 """, sessionId, beforeSequence ?? long.MaxValue, count + 1);
             if (rows.Any(row => ParseLong(row[2]!) is < 1 or > MaximumChatTurnBytes || row[2] != row[3]))
@@ -141,14 +164,19 @@ public sealed partial class EncryptedMessageArchive
                 var hasProgress = long.TryParse(row[4], out var progressBytes) &&
                     progressBytes is > 0 and <= MaximumChatTurnProgressBytes &&
                     row[4] == row[5] && bytes <= MaximumChatTurnBytes - progressBytes;
-                var totalBytes = bytes + (hasProgress ? progressBytes : 0);
+                var hasAcademic = long.TryParse(row[6], out var academicBytes) &&
+                    academicBytes > 0 && row[6] == row[7] && academicBytes <= MaximumChatTurnBytes - bytes -
+                    (hasProgress ? progressBytes : 0);
+                var totalBytes = bytes + (hasProgress ? progressBytes : 0) + (hasAcademic ? academicBytes : 0);
                 if (pageBytes + totalBytes > 32L * 1024 * 1024) break;
                 var sequence = ParseLong(row[0]!);
                 var payloads = _connection.Query("""
-                    SELECT t.payload,CASE WHEN ? THEN p.payload END FROM chat_turns t
-                    LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence WHERE t.sequence=?
-                    """, hasProgress ? 1 : 0, sequence)[0];
-                selected.Add(new ArchiveChatTurn(sequence, row[1]!, payloads[0]!) { ProgressPayload = payloads[1] });
+                    SELECT t.payload,CASE WHEN ? THEN p.payload END,CASE WHEN ? THEN a.payload END FROM chat_turns t
+                    LEFT JOIN chat_turn_progress p ON p.turn_sequence=t.sequence
+                    LEFT JOIN chat_turn_academic a ON a.turn_sequence=t.sequence WHERE t.sequence=?
+                    """, hasProgress ? 1 : 0, hasAcademic ? 1 : 0, sequence)[0];
+                selected.Add(new ArchiveChatTurn(sequence, row[1]!, payloads[0]!)
+                { ProgressPayload = payloads[1], AcademicPayload = payloads[2] });
                 pageBytes += totalBytes;
             }
             selected.Reverse();

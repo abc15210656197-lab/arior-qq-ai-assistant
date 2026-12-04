@@ -34,6 +34,13 @@ public sealed partial class MainWindowViewModel
     public AsyncRelayCommand LoadMoreHistorySessionsCommand { get; private set; } = null!;
     public AsyncRelayCommand LoadOlderChatTurnsCommand { get; private set; } = null!;
     public Task ChatHistorySaveTask { get; private set; } = Task.CompletedTask;
+    internal bool HasPendingAcademicProposalCommit => PendingAcademicProposalCommits().Any();
+
+    private IEnumerable<Task> PendingAcademicProposalCommits() => ChatTurns
+        .Where(turn => turn.AcademicProposals is not null)
+        .SelectMany(turn => turn.AcademicProposals!)
+        .Select(card => card.PendingCommit)
+        .Where(task => !task.IsCompleted);
     public Task HistoryRefreshTask { get; private set; } = Task.CompletedTask;
     public string ChatHistoryStatus { get => _historyStatus; private set => SetProperty(ref _historyStatus, value); }
     public string ConversationContextNotice { get => _conversationContextNotice; private set => SetProperty(ref _conversationContextNotice, value); }
@@ -157,6 +164,7 @@ public sealed partial class MainWindowViewModel
     {
         _historyDraining = true;
         _historyReadVersion++;
+        await Task.WhenAll(PendingAcademicProposalCommits());
         _aiOperation?.Cancel();
         await MarkPendingChatTurnInterruptedAsync();
         while (true)
@@ -311,7 +319,19 @@ public sealed partial class MainWindowViewModel
         _currentHistorySession = session;
         _pendingHistoryTurn = null;
         if (_chatHistoryStore is null) return;
+        TrackAcademicProposalChanges(session, turn);
         ChatHistorySaveTask = PersistChatTurnAsync(session, ToStoredTurn(turn));
+    }
+
+    private void TrackAcademicProposalChanges(ChatHistorySession session, ChatTurnViewModel turn)
+    {
+        if (_chatHistoryStore is not { } store || turn.AcademicImport is null || turn.AcademicProposals is null) return;
+        foreach (var card in turn.AcademicProposals)
+            card.ResolutionChanged += () =>
+            {
+                if (_disposed || !ReferenceEquals(_chatHistoryStore, store)) return;
+                ChatHistorySaveTask = PersistChatTurnAsync(session, ToStoredTurn(turn), updateSessionList: false);
+            };
     }
 
     private static ChatHistoryTurn ToStoredTurn(ChatTurnViewModel turn)
@@ -326,6 +346,8 @@ public sealed partial class MainWindowViewModel
             MediaReceipt = turn.MediaReceipt,
             PublicWebSources = turn.PublicWebSources,
             IsAcademicChatContext = turn.IsAcademicChatContext,
+            AcademicImport = turn.AcademicImport is { } academic && turn.AcademicProposals is { } cards
+                ? academic with { Proposals = cards.Select(card => card.SavedState).ToArray() } : null,
             ContextScope = turn.ContextScope,
             ProcessingSteps = turn.ProcessingSteps is { Count: > 0 } steps ? steps.ToArray() : null,
             FullReadProgress = turn.FullReadProgress,
@@ -345,7 +367,7 @@ public sealed partial class MainWindowViewModel
         SetWorkspaceNotice(limitReached ? limitText : HistorySaveFailure + " 请检查 D 盘后重试；没有输出敏感数据。");
     }
 
-    private async Task PersistChatTurnAsync(ChatHistorySession session, ChatHistoryTurn turn)
+    private async Task PersistChatTurnAsync(ChatHistorySession session, ChatHistoryTurn turn, bool updateSessionList = true)
     {
         var store = _chatHistoryStore;
         if (store is null) return;
@@ -356,6 +378,7 @@ public sealed partial class MainWindowViewModel
             if (_disposed || !ReferenceEquals(store, _chatHistoryStore)) return;
             ChatHistoryLastSaveSucceeded = true;
             ChatHistoryStatus = "对话已加密保存在 D 盘；不会自动重发。";
+            if (!updateSessionList) return;
             var existing = HistorySessions.FirstOrDefault(item => item.SessionId == session.SessionId);
             if (existing is not null) HistorySessions.Remove(existing);
             HistorySessions.Insert(0, session);
@@ -430,6 +453,7 @@ public sealed partial class MainWindowViewModel
         var version = ++_historyReadVersion;
         try
         {
+            await ChatHistorySaveTask;
             var page = await Task.Run(() => store.ReadTurns(session.SessionId, count: HistoryPageSize));
             if (_disposed || _aiBusy || IsStorageManagementBusy || version != _historyReadVersion || !ReferenceEquals(store, _chatHistoryStore)) return;
             _currentHistorySession = session;
@@ -440,7 +464,7 @@ public sealed partial class MainWindowViewModel
             ResetScopeAppendSession();
             InvalidateLocalAiAnswer();
             ChatTurns.Clear();
-            foreach (var turn in page.Turns) ChatTurns.Add(ToViewModel(turn));
+            foreach (var turn in page.Turns) ChatTurns.Add(ToViewModel(session, turn));
             _finishingHistoryOpen = true;
             try { IsHistoryVisible = false; }
             finally { _finishingHistoryOpen = false; }
@@ -463,12 +487,40 @@ public sealed partial class MainWindowViewModel
             var page = await Task.Run(() => store.ReadTurns(session.SessionId, before, HistoryPageSize));
             if (_disposed || _aiBusy || IsStorageManagementBusy || version != _historyReadVersion || _currentHistorySession?.SessionId != session.SessionId) return;
             foreach (var turn in page.Turns.Reverse())
-                if (ChatTurns.All(item => item.TurnId != turn.TurnId)) ChatTurns.Insert(0, ToViewModel(turn));
+                if (ChatTurns.All(item => item.TurnId != turn.TurnId)) ChatTurns.Insert(0, ToViewModel(session, turn));
             _olderHistorySequence = page.OlderSequence;
             ChatHistoryStatus = $"当前已加载 {ChatTurns.Count} 条问答；其余仍保存在加密历史中。";
         }
         catch { if (!_disposed) { ChatHistoryStatus = "更早对话未能读取；当前回答保留。"; SetWorkspaceNotice(ChatHistoryStatus); } }
         RefreshHistoryCommands();
+    }
+
+    private ChatTurnViewModel ToViewModel(ChatHistorySession session, ChatHistoryTurn turn)
+    {
+        var view = ToViewModel(turn);
+        if (turn.AcademicImport is not { } academic) return view;
+        var store = _chatHistoryStore;
+        var references = new ObservableCollection<AcademicChatReferenceChip>(
+            academic.References.Select(reference => CreateAcademicReferenceChip(reference.ItemId, reference.Title)));
+        void AddSavedReference(string id, string title)
+        {
+            if (references.All(chip => chip.ItemId != id)) references.Add(CreateAcademicReferenceChip(id, title));
+        }
+
+        var cards = new ObservableCollection<AcademicChatProposalViewModel>();
+        foreach (var state in academic.Proposals)
+        {
+            cards.Add(new AcademicChatProposalViewModel(state.Proposal, (proposal, disposition) =>
+                    _academicFeedback!.ApplyChatImportProposalAsync(
+                        proposal, disposition, academic.ModelId, academic.RawModelOutput, academic.ContextSummary, store!.AccountId),
+                item => AddSavedReference(item.Id, item.Value.DisplayTitle ?? item.Value.Title), state,
+                canCommit: () => !_disposed && !_historyDraining && !IsStorageManagementBusy &&
+                    store is not null && ReferenceEquals(store, _chatHistoryStore) && _academicFeedback is not null));
+            if (state.SavedItemId is { } id && state.SavedItemTitle is { } title) AddSavedReference(id, title);
+        }
+        view = view with { AcademicImport = academic, AcademicProposals = cards, ReferencedAcademicItems = references };
+        TrackAcademicProposalChanges(session, view);
+        return view;
     }
 
     private static ChatTurnViewModel ToViewModel(ChatHistoryTurn turn) => new(turn.Question,
