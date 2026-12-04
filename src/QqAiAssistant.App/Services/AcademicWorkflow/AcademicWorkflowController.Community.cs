@@ -203,7 +203,8 @@ internal sealed partial class AcademicWorkflowController
                     for (var index = 0; index < preparedBatch.Count; index++)
                         preparedBatch[index] = preparedBatch[index] with
                             { ReadsWebLinks = ReadingOptionsFor(preparedBatch[index].Source).ReadWebLinks };
-                    await AttachMediaAsync(account, authorizedFrom, preparedBatch, token, _communityMediaReadAhead).ConfigureAwait(false);
+                    await AttachMediaAsync(account, authorizedFrom, preparedBatch, token, _communityMediaReadAhead,
+                        supportsImages: selectedProvider is null || ApiConnection.SupportsImages).ConfigureAwait(false);
                     var originalTranscript = retryReading.Transcript.Concat(matched).ToArray();
                     if (retryReading.UnpreparedSuffix(matched, preparedBatch.Count) is { } deferred)
                     {
@@ -431,7 +432,8 @@ internal sealed partial class AcademicWorkflowController
                     for (var index = 0; index < preparedBatch.Count; index++)
                         preparedBatch[index] = preparedBatch[index] with
                             { ReadsWebLinks = ReadingOptionsFor(preparedBatch[index].Source).ReadWebLinks };
-                    await AttachMediaAsync(account, authorizedFrom, preparedBatch, token, _communityMediaReadAhead).ConfigureAwait(false);
+                    await AttachMediaAsync(account, authorizedFrom, preparedBatch, token, _communityMediaReadAhead,
+                        supportsImages: selectedProvider is null || ApiConnection.SupportsImages).ConfigureAwait(false);
                     if (reading.UnpreparedSuffix(batch, preparedBatch.Count) is { } deferred)
                     {
                         pendingBatches.Push(deferred);

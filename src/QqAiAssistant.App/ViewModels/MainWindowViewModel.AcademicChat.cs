@@ -757,33 +757,28 @@ public sealed partial class MainWindowViewModel
         SetAiStage("正在解析为学业事项预览");
         AiLoadingDetail = "只生成待确认预览卡片，点击确认前不会改动日程。";
         if (ensureRuntime is not null) await ensureRuntime(token);
+        var resolvedImport = ResolveChatRoleTarget(_chatAcademicImportModelSetting, client, model, reasoningEffort, isRouting: false);
+        var importClient = resolvedImport.Client;
+        var importModel = resolvedImport.ModelId;
+        var importReasoningEffort = resolvedImport.ReasoningEffort;
+        var importEffortLabel = resolvedImport.EffortLabel;
 
-        var attachedImageIds = capturedAttachments.Where(item => AttachmentWorkspace.IsImageFormat(item.Format))
-            .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         IReadOnlyList<HarnessImageAsset> imageAssets = [];
         try
         {
-            if (attachedImageIds.Count > 0)
+            if (capturedAttachments.Count > 0)
             {
-                SetAiStage("正在读取附加图片", ChatLocalPreparation.PreparingAttachments);
-                EnterAiLoadingStep("academic_images", AiLoadingStepKind.Media,
-                    $"正在读取 {attachedImageIds.Count} 张附加图片…", $"已读取 {attachedImageIds.Count} 张附加图片");
-                if (_prepareHarnessImages is null)
-                    throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
-                imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
-                CompleteAiLoadingStep("academic_images");
-                SetAiStage("正在解析为学业事项预览");
-            }
-
-            IReadOnlyList<AiEvidence> attachmentEvidence = [];
-            if (capturedAttachments.Count > 0 && capturedWorkspace is not null)
-            {
-                SetAiStage("正在读取附加文档内容");
+                SetAiStage("正在读取附加材料", ChatLocalPreparation.PreparingAttachments);
                 EnterAiLoadingStep("academic_docs", AiLoadingStepKind.Media,
-                    "正在读取附加文档内容…", "已读取附加文档内容");
-                attachmentEvidence = await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, capturedWorkspace, token);
-                CompleteAiLoadingStep("academic_docs");
+                    "正在读取附加材料…", "已读取附加材料");
             }
+            var inputs = await PrepareSelectedAttachmentInputsAsync(capturedAttachments, capturedWorkspace,
+                importClient, importModel, streamPdfPages: false, token);
+            imageAssets = inputs.Images;
+            var attachmentEvidence = inputs.Evidence;
+            if (inputs.StreamedFiles.Count > 0)
+                throw new LocalAiException("attachment_requires_full_read", "所选大文件须通过全量总结逐批读取。");
+            if (capturedAttachments.Count > 0) CompleteAiLoadingStep("academic_docs");
             // Group-chat messages an answer was built on, each with its own citation (group, time, sender).
             if (archiveEvidence is { Count: > 0 }) attachmentEvidence = [.. archiveEvidence, .. attachmentEvidence];
 
@@ -831,11 +826,6 @@ public sealed partial class MainWindowViewModel
             }
 
             var workspaceMemory = await Task.Run(ReadWorkspaceMemoryForQuestion, token);
-            var resolvedImport = ResolveChatRoleTarget(_chatAcademicImportModelSetting, client, model, reasoningEffort, isRouting: false);
-            var importClient = resolvedImport.Client;
-            var importModel = resolvedImport.ModelId;
-            var importReasoningEffort = resolvedImport.ReasoningEffort;
-            var importEffortLabel = resolvedImport.EffortLabel;
             SetAiStage("正在整理学业事项预览卡片");
             EnterAiLoadingStep("academic_parse", AiLoadingStepKind.Arrange,
                 "正在提取并生成待确认预览卡片…", "已生成学业事项预览卡片",
@@ -876,6 +866,7 @@ public sealed partial class MainWindowViewModel
             AiEvidenceNotice = proposalViewModels.Count > 0
                 ? $"对话随手录入 · 已生成 {proposalViewModels.Count} 张预览卡片（请核对后点击确认入账）"
                 : "对话随手录入 · 未识别出需入账的学业事项";
+            AppendSelectedAttachmentNotices(inputs);
             AiRuntimeStatus = "预览卡片已生成，确认后才会写入学业日程。";
             AddChatTurn(displayQuestion, $"{importModel} · {importEffortLabel} · 事项录入", null, token,
                 mediaScope: new ChatHistoryMediaScope(capturedAttachments.Select(item => item.Id).ToArray(), false, false),
@@ -958,7 +949,7 @@ public sealed partial class MainWindowViewModel
         };
     }
 
-    private async Task AskMentionedItemsOnlyAsync(string question, IReadOnlyList<AcademicItem> mentionedItems,
+    private async Task AskWithExplicitInputsOnlyAsync(string question, IReadOnlyList<AcademicItem> mentionedItems,
         IReadOnlyList<AttachmentDocumentInfo> capturedAttachments, CancellationToken token,
         IReadOnlyList<AttachedDocumentViewModel>? questionImages = null, AiQuestionBudgetLedger? budget = null)
     {
@@ -971,36 +962,22 @@ public sealed partial class MainWindowViewModel
         var version = _aiOperationVersion;
 
         if (ensureRuntime is not null) await ensureRuntime(token);
-        var attachedImageIds = capturedAttachments.Where(item => AttachmentWorkspace.IsImageFormat(item.Format))
-            .Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         IReadOnlyList<HarnessImageAsset> imageAssets = [];
         var answerStage = mentionedItems.Count > 0 ? "正在结合 @ 提及的事项回答" : "正在结合附加材料回答";
         try
         {
-            if (attachedImageIds.Count > 0)
-            {
-                SetAiStage("正在读取附加图片", ChatLocalPreparation.PreparingAttachments);
-                if (_prepareHarnessImages is null)
-                    throw new LocalAiException("image_reader_unavailable", "图片读取器尚未就绪，附加图片未发送。");
-                imageAssets = await _prepareHarnessImages(attachedImageIds.ToArray(), token);
-                if (imageAssets.Count != attachedImageIds.Count || !attachedImageIds.SetEquals(imageAssets.Select(image => image.Id)))
-                    throw new LocalAiException("image_reader_unavailable", "附加图片未能全部读取，本次问题未发送。");
-                SetAiStage(answerStage);
-            }
-            IReadOnlyList<AiEvidence> attachmentEvidence = capturedAttachments.Count > 0 && _attachmentWorkspace is not null
-                ? await ReadCapturedAttachmentEvidenceAsync(capturedAttachments, _attachmentWorkspace, token)
-                : [];
+            if (capturedAttachments.Count > 0) SetAiStage("正在读取附加材料", ChatLocalPreparation.PreparingAttachments);
+            var inputs = await PrepareSelectedAttachmentInputsAsync(capturedAttachments, _attachmentWorkspace,
+                client, model, streamPdfPages: false, token);
+            imageAssets = inputs.Images;
+            if (inputs.StreamedFiles.Count > 0)
+                throw new LocalAiException("attachment_requires_full_read", "所选大文件须通过全量总结逐批读取。");
 
             var evidence = BuildMentionedItemEvidence(mentionedItems, sourceDetails: null, sourceScope: null);
             var seenIds = new HashSet<string>(evidence.Select(e => e.MessageId), StringComparer.Ordinal);
-            foreach (var item in attachmentEvidence)
+            foreach (var item in inputs.Evidence)
             {
                 if (seenIds.Add(item.MessageId)) evidence.Add(item);
-            }
-            foreach (var img in imageAssets)
-            {
-                if (seenIds.Add(img.SourceEvidenceId))
-                    evidence.Add(new AiEvidence(img.SourceEvidenceId, "用户附加的图片，请结合原图内容回答。", "用户附加图片"));
             }
 
             budget ??= IsAiBudgetConfigured ? new(CaptureAiBudgetSettings(), request => LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request)) : null;
@@ -1037,11 +1014,11 @@ public sealed partial class MainWindowViewModel
                 }
             });
             var mediaScope = new ChatHistoryMediaScope(capturedAttachments.Select(item => item.Id).ToArray(), false, false);
-            var attachedTextUnits = capturedAttachments.Where(item => !AttachmentWorkspace.IsImageFormat(item.Format) && !item.IsStatusOnly)
-                .Sum(item => item.UnitCount);
+            var attachedTextUnits = inputs.Evidence.Count(IsAttachedDocumentText);
             ChatHistoryMediaReceipt? receipt = null;
             var response = await CompleteExplicitInputsAsync(client, request, imageAssets, budget, token, progress,
-                (session, delivered) => receipt = CaptureMediaReceipt(session, imageAssets, mediaScope, attachedTextUnits, delivered));
+                (session, delivered) => receipt = CaptureMediaReceipt(session, imageAssets, mediaScope, attachedTextUnits,
+                    delivered, explicitPdfPageIds: inputs.PdfPageImageIds));
             if (response.Status != AiCompletionStatus.Completed || string.IsNullOrWhiteSpace(response.Answer))
                 throw new LocalAiException("incomplete", "回答未完整返回，可恢复问题后重试。");
             if (budget is null) RecordAdditionalModelUsage(response.Usage);
@@ -1050,6 +1027,7 @@ public sealed partial class MainWindowViewModel
             AiEvidenceNotice = mentionedItems.Count > 0
                 ? $"基于 @ 提及的 {mentionedItems.Count} 条学业事项回答（未读取额外 QQ 归档）。"
                 : "基于用户附加的图片或文件回答（未读取额外 QQ 归档）。";
+            AppendSelectedAttachmentNotices(inputs);
             AiRuntimeStatus = "回答已完成。";
             var referencedChips = mentionedItems.Count == 0
                 ? null
@@ -1079,6 +1057,7 @@ public sealed partial class MainWindowViewModel
             await client.GetModelsAsync(token);
         }
         if (client is CodexCliAiClient direct && images.Count > 0) client = direct.WithImages(images);
+        foreach (var image in images) image.VerifySource?.Invoke(token);
         request = request with { MaximumOutputTokens = budget?.Settings.MaximumOutputTokens ?? request.MaximumOutputTokens };
         if (client is not IHarnessQuestionLifecycle lifecycle)
         {

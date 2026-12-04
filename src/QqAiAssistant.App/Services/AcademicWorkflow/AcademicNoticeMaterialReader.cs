@@ -173,6 +173,8 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
     {
         try
         {
+            // Linked web images reach both consumers as text only. Even a page with a body can put its only
+            // schedule in a poster, so a cache miss still requires poster OCR to provide quotable evidence.
             // Cache text by normalized image URL and apply the current article's title on each read.
             var recognized = await _images.ReadAsync(image.AbsoluteUri, ReadImageTextAsync,
                 static result => result.Text.Length > 0, token).ConfigureAwait(false);

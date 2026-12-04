@@ -133,7 +133,7 @@ public sealed class AttachmentWorkflowTests
     }
 
     [Fact]
-    public async Task UnreadableSelectedPictureReportsTheLocalFailureWithoutCallingAModel()
+    public async Task TextOnlyModelDoesNotSendAnImageStatusAsRecognizedText()
     {
         var start = DateTimeOffset.Parse("2026-10-26T00:00:00Z");
         var store = new Store();
@@ -145,8 +145,9 @@ public sealed class AttachmentWorkflowTests
             aiEvidenceBuilder: new LocalAiEvidenceBuilder(session.ScopeManager, store),
             fullReadAiService: new FullReadAiService(client, new FullReadPlanner(session.ScopeManager, store)));
         model.SyncBeforeAsk = false;
-        model.ConfigureAttachmentWorkspace(new Workspace { Info = new(new string('B', 64), "合成图.png", "png", 1, 4, true, "") });
-        model.ConfigureHarnessImagePreparation((_, _) => throw new AttachmentReadException("image_unavailable", "SECRET_PATH"));
+        model.ConfigureAttachmentWorkspace(new Workspace
+            { Info = new(new string('B', 64), "合成图.png", "png", 1, 0, true, "", IsStatusOnly: true) });
+        model.ConfigureHarnessImagePreparation((_, _) => throw new InvalidOperationException("Text-only provider does not prepare image pixels."));
         model.Groups[0].IsSelected = true;
         await ModelCatalogTestSupport.RefreshAsync(model);
         await model.AddLocalAttachmentsAsync([@"D:\synthetic\image.png"]);
@@ -156,8 +157,7 @@ public sealed class AttachmentWorkflowTests
         using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
         while (model.IsAiBusy) await Task.Delay(5, deadline.Token);
 
-        Assert.Contains("无法读取这张图片的画面", model.AiRuntimeStatus);
-        Assert.DoesNotContain("SECRET_PATH", model.AiRuntimeStatus);
+        Assert.Contains("未能提取可用文字", model.AiRuntimeStatus);
         Assert.True(model.HasRecoverableAiDraft);
         Assert.Empty(client.Requests);
     }

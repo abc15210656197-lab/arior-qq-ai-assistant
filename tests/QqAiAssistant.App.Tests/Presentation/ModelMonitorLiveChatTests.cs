@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Attachments;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.Contracts.Messages;
@@ -196,7 +197,7 @@ public sealed partial class GroupMemoryManagementRenderTests
         var session = new MonitorChatSession(token =>
             (Interlocked.Increment(ref checkCount) == 1 ? firstCheck : retryCheck).Task.WaitAsync(token));
         var hub = new ModelActivityHub();
-        var client = new MonitorChatClient(hub);
+        var client = new MonitorPictureChatClient(hub);
         var preparingImage = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         using var viewModel = new MainWindowViewModel(new LocalMessageQueryService(store),
             [new GroupOptionViewModel(groupId, "合成课程群")],
@@ -229,7 +230,7 @@ public sealed partial class GroupMemoryManagementRenderTests
             window.Show();
             viewModel.Groups[0].IsSelected = true;
             Assert.True(viewModel.AddPreparedAttachment(new AttachmentDocumentInfo(new string('B', 64),
-                "合成图.png", "png", 1, 4, true, "")));
+                "合成图.png", "png", 1, 0, true, "文字识别待完成", IsStatusOnly: true)));
             viewModel.AiQuestion = "结合群里记录和附图，回答课程要求是什么。";
             AsInApplication(() => viewModel.ConnectAiModelCommand.Execute(null));
             Assert.True(PumpMonitorMotionUntil(() => viewModel.CanAskAi, 10_000), viewModel.AiRuntimeStatus);
@@ -313,7 +314,11 @@ public sealed partial class GroupMemoryManagementRenderTests
         public Task<AttachmentDocumentInfo> ImportLocalAsync(string path, CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
         public IReadOnlyList<AiEvidence> ReadEvidence(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+            ids.Select(id => new AiEvidence($"attachment_{id}_1", "附件画面待发送", "合成图.png")
+            {
+                LocalAttachment = new(id, "合成图.png", IsImage: true),
+                LocalAttachmentHasText = false
+            }).ToArray();
         public AttachmentTextUnit ReadUnit(string id, int unit) => throw new NotSupportedException();
     }
 
@@ -331,7 +336,13 @@ public sealed partial class GroupMemoryManagementRenderTests
         public void StopCollection() { }
     }
 
-    private sealed class MonitorChatClient(ModelActivityHub hub) : ILocalAiClient
+    private sealed class MonitorPictureChatClient(ModelActivityHub hub) : MonitorChatClient(hub), IHarnessQuestionLifecycle
+    {
+        public Task<IHarnessQuestionSession> BeginQuestionAsync(HarnessQuestionOptions options, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("The question is cancelled during image preparation.");
+    }
+
+    private class MonitorChatClient(ModelActivityHub hub) : ILocalAiClient
     {
         private int _extractions;
         public TaskCompletionSource<string> FirstRequest { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);

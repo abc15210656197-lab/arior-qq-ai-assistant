@@ -219,7 +219,7 @@ internal sealed partial class CodexCliScopedMedia
         }
         else if (item.File is { } file)
         {
-            if (prepared.File is not { } lease) { RecordStreamFileFailure(file, prepared.FailureCode); yield break; }
+            if (prepared.File is not { } lease) { RecordStreamFileFailure(file, prepared.FailureCode, hasContent: false); yield break; }
             await foreach (var evidence in PrepareStreamingFileAsync(file, lease, parent, item.SelectedMarker,
                 item.SupplementPageImages, token).ConfigureAwait(false))
                 yield return evidence;
@@ -278,7 +278,7 @@ internal sealed partial class CodexCliScopedMedia
         {
             token.ThrowIfCancellationRequested();
             var initial = await TryReadMaterialAsync(() => lease.ReadAsync(start, 0, ReadPageBytes, token)).ConfigureAwait(false);
-            if (initial.Value is not { } unit) { RecordStreamFileFailure(file, initial.FailureCode); yield break; }
+            if (initial.Value is not { } unit) { RecordStreamFileFailure(file, initial.FailureCode, stagedContent); yield break; }
             if (!supplementPageImages && !string.IsNullOrWhiteSpace(unit.Text)) StreamProgress.RecordFileTextChunk();
             totalUnits = unit.TotalUnits;
             var text = new StringBuilder(unit.Text);
@@ -287,23 +287,41 @@ internal sealed partial class CodexCliScopedMedia
             {
                 token.ThrowIfCancellationRequested();
                 var continuation = await TryReadMaterialAsync(() => lease.ReadAsync(unit.UnitNumber, offset, ReadPageBytes, token)).ConfigureAwait(false);
-                if (continuation.Value is not { } part) { RecordStreamFileFailure(file, continuation.FailureCode); yield break; }
+                if (continuation.Value is not { } part) { RecordStreamFileFailure(file, continuation.FailureCode, stagedContent); yield break; }
                 if (!supplementPageImages && !string.IsNullOrWhiteSpace(part.Text)) StreamProgress.RecordFileTextChunk();
                 text.Append(part.Text);
                 last = part;
             }
             var combined = text.ToString();
             var hasText = !string.IsNullOrWhiteSpace(combined);
-            anyText |= hasText;
+            var notice = unit.Notice.Trim();
             AiEvidence? pageImage = null;
             if (unit.VisualPageNumber is { } page)
             {
                 if (_streamSupportsImages && source.SupportsPageImages)
-                    pageImage = await PreparePdfPageAsync(page).ConfigureAwait(false);
+                {
+                    var visual = await PreparePdfPageAsync(page).ConfigureAwait(false);
+                    pageImage = visual.Evidence;
+                    if (pageImage is null && !hasText && !supplementPageImages &&
+                        visual.FailureCode is not ("source_changed" or "file_source_changed") &&
+                        lease.ReadPdfPageTextFallback is { } recognize)
+                    {
+                        var fallback = await TryReadMaterialAsync(async () =>
+                            await recognize(page, token).ConfigureAwait(false) ?? "").ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(fallback.Value))
+                        {
+                            combined = fallback.Value;
+                            hasText = true;
+                            notice = "本页画面未提供，以下为本机识别的文字。";
+                            StreamProgress.RecordFileTextChunk();
+                        }
+                    }
+                    if (pageImage is null && !hasText) pageFailureCode ??= visual.FailureCode;
+                }
                 else if (!hasText)
                     pageFailureCode ??= "file_page_image_unsupported";
             }
-            var notice = unit.Notice.Trim();
+            anyText |= hasText;
             if (unit.HasUnreadVisuals && pageImage is null && notice.Length == 0)
                 notice = "本段还有未提供的画面或嵌入内容。";
             if (!supplementPageImages && (hasText || !replacesStatus && notice.Length != 0 && pageImage is null))
@@ -325,7 +343,7 @@ internal sealed partial class CodexCliScopedMedia
             if (pageImage is not null) yield return pageImage;
 
             if (last.NextUnitNumber is not { } next) break;
-            if (next <= unit.UnitNumber) { RecordStreamFileFailure(file, "invalid_file_page_result"); yield break; }
+            if (next <= unit.UnitNumber) { RecordStreamFileFailure(file, "invalid_file_page_result", stagedContent); yield break; }
             start = next;
         }
 
@@ -334,27 +352,27 @@ internal sealed partial class CodexCliScopedMedia
             file.DisplayName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
         {
             for (var number = 1; number <= Math.Max(1, totalUnits); number++)
-                if (await PreparePdfPageAsync(number).ConfigureAwait(false) is { } image)
+            {
+                var visual = await PreparePdfPageAsync(number).ConfigureAwait(false);
+                if (visual.Evidence is { } image)
                     yield return image;
+                else pageFailureCode ??= visual.FailureCode;
+            }
         }
-        if (pageFailureCode is not null) RecordStreamFileFailure(file, pageFailureCode);
-        else if (replacesStatus && !stagedContent) RecordStreamFileFailure(file, "file_content_unavailable");
+        if (pageFailureCode is not null) RecordStreamFileFailure(file, pageFailureCode, stagedContent);
+        else if (replacesStatus && !stagedContent) RecordStreamFileFailure(file, "file_content_unavailable", hasContent: false);
         else StreamProgress.RecordOutcome(image: false, stagedContent
             ? CodexMediaPreparationOutcome.Ready : CodexMediaPreparationOutcome.Skipped,
             countsAsNewAttachment: !supplementPageImages,
             sourceSlot: origin is { } sourceOrigin && sourceOrigin.Metadata.Resources.FirstOrDefault()?.ElementPosition is { } position
                 ? new(sourceOrigin.Metadata.GroupId, sourceOrigin.MessageId, position, IsImage: false) : null);
 
-        async Task<AiEvidence?> PreparePdfPageAsync(int number)
+        async Task<(AiEvidence? Evidence, string? FailureCode)> PreparePdfPageAsync(int number)
         {
             token.ThrowIfCancellationRequested();
             var visual = await TryReadMaterialAsync(() => lease.ReadPageImageAsync(number, token)).ConfigureAwait(false);
             using var captured = visual.Value;
-            if (captured is null)
-            {
-                pageFailureCode ??= visual.FailureCode ?? "file_read_failed";
-                return null;
-            }
+            if (captured is null) return (null, visual.FailureCode ?? "file_read_failed");
             StreamProgress.RecordScannedPdfPage();
             var page = number.ToString(CultureInfo.InvariantCulture);
             var label = CleanLabel(file.SourceLabel + " · " + file.DisplayName + " · 第 " + page + " 页");
@@ -366,7 +384,7 @@ internal sealed partial class CodexCliScopedMedia
                 _pdfPages.Add(evidence.MessageId);
                 stagedContent = true;
             }
-            return evidence;
+            return (evidence, null);
         }
     }
 
@@ -408,11 +426,10 @@ internal sealed partial class CodexCliScopedMedia
         });
     }
 
-    private void RecordStreamFileFailure(HarnessFileMaterialDescriptor file, string? code)
+    private void RecordStreamFileFailure(HarnessFileMaterialDescriptor file, string? code, bool hasContent)
     {
         _fileFailures++;
         StreamProgress.RecordOutcome(image: false, CodexMediaPreparationOutcome.Failed);
-        if (_streamFailedFileDescriptions.Count >= 8) return;
         var reason = code switch
         {
             "attachment_unsupported" or "file_format_unsupported" or "pdf_format_unsupported" => "文件格式暂不支持",
@@ -429,7 +446,11 @@ internal sealed partial class CodexCliScopedMedia
             "qq_download_address_rejected" or "file_download_address_rejected" => "QQ 未提供可验证的下载地址",
             _ => "读取或解析未完成"
         };
-        _streamFailedFileDescriptions.Add($"「{CleanLabel(file.DisplayName)}」（{reason}）");
+        var description = $"「{CleanLabel(file.DisplayName)}」（{reason}）";
+        if (file.IsExplicitAttachment && !hasContent && file.DisplayName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
+            throw new LocalAiException("attachment_unavailable", $"所选 PDF {description}未能提供可用的正文或页图。");
+        if (_streamFailedFileDescriptions.Count < 8)
+            _streamFailedFileDescriptions.Add(description);
     }
 
     private static async Task<(T? Value, string? FailureCode)> TryReadMaterialAsync<T>(Func<Task<T>> read) where T : class

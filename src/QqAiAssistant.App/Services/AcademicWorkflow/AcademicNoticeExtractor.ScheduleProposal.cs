@@ -17,7 +17,7 @@ public sealed partial class AcademicNoticeExtractor
         var location = IsText(item.Location, 200) ? item.Location : null;
 
         var sourceText = AcademicMediaText.WithoutVisualOnlyStatus(notice.Text);
-        var visualOnly = sourceText is null && notice.IsImageText && notice.VisualImages.Count > 0;
+        var visualOnly = sourceText is null && (notice.IsImageText || notice.IsFileText) && notice.VisualImages.Count > 0;
         var modelQuote = visualOnly ? CleanMultilineCap(AcademicMediaText.WithoutVisualOnlyStatus(item.Evidence), 2400) : null;
         var summary = AcademicMediaText.WithoutVisualOnlyStatus(item.Summary);
         var details = IsText(summary, 1600, multiline: true) ? summary : null;

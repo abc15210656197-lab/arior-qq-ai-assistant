@@ -25,6 +25,9 @@ public sealed partial class EncryptedMessageArchive
         _connection.Execute("CREATE INDEX IF NOT EXISTS attachments_source ON attachments(account_id,source_message_id,id)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS attachment_units(attachment_id TEXT NOT NULL REFERENCES attachments(id),unit_number INTEGER NOT NULL,payload TEXT NOT NULL,start_offset INTEGER NOT NULL,text_length INTEGER NOT NULL,PRIMARY KEY(attachment_id,unit_number))");
         _connection.Execute("CREATE INDEX IF NOT EXISTS attachment_unit_offset ON attachment_units(attachment_id,start_offset)");
+        // Overflow authorization belongs to this live archive connection. Only the cache's pending marker survives a restart.
+        _connection.Execute("CREATE TEMP TABLE attachment_ocr_backfill(sequence INTEGER PRIMARY KEY,attachment_id TEXT NOT NULL UNIQUE,account_id TEXT NOT NULL,owner TEXT NOT NULL,authorization TEXT NOT NULL)");
+        _connection.Execute("CREATE INDEX IF NOT EXISTS attachment_ocr_backfill_owner ON attachment_ocr_backfill(owner,sequence)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS attachment_library(id TEXT PRIMARY KEY,account_id TEXT NOT NULL,blob_id TEXT,original_bytes INTEGER NOT NULL,manifest TEXT NOT NULL,source_position INTEGER)");
         _connection.Execute("CREATE INDEX IF NOT EXISTS attachment_library_account_blob ON attachment_library(account_id,blob_id)");
         _connection.Execute("CREATE TABLE IF NOT EXISTS attachment_library_import_times(id TEXT PRIMARY KEY REFERENCES attachment_library(id) ON DELETE CASCADE,imported_ticks INTEGER NOT NULL)");
@@ -32,7 +35,24 @@ public sealed partial class EncryptedMessageArchive
 
     // New parser revisions create a new identity. A completed cache entry is immutable.
     public void SaveAttachment(string accountId, string id, string? sourceMessageId, string manifest,
-        IReadOnlyList<ArchiveAttachmentUnit> units)
+        IReadOnlyList<ArchiveAttachmentUnit> units) =>
+        _ = WriteAttachment(accountId, id, sourceMessageId, manifest, units);
+
+    /// <summary>Promotes exactly one pending parse and its matching retained original in a single transaction.</summary>
+    public bool TryPromotePendingAttachment(string accountId, ArchiveAttachmentInfo pending, string blobId,
+        string manifest, IReadOnlyList<ArchiveAttachmentUnit> units)
+    {
+        ValidateAttachmentId(blobId);
+        using var before = JsonDocument.Parse(pending.Manifest);
+        using var after = JsonDocument.Parse(manifest);
+        if (!before.RootElement.TryGetProperty("PendingOcrId", out var attempt) || !attempt.TryGetGuid(out _) ||
+            after.RootElement.TryGetProperty("PendingOcrId", out _))
+            throw new ArgumentException("Attachment promotion requires a pending OCR result.");
+        return WriteAttachment(accountId, pending.Id, pending.SourceMessageId, manifest, units, pending, blobId);
+    }
+
+    private bool WriteAttachment(string accountId, string id, string? sourceMessageId, string manifest,
+        IReadOnlyList<ArchiveAttachmentUnit> units, ArchiveAttachmentInfo? expected = null, string? blobId = null)
     {
         ValidateAttachmentId(id);
         if (string.IsNullOrWhiteSpace(manifest) || Encoding.UTF8.GetByteCount(manifest) > 65536 ||
@@ -51,7 +71,7 @@ public sealed partial class EncryptedMessageArchive
         }
         var bytes = units.Sum(unit => (long)Encoding.UTF8.GetByteCount(unit.Payload));
         if (bytes > 96L * 1024 * 1024) throw new ArgumentException("Attachment cache exceeds its limit.");
-        Write(bytes * 3 + 1024 * 1024, () =>
+        return Write(bytes * 3 + 1024 * 1024, () =>
         {
             lock (_sync)
             {
@@ -59,7 +79,15 @@ public sealed partial class EncryptedMessageArchive
                 if (sourceMessageId is not null && _connection.Query("SELECT id FROM messages WHERE id=?", sourceMessageId).Count != 1)
                     throw new InvalidDataException("Attachment source is unavailable.");
                 var prior = _connection.Query("SELECT account_id,source_message_id,manifest,unit_count FROM attachments WHERE id=?", id).FirstOrDefault();
-                if (prior is not null)
+                if (expected is not null)
+                {
+                    if (prior is null || prior[0] != accountId || prior[1] != sourceMessageId ||
+                        prior[2] != expected.Manifest || ParseLong(prior[3]!) != expected.UnitCount ||
+                        _connection.Query("SELECT id FROM attachment_library WHERE account_id=? AND id=? AND blob_id=? AND manifest=?",
+                            accountId, id, blobId, expected.Manifest).Count != 1)
+                        return false;
+                }
+                else if (prior is not null)
                 {
                     if (prior[0] != accountId || prior[1] != sourceMessageId || prior[2] != manifest || ParseLong(prior[3]!) != units.Count)
                         throw new InvalidDataException("Attachment cache identity conflicts.");
@@ -68,11 +96,21 @@ public sealed partial class EncryptedMessageArchive
                 _connection.Execute("BEGIN IMMEDIATE");
                 try
                 {
-                    _connection.Execute("INSERT INTO attachments VALUES(?,?,?,?,?)", id, accountId, sourceMessageId, manifest, units.Count);
+                    if (expected is null)
+                        _connection.Execute("INSERT INTO attachments VALUES(?,?,?,?,?)", id, accountId, sourceMessageId, manifest, units.Count);
+                    else
+                    {
+                        _connection.Execute("UPDATE attachments SET manifest=?,unit_count=? WHERE id=?", manifest, units.Count, id);
+                        _connection.Execute("UPDATE attachment_library SET manifest=? WHERE id=?", manifest, id);
+                        _connection.Execute("DELETE FROM attachment_units WHERE attachment_id=?", id);
+                        _connection.Execute("DELETE FROM attachment_ocr_backfill WHERE attachment_id=?", id);
+                    }
                     foreach (var unit in units)
                         _connection.Execute("INSERT INTO attachment_units VALUES(?,?,?,?,?)", id, unit.Number, unit.Payload, unit.StartOffset, unit.TextLength);
                     _connection.Execute("COMMIT");
-                    if (_parsedAttachmentBytesByAccount.TryGetValue(accountId, out var cachedBytes))
+                    if (expected is not null)
+                        _parsedAttachmentBytesByAccount.Remove(accountId);
+                    else if (_parsedAttachmentBytesByAccount.TryGetValue(accountId, out var cachedBytes))
                         _parsedAttachmentBytesByAccount[accountId] = checked(cachedBytes + bytes);
                 }
                 catch { _connection.Execute("ROLLBACK"); throw; }
@@ -90,6 +128,58 @@ public sealed partial class EncryptedMessageArchive
             var row = _connection.Query("SELECT source_message_id,manifest,unit_count FROM attachments WHERE account_id=? AND id=?", accountId, id).FirstOrDefault();
             return row is null ? null : new(id, row[0], row[1]!, checked((int)ParseLong(row[2]!)));
         }
+    }
+
+    public (ArchiveAttachmentInfo Info, IReadOnlyList<ArchiveAttachmentUnit> Units)? ReadAttachmentSnapshot(
+        string accountId, string id, int? unit = null)
+    {
+        lock (_sync)
+        {
+            var info = ReadAttachmentInfo(accountId, id);
+            if (info is null) return null;
+            var rows = unit is { } target
+                ? _connection.Query("SELECT unit_number,payload,start_offset,text_length FROM attachment_units WHERE attachment_id=? AND unit_number=?", id, target)
+                : _connection.Query("SELECT unit_number,payload,start_offset,text_length FROM attachment_units WHERE attachment_id=? ORDER BY unit_number", id);
+            return (info, rows.Select(DecodeStoredAttachmentUnit).ToArray());
+        }
+    }
+
+    public bool QueueAttachmentOcrBackfill(string accountId, ArchiveAttachmentInfo pending, Guid owner, string authorization)
+    {
+        ValidateAttachmentId(pending.Id);
+        if (authorization.Length is < 1 or > 1024) throw new ArgumentException("Invalid OCR backfill authorization.");
+        return Write(65536, () =>
+        {
+            lock (_sync)
+            {
+                ThrowIfDisposed(); RequireBoundAccount(accountId);
+                if (_connection.Query("SELECT id FROM attachments WHERE account_id=? AND id=? AND manifest=?",
+                    accountId, pending.Id, pending.Manifest).Count != 1) return false;
+                _connection.Execute("""
+                    INSERT INTO attachment_ocr_backfill(attachment_id,account_id,owner,authorization) VALUES(?,?,?,?)
+                    ON CONFLICT(attachment_id) DO UPDATE SET owner=excluded.owner,authorization=excluded.authorization
+                    """, pending.Id, accountId, owner.ToString("N"), authorization);
+                return true;
+            }
+        }, StorageWriteKind.Attachment);
+    }
+
+    public (string Id, string Authorization)? TakeAttachmentOcrBackfill(string accountId, Guid owner)
+    {
+        return Write(65536, () =>
+        {
+            lock (_sync)
+            {
+                ThrowIfDisposed(); RequireBoundAccount(accountId);
+                var row = _connection.Query("""
+                    DELETE FROM attachment_ocr_backfill WHERE sequence=(
+                        SELECT sequence FROM attachment_ocr_backfill
+                        WHERE owner=? AND account_id=? ORDER BY sequence LIMIT 1
+                    ) RETURNING attachment_id,authorization
+                    """, owner.ToString("N"), accountId).FirstOrDefault();
+                return row is null ? ((string, string)?)null : (row[0]!, row[1]!);
+            }
+        }, StorageWriteKind.Attachment);
     }
 
     public IReadOnlyList<ArchiveAttachmentInfo> ListMessageAttachments(string accountId, string messageId)
@@ -199,7 +289,8 @@ public sealed partial class EncryptedMessageArchive
                 !info.TryGetProperty("TextCharacters", out var characters) || characters.ValueKind != JsonValueKind.Number || !characters.TryGetInt64(out var text) || text != 0 ||
                 !info.TryGetProperty("Format", out var format) || format.ValueKind != JsonValueKind.String ||
                 (streamText ? format.GetString() is not ("txt" or "md" or "csv" or "json" or "pdf" or "docx" or "pptx" or "xlsx")
-                    : format.GetString() is not ("pdf" or "docx" or "pptx" or "xlsx")) ||
+                    : format.GetString() is not ("pdf" or "docx" or "pptx" or "xlsx" or
+                        "png" or "jpg" or "jpeg" or "bmp" or "webp" or "gif" or "tif" or "tiff")) ||
                 streamText != IsStreamText(payload.RootElement))
                 throw new ArgumentException("Invalid attachment status cache.");
         }
@@ -432,6 +523,7 @@ public sealed partial class EncryptedMessageArchive
                     if (!removeLibraryEntry && existing is not null)
                         _connection.Execute("INSERT INTO attachment_library(id,account_id,blob_id,original_bytes,manifest,source_position) VALUES(?,?,NULL,0,?,NULL) ON CONFLICT(id) DO NOTHING", id, accountId, existing[0]!);
                     _connection.Execute("DELETE FROM attachment_units WHERE attachment_id=?", id);
+                    _connection.Execute("DELETE FROM attachment_ocr_backfill WHERE attachment_id=?", id);
                     _connection.Execute("DELETE FROM attachments WHERE account_id=? AND id=?", accountId, id);
                     if (removeLibraryEntry) _connection.Execute("DELETE FROM attachment_library WHERE account_id=? AND id=?", accountId, id);
                     _connection.Execute("COMMIT");

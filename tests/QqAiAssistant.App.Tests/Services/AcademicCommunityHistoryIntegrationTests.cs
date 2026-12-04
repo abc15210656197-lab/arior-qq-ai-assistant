@@ -346,7 +346,8 @@ public sealed class AcademicCommunityHistoryIntegrationTests
             {
                 var id = ids[index];
                 var bytes = largeImage.AsMemory(0, index == 0 ? 1024 * 1024 : largeImage.Length);
-                var prepared = await readAhead.ReadAsync(media[index], 100, (_, _, _) => Task.FromResult(
+                var prepared = await readAhead.ReadAsync(media[index], 100, AcademicNoticeMediaReader.MaximumBatchImageBytes,
+                    (_, _, _, _) => Task.FromResult(
                     new AcademicMediaText("活动海报", null, [new HarnessImageAsset(id, $"attachment_{id}_1", "image/png", bytes, 1024)])),
                     default);
                 foreach (var image in prepared.Images!) image.Dispose();

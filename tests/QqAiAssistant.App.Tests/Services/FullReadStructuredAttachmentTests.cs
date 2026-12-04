@@ -94,7 +94,10 @@ public sealed class FullReadStructuredAttachmentTests
             (_, _, _, _, _) => throw new InvalidOperationException("Full-read must use the forward lease."),
             (_, _, _) => throw new InvalidOperationException("Full-read must render through the forward lease."))
         {
-            OpenFullReadFile = (_, _) => Task.FromResult(new HarnessFileReadLease(
+            OpenFullReadFile = (_, preferPdfPageImages, _) =>
+            {
+                Assert.True(preferPdfPageImages);
+                return Task.FromResult(new HarnessFileReadLease(
                 (unit, _, _, _) => Task.FromResult(unit == 1
                     ? new HarnessFileMaterialPage(file.Id, file.SourceMessageId, 1, "文本", "第一部分正文", null, 2, 0, false, "")
                     : new HarnessFileMaterialPage(file.Id, file.SourceMessageId, 2, "扫描页", "", null, null, 2, true, "")
@@ -104,7 +107,8 @@ public sealed class FullReadStructuredAttachmentTests
                     rendered.Add(page);
                     return Task.FromResult(new HarnessImageAsset(fileId, "attachment_" + fileId + "_1",
                         "image/png", new byte[] { 1 }, 100));
-                }) { PdfPageCount = 3 })
+                }) { PdfPageCount = 3 });
+            }
         };
         using var media = CodexCliScopedMedia.CreateStreaming(generation, null, files, [], [], CancellationToken.None);
         var sourceMessage = new AiEvidence(file.SourceMessageId, "群聊正文", "合成群");
@@ -117,6 +121,41 @@ public sealed class FullReadStructuredAttachmentTests
         Assert.NotNull(media.FindImage(units.Current.MessageId));
         Assert.Equal(3, Assert.Single(rendered));
         Assert.False(await units.MoveNextAsync());
+    }
+
+    [Fact]
+    public async Task SelectedScanFallsBackToRecognizedTextWhenTheVisualCannotBePrepared()
+    {
+        var generation = Guid.NewGuid();
+        var file = new HarnessFileMaterialDescriptor(new string('A', 64), "selected-pdf", "scan.pdf", "selected", DateTimeOffset.UtcNow, 0)
+            { IsExplicitAttachment = true };
+        string? recognized = "Registration closes on Friday";
+        var files = new HarnessFileMaterialSource(generation, [file], true,
+            (_, _, _, _, _) => throw new InvalidOperationException(), (_, _, _) => throw new InvalidOperationException())
+        {
+            OpenFullReadFile = (_, useVisuals, _) => Task.FromResult(new HarnessFileReadLease(
+                (_, _, _, _) => Task.FromResult(new HarnessFileMaterialPage(file.Id, file.SourceMessageId, 1,
+                    "第 1 页", "", null, null, 1, true, "") { VisualPageNumber = 1 }),
+                (_, _) => throw new AttachmentReadException("pdf_page_unavailable", "synthetic render failure"))
+                {
+                    PdfPageCount = 1,
+                    ReadPdfPageTextFallback = useVisuals ? (_, _) => Task.FromResult<string?>(recognized) : null
+                })
+        };
+        async Task<List<AiEvidence>> ReadAsync()
+        {
+            using var media = CodexCliScopedMedia.CreateStreaming(generation, null, files, [], [], CancellationToken.None);
+            var result = new List<AiEvidence>();
+            await foreach (var evidence in media.PrepareTrailingAsync(CancellationToken.None)) result.Add(evidence);
+            return result;
+        }
+
+        var evidence = Assert.Single(await ReadAsync());
+        Assert.Contains(recognized, evidence.Text, StringComparison.Ordinal);
+        Assert.Contains("画面未提供", evidence.Text, StringComparison.Ordinal);
+        recognized = null;
+        var failure = await Assert.ThrowsAsync<LocalAiException>(() => ReadAsync());
+        Assert.Equal("attachment_unavailable", failure.Code);
     }
 
     [Fact]

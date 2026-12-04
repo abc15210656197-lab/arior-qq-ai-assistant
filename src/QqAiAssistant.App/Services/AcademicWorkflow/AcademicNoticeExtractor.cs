@@ -351,6 +351,7 @@ public sealed partial class AcademicNoticeExtractor
         try { reply = JsonSerializer.Deserialize<Reply[]>(AcademicJsonReply.Payload(completion.Answer), JsonOptions); }
         catch (JsonException) { throw Rejected(DiagnosticFailure.ExtractionInvalidJson, completion.Answer); }
         if (reply is null) throw Rejected(DiagnosticFailure.ExtractionRowCount, completion.Answer);
+        var mediaProofs = new MediaReplyProofs(academicImages, verifyWithProgram);
         // Each notice's answer is verified on its own. A rule that rejects one answer drops only that notice; it is
         // sent back once with the reason, and the verified answers of the other notices stand.
         var unanswered = new Dictionary<string, AcademicNotice>(byId, StringComparer.Ordinal);
@@ -395,7 +396,9 @@ public sealed partial class AcademicNoticeExtractor
                     result.RejectedRuleIds[notice.Source.MessageId] = rejectedRuleId;
                     manuallyRejected = row.Disposition == "background";
                 }
-                var context = contextByAnchor.GetValueOrDefault(row.Source);
+                notice = await mediaProofs.ResolveAsync(notice, row.Source, row.Source, row.Items, cancellationToken).ConfigureAwait(false);
+                var context = await mediaProofs.ResolveContextAsync(contextByAnchor.GetValueOrDefault(row.Source), row.Source,
+                    row.Items, cancellationToken).ConfigureAwait(false);
                 var targets = targetsByAnchor.GetValueOrDefault(row.Source);
                 var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => verifyWithProgram
                         ? ValidateCandidate(item, notice, context, targets, row.Source, relevanceRules, Options)
@@ -447,7 +450,8 @@ public sealed partial class AcademicNoticeExtractor
         }
         // A repaired row is finalized with its original batch after the verified repair is adopted.
         if (!repairRound)
-            await FinalizeExtractionAsync(result, notices, notices, materials, modelId, reasoningEffort, acceptPartial,
+            await FinalizeExtractionAsync(result, notices.Select(mediaProofs.Get), notices.Select(mediaProofs.Get),
+                mediaProofs.GetMaterials(materials), modelId, reasoningEffort, acceptPartial,
                 verifyWithProgram, verifyWithAi, verifyWithAi || _reviewSchedules, cancellationToken).ConfigureAwait(false);
         return result;
     }
@@ -1248,7 +1252,7 @@ public sealed partial class AcademicNoticeExtractor
         var evidence = groundedEvidence ?? (advanced.UnverifiedQuoteDisplay == AcademicUnverifiedQuoteDisplay.WholeMessage
             ? CleanMultilineCap(sourceText, 2400) ?? modelEvidence
             : modelEvidence ?? CleanMultilineCap(sourceText, 2400)) ?? title;
-        var visualOnly = sourceText is null && notice.IsImageText && notice.VisualImages.Count > 0;
+        var visualOnly = sourceText is null && (notice.IsImageText || notice.IsFileText) && notice.VisualImages.Count > 0;
         var evidenceUnverified = visualOnly || groundedEvidence is null &&
             advanced.UnverifiedQuoteDisplay == AcademicUnverifiedQuoteDisplay.MarkUnverified &&
             !notice.Text.Contains(evidence, StringComparison.Ordinal);

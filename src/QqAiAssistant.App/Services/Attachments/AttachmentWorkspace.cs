@@ -12,20 +12,41 @@ using QqAiAssistant.Search.Authorization;
 namespace QqAiAssistant.App.Services.Attachments;
 
 /// <summary>Local-only parsing and encrypted, account-bound chunks. Import never invokes a model.</summary>
-public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQueryScopeManager scopes,
-    ILocalAttachmentParser parser, ProtectedArtifactStore? originals = null) : IAttachmentWorkspace, IExplicitAttachmentGrantStore
+public sealed partial class AttachmentWorkspace : IAttachmentWorkspace, IExplicitAttachmentGrantStore
 {
     public const string ParserVersion = "local-reader-v1";
     public const int MaximumSelected = 16;
     // A prefetched file can hold one decoded cache snapshot. Larger files use the original reader.
     private const int MaximumFullReadCacheCharacters = 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
-    private readonly SemaphoreSlim _imports = new(1, 1);
+    private readonly EncryptedMessageArchive archive;
+    private readonly ActiveQueryScopeManager scopes;
+    private readonly ILocalAttachmentParser parser;
+    private readonly ProtectedArtifactStore? originals;
+    private readonly SemaphoreSlim _imports;
+    private readonly BackgroundAttachmentOcr _ocrWork;
     private int _activeImports;
 
+    public AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQueryScopeManager scopes,
+        ILocalAttachmentParser parser, ProtectedArtifactStore? originals = null)
+        : this(archive, scopes, parser, originals, new(1, 1), new()) { }
+
     internal AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQueryScopeManager scopes,
-        ILocalAttachmentParser parser, ProtectedArtifactStore originals, SemaphoreSlim imports)
-        : this(archive, scopes, parser, originals) => _imports = imports;
+        ILocalAttachmentParser parser, ProtectedArtifactStore? originals, SemaphoreSlim imports,
+        BackgroundAttachmentOcr ocrWork)
+    {
+        this.archive = archive;
+        this.scopes = scopes;
+        this.parser = parser;
+        this.originals = originals;
+        _imports = imports;
+        _ocrWork = ocrWork;
+    }
+    internal async Task<IDisposable> LockStorageWritesAsync(CancellationToken token)
+    {
+        await _imports.WaitAsync(token).ConfigureAwait(false);
+        return new StorageImportLease(_imports);
+    }
 
     internal IDisposable AcquireStorageMaintenance()
     {
@@ -177,138 +198,119 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
     }
 
     private async Task<AttachmentDocumentInfo> ImportSnapshotAsync(Stream bytes, string displayName,
-        string? sourceId, Guid? generation, CancellationToken token, int? sourcePosition = null, bool allowDeferredDocument = false)
+        string? sourceId, Guid? generation, CancellationToken token, int? sourcePosition = null,
+        bool allowDeferredDocument = false, Action? verifyRetainedAsset = null)
     {
         token.ThrowIfCancellationRequested();
         var account = Account();
-        if (generation is { } captured) CheckSource(sourceId!, captured);
+        var verifyQqSource = VerifyAttachmentSource(account, sourceId, sourcePosition, generation);
+        void VerifySource()
+        {
+            verifyQqSource();
+            verifyRetainedAsset?.Invoke();
+        }
+        VerifySource();
         var name = NormalizeDisplayName(displayName);
         bytes.Position = 0;
         var contentHash = Convert.ToHexString(await SHA256.HashDataAsync(bytes, token).ConfigureAwait(false));
         var id = AttachmentId(account, sourceId, name, contentHash, sourcePosition);
         var cached = archive.ReadAttachmentInfo(account, id);
-        if (cached is not null)
-        {
-            await _imports.WaitAsync(token).ConfigureAwait(false);
-            try
-            {
-                if (generation is { } previous) CheckSource(sourceId!, previous);
-                var cachedInfo = DecodeManifest(cached);
-                await RetainOriginalAsync(bytes, contentHash, cachedInfo, 0, token, sourcePosition).ConfigureAwait(false);
-                return cachedInfo;
-            }
-            finally { _imports.Release(); }
-        }
-        bytes.Position = 0;
-        // Parse/OCR outside the storage lock so interactive screenshot pastes never block behind background QQ sync.
-        var streamText = originals is not null && bytes.Length > LocalAttachmentParser.MaximumExtractedTextBytes &&
-            FullReadPlainTextFile.Supports(name);
-        var canDeferDocument = allowDeferredDocument && originals is not null && LocalAttachmentParser.SupportsFullReadDocument(name);
-        AttachmentParseResult result;
-        IReadOnlyList<AttachmentTextUnit> chunks;
-        try
-        {
-            result = streamText ? DeferredResult() : await parser.ParseAsync(bytes, name, token).ConfigureAwait(false);
-            chunks = BoundedAttachmentReader.Chunk(result.Units, token);
-        }
-        catch (AttachmentReadException error) when (canDeferDocument &&
-            error.Code is "attachment_resource_limit" or "text_limit" or "unit_limit")
-        {
-            streamText = true;
-            result = DeferredResult();
-            chunks = [];
-        }
-        token.ThrowIfCancellationRequested();
-        if (chunks.Count == 0 && IsImageFormat(result.Format))
-            chunks = [new(1, "图片 1", "[图片素材：未提取到文字，需由支持视觉的模型读取原图。]", HasUnreadVisuals: true)];
-        var visualStatusOnly = chunks.Count == 0 && IsVisualDocumentFormat(result.Format) && result.HasUnreadVisuals &&
-            (result.Units.Count == 0 || result.Units.Any(unit => unit.HasUnreadVisuals));
-        if (visualStatusOnly)
-            chunks = [new(1, "视觉内容状态（非正文）", string.Empty, HasUnreadVisuals: true, IsStatusOnly: true)];
-        if (streamText)
-            chunks = [new AttachmentTextUnit(1, "附件读取状态", string.Empty, IsStatusOnly: true) { IsStreamingText = true }];
-        if (chunks.Count == 0) throw Error("no_text", "未提取到可读文字；图片文字识别不能代替看图，未将此附件算作已读。");
-        var characters = chunks.Sum(u => (long)u.Text.Length);
-        var info = new AttachmentDocumentInfo(id, name, result.Format, chunks.Count, characters,
-            result.HasUnreadVisuals || chunks.Any(u => u.HasUnreadVisuals),
-            string.Join("；", (visualStatusOnly ? new[] { "未提取到文字，视觉内容待读取；本记录仅表示解析状态，不是文件原文。" }.Concat(result.Notices) : result.Notices).Distinct()),
-            sourceId, IsStatusOnly: visualStatusOnly || streamText) { IsStreamingText = streamText };
-        var manifest = JsonSerializer.Serialize(info, JsonOptions);
-        if (generation is { } current) CheckSource(sourceId!, current);
-        var startOffset = 0;
-        var storedUnits = chunks.Select(unit =>
-        {
-            var stored = new ArchiveAttachmentUnit(unit.Number, JsonSerializer.Serialize(unit, JsonOptions), startOffset, unit.Text.Length, unit.IsStatusOnly);
-            startOffset += unit.Text.Length;
-            return stored;
-        }).ToArray();
+        // Foreground extraction never holds the shared storage gate.
+        var draft = cached is null
+            ? await PrepareInitialCacheAsync(bytes, id, name, sourceId, allowDeferredDocument, token).ConfigureAwait(false)
+            : null;
+        AttachmentDocumentInfo info;
         await _imports.WaitAsync(token).ConfigureAwait(false);
         try
         {
-            await RetainOriginalAsync(bytes, contentHash, info, storedUnits.Sum(u => (long)Encoding.UTF8.GetByteCount(u.Payload)), token, sourcePosition).ConfigureAwait(false);
-            archive.SaveAttachment(account, id, sourceId, manifest, storedUnits);
-            var saved = archive.ReadAttachmentInfo(account, id) ?? throw Error("cache_unavailable", "附件解析缓存未保存，未将其算作可读。");
-            var readback = DecodeManifest(saved);
-            if (readback != info) throw Error("cache_mismatch", "附件缓存核对未通过，请重新读取。");
-            if (generation is { } final) CheckSource(sourceId!, final);
-            return readback;
+            VerifySource();
+            cached = archive.ReadAttachmentInfo(account, id);
+            if (cached is not null)
+            {
+                info = DecodeManifest(cached);
+                await RetainOriginalAsync(bytes, contentHash, info, 0, token, sourcePosition,
+                    verifySource: VerifySource).ConfigureAwait(false);
+            }
+            else
+            {
+                // A library clear may remove an entry between the first lookup and acquisition.
+                // The caller can explicitly select the retained original again in that case.
+                if (draft is null) throw Error("cache_unavailable", "附件解析缓存已移除，请重新读取。");
+                info = draft.Info;
+                await RetainOriginalAsync(bytes, contentHash, info, draft.Bytes, token, sourcePosition,
+                    verifySource: VerifySource).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                VerifySource();
+                archive.SaveAttachment(account, id, sourceId, JsonSerializer.Serialize(info, JsonOptions), draft.Units);
+                cached = archive.ReadAttachmentInfo(account, id) ?? throw Error("cache_unavailable", "附件解析缓存未保存，未将其算作可读。");
+                if (DecodeManifest(cached) != info) throw Error("cache_mismatch", "附件缓存核对未通过，请重新读取。");
+            }
+            VerifySource();
         }
         finally { _imports.Release(); }
-
-        AttachmentParseResult DeferredResult() =>
-            new(Path.GetExtension(name).TrimStart('.').ToLowerInvariant(), [], ["附件正文将在全量阅读时逐段读取。"]);
+        QueuePendingOcr(account, cached, info, OriginalFingerprint(account, contentHash), VerifySource,
+            sourcePosition, generation);
+        return info;
     }
 
     public IReadOnlyList<AiEvidence> ReadEvidence(IReadOnlyList<string> ids, CancellationToken cancellationToken = default)
     {
-        ArgumentNullException.ThrowIfNull(ids);
-        if (ids.Count > MaximumSelected || ids.Distinct(StringComparer.Ordinal).Count() != ids.Count)
-            throw Error("selection_limit", "每个问题最多选择 16 个不同附件。");
+        ValidateSelection(ids);
         var evidence = new List<AiEvidence>();
         foreach (var id in ids)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var info = RequireInfo(id);
+            var expected = RequireInfo(id);
+            var account = Account();
+            var snapshot = archive.ReadAttachmentSnapshot(account, id) ??
+                throw Error("attachment_unavailable", "附件解析缓存不可用，请重新选择或读取。");
+            var info = DecodeManifest(snapshot.Info);
+            if (!SameSource(info, expected) || snapshot.Units.Count != info.UnitCount)
+                throw Error("cache_incomplete", "附件的解析分段缺失，请重新读取；未使用残缺正文。");
             var anchor = info.SourceMessageId is { } sourceId && scopes.GetCurrent() is { } active
                 ? archive.ReadScopedMessage(active.Scope, sourceId) : null;
+            var isImage = IsImageFormat(info.Format);
             AiSourceMetadata? metadata = null;
             if (anchor is not null)
             {
                 IReadOnlyList<AiSourceResource> resources = [];
-                var isImage = IsImageFormat(info.Format);
-                if (archive.ReadLibraryAsset(Account(), id)?.SourcePosition is { } position &&
+                if (archive.ReadLibraryAsset(account, id)?.SourcePosition is { } position &&
                     anchor.Elements.Any(element => element.Position == position &&
                         element.Kind == (isImage ? MessageElementKind.Image : MessageElementKind.File)))
                     resources = [new(info.DisplayName, null, isImage ? "图片" : "文件", position)];
                 metadata = AiSourceMetadataFactory.Create(anchor) with { Resources = resources };
             }
-            for (var offset = 0; offset < info.UnitCount;)
+            var documentEvidence = info.Format == "pdf" ? new List<AiEvidence>(info.UnitCount) : evidence;
+            var offset = 0;
+            for (var index = 0; index < snapshot.Units.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                RequireInfo(id);
-                var page = archive.ReadAttachmentUnits(Account(), id, offset, 50);
-                if (page.Count == 0) throw Error("cache_incomplete", "附件的解析分段缺失，请重新读取；未使用残缺正文。");
-                foreach (var row in page)
+                var row = snapshot.Units[index];
+                if (row.Number != index + 1 || row.StartOffset != offset)
+                    throw Error("cache_incomplete", "附件解析分段顺序不完整，请重新读取。");
+                var unit = DecodeUnit(row);
+                if (unit.IsStatusOnly != info.IsStatusOnly || unit.IsStreamingText != info.IsStreamingText)
+                    throw new InvalidDataException("Attachment status does not match its document.");
+                var origin = info.SourceMessageId is null ? "用户附件" : "QQ 附件";
+                var label = $"{origin} · {info.DisplayName} · {unit.Locator}" + (unit.IsOcr ? " · 文字识别" : "");
+                var text = unit.Text + (unit.Number == 1 && !string.IsNullOrWhiteSpace(info.Notice)
+                    ? "\n[附件解析说明：" + info.Notice + "]" : "") + (unit.HasUnreadVisuals || info.HasUnreadVisuals
+                    ? unit.IsStatusOnly ? "\n[附件读取限制：未提取到文字；图片、图表和页面画面尚待读取。]" :
+                        "\n[附件读取限制：本段仅提取文字，图片、图表、版式等视觉内容未被完整审阅。]" : "");
+                documentEvidence.Add(new AiEvidence($"attachment_{info.Id}_{unit.Number}", text, label, metadata)
                 {
-                    if (row.Number != offset + 1) throw Error("cache_incomplete", "附件解析分段顺序不完整，请重新读取。");
-                    var unit = DecodeUnit(row);
-                    if (unit.IsStatusOnly != info.IsStatusOnly || unit.IsStreamingText != info.IsStreamingText)
-                        throw new InvalidDataException("Attachment status does not match its document.");
-                    var origin = info.SourceMessageId is null ? "用户附件" : "QQ 附件";
-                    var label = $"{origin} · {info.DisplayName} · {unit.Locator}" + (unit.IsOcr ? " · 文字识别" : "");
-                    var text = unit.Text + (unit.Number == 1 && !string.IsNullOrWhiteSpace(info.Notice)
-                        ? "\n[附件解析说明：" + info.Notice + "]" : "") + (unit.HasUnreadVisuals || info.HasUnreadVisuals
-                        ? unit.IsStatusOnly ? "\n[附件读取限制：未提取到文字；图片、图表和页面画面尚待读取。]" :
-                            "\n[附件读取限制：本段仅提取文字，图片、图表、版式等视觉内容未被完整审阅。]" : "");
-                    evidence.Add(new AiEvidence($"attachment_{info.Id}_{unit.Number}", text, label, metadata)
-                    {
-                        LocalAttachment = new AiLocalAttachmentSource(info.Id, info.DisplayName, IsImageFormat(info.Format)),
-                        FullReadAnchorMessageId = anchor?.MessageId
-                    });
-                    offset++;
-                }
+                    LocalAttachment = new AiLocalAttachmentSource(info.Id, info.DisplayName, isImage),
+                    FullReadAnchorMessageId = anchor?.MessageId,
+                    LocalAttachmentHasText = !unit.IsStatusOnly && (!isImage || unit.IsOcr || unit.Text != LegacyImagePlaceholder),
+                    LocalAttachmentIsOcr = unit.IsOcr,
+                    LocalAttachmentPage = info.Format == "pdf" ? PhysicalPdfPage(unit.Locator) : null
+                });
+                offset += unit.Text.Length;
             }
+            if (offset != info.TextCharacters) throw Error("cache_incomplete", "附件解析文字长度不一致，请重新读取。");
             RequireInfo(id);
+            if (info.Format == "pdf")
+                evidence.AddRange(documentEvidence.OrderBy(item => item.LocalAttachmentPage ?? int.MaxValue));
         }
         cancellationToken.ThrowIfCancellationRequested();
         return evidence.ToArray();
@@ -316,14 +318,25 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
 
     public AttachmentTextUnit ReadUnit(string id, int unit)
     {
-        var info = RequireInfo(id);
+        var expected = RequireInfo(id);
+        var snapshot = archive.ReadAttachmentSnapshot(Account(), id, unit) ??
+            throw Error("attachment_unavailable", "附件解析缓存不可用，请重新选择或读取。");
+        var info = DecodeManifest(snapshot.Info);
+        if (!SameSource(info, expected)) throw Error("attachment_unavailable", "附件缓存已变化，请重新读取。");
         if (unit < 1 || unit > info.UnitCount) throw Error("unit_unavailable", "附件位置不存在。");
-        var row = archive.ReadAttachmentUnits(Account(), id, unit - 1, 1).Single();
+        var row = snapshot.Units.Single();
         RequireInfo(id);
         var result = DecodeUnit(row);
         if (result.IsStatusOnly != info.IsStatusOnly || result.IsStreamingText != info.IsStreamingText)
             throw new InvalidDataException("Attachment status does not match its document.");
         return result;
+    }
+
+    private static void ValidateSelection(IReadOnlyList<string> ids)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        if (ids.Count > MaximumSelected || ids.Distinct(StringComparer.Ordinal).Count() != ids.Count)
+            throw Error("selection_limit", "每个问题最多选择 16 个不同附件。");
     }
 
     internal AttachmentDocumentInfo RequireInfo(string id)
@@ -386,7 +399,7 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
             var cached = archive.ReadAttachmentInfo(account, asset.Id);
             if (cached is null || cached.UnitCount != asset.ParsedUnits) return null;
             info = DecodeManifest(cached);
-            if (info.IsStatusOnly || info.IsStreamingText || info.Format is null || IsImageFormat(info.Format) ||
+            if (info.IsStatusOnly || info.IsStreamingText || info.IsOcrPending || info.Format is null || IsImageFormat(info.Format) ||
                 info.Notice is null || info.SourceMessageId != sourceId ||
                 !string.Equals(info.DisplayName, displayName, StringComparison.Ordinal) ||
                 info.TextCharacters > MaximumFullReadCacheCharacters) return null;
@@ -443,29 +456,41 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
             ? await ReparseLibraryAsync(asset, token, explicitSelection: false, generation, allowDeferredDocument).ConfigureAwait(false)
             : RequireInfo(asset.Id);
         CheckSource(sourceId, generation);
+        if (prepared.IsOcrPending && asset.BlobId is { } retained)
+            QueuePendingOcr(account, archive.ReadAttachmentInfo(account, asset.Id), prepared, retained,
+                VerifyAttachmentSource(account, sourceId, sourcePosition, generation), sourcePosition, generation);
         return prepared;
     }
 
     internal async Task<AttachmentDocumentInfo> ReparseLibraryAsync(ArchiveLibraryAsset asset, CancellationToken token, bool explicitSelection = true,
         Guid? generation = null, bool allowDeferredDocument = true)
     {
-        if (originals is null || asset.BlobId is null || !originals.Contains(asset.BlobId))
+        if (originals is null || asset.BlobId is not { } blobId || originals.ReadCleanupMetadata(blobId) is not { } stamp)
             throw Error("original_unavailable", "没有保留这份文件的原件，请从原始来源重新添加。");
         var info = JsonSerializer.Deserialize<AttachmentDocumentInfo>(asset.Manifest) ?? throw new InvalidDataException();
+        var account = Account();
         Interlocked.Increment(ref _activeImports);
         try
         {
-            using var bytes = originals.OpenOriginal(asset.BlobId, token);
+            using var bytes = originals.OpenOriginal(blobId, token);
             // The user selected this exact account-bound asset in the local library.
             var prepared = await ImportSnapshotAsync(bytes, info.DisplayName, info.SourceMessageId, generation, token,
-                asset.SourcePosition, allowDeferredDocument).ConfigureAwait(false);
+                asset.SourcePosition, allowDeferredDocument, VerifyRetainedAsset).ConfigureAwait(false);
             if (explicitSelection) GrantLibrarySelection(prepared.Id);
             return prepared;
         }
         finally { Interlocked.Decrement(ref _activeImports); }
+
+        void VerifyRetainedAsset()
+        {
+            if (archive.ReadLibraryAsset(account, asset.Id) is not { } current || current.BlobId != blobId ||
+                current.ImportedAt != asset.ImportedAt || originals.ReadCleanupMetadata(blobId) != stamp)
+                throw Error("original_unavailable", "文件库原件已变化，请重新选择。");
+        }
     }
     private async Task RetainOriginalAsync(Stream bytes, string contentHash, AttachmentDocumentInfo info,
-        long newParsedBytes, CancellationToken token, int? sourcePosition = null, Action? verifyReplacementSource = null)
+        long newParsedBytes, CancellationToken token, int? sourcePosition = null, Action? verifyReplacementSource = null,
+        Action? verifySource = null)
     {
         if (originals is null) return;
         var account = Account();
@@ -491,10 +516,13 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
                 else
                     await originals.WriteOriginalAsync(blobId, bytes, bytes.Length, originalQuota, token).ConfigureAwait(false);
             }
+            token.ThrowIfCancellationRequested();
+            verifySource?.Invoke();
             archive.SaveLibraryAsset(account, info.Id, blobId, bytes.Length, JsonSerializer.Serialize(info, JsonOptions), sourcePosition);
         }
         catch (OperationCanceledException) { throw; }
-        catch (Exception exception) when (exception is InvalidOperationException or IOException or UnauthorizedAccessException)
+        catch (Exception exception) when (exception is not (NoActiveScopeException or StaleScopeException) &&
+            exception is (InvalidOperationException or IOException or UnauthorizedAccessException))
         { throw Error("storage_quota", "附件副本未能加密保存，请检查配额和 D 盘保留空间后重试。"); }
     }
 
@@ -541,8 +569,11 @@ public sealed class AttachmentWorkspace(EncryptedMessageArchive archive, ActiveQ
             (value.IsStatusOnly ? value.TextCharacters != 0 || value.UnitCount != 1 || string.IsNullOrWhiteSpace(value.Notice) ||
                 (value.IsStreamingText ? value.HasUnreadVisuals ||
                     !(FullReadPlainTextFile.Supports(value.DisplayName) || LocalAttachmentParser.SupportsFullReadDocument(value.DisplayName))
-                    : !value.HasUnreadVisuals || !IsVisualDocumentFormat(value.Format))
-                : value.TextCharacters < 1 || value.IsStreamingText))
+                    : !value.HasUnreadVisuals || !(IsVisualDocumentFormat(value.Format) || IsImageFormat(value.Format)))
+                : value.TextCharacters < 1 || value.IsStreamingText) ||
+            value.IsOcrPending && (value.IsStreamingText || !value.HasUnreadVisuals ||
+                !(value.Format == "pdf" || IsImageFormat(value.Format))) ||
+            value.PdfPageCount is { } pages && (value.Format != "pdf" || pages is < 1 or > LocalAttachmentParser.MaximumUnits))
             throw new InvalidDataException("Invalid attachment manifest.");
         return value;
     }

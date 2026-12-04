@@ -35,7 +35,7 @@ public sealed partial class LiveDesktopSession
             foreach (var info in selectedPdfs)
             {
                 token.ThrowIfCancellationRequested();
-                if (info.Format != "pdf" && !info.IsStreamingText || workspace.RequireInfo(info.Id) != info)
+                if (info.Format != "pdf" && !info.IsStreamingText || !AttachmentCache.SameSource(workspace.RequireInfo(info.Id), info))
                     throw QqAttachmentFailures.Create("outside_scope");
                 var fileId = SelectedFullReadFileId(info);
                 if (!selected.TryAdd(fileId, info)) throw QqAttachmentFailures.Create("outside_scope");
@@ -56,62 +56,70 @@ public sealed partial class LiveDesktopSession
             GetActiveChatScope(generation); token.ThrowIfCancellationRequested();
             if (_archive.BoundAccountId != account) throw QqAttachmentFailures.Create("outside_scope");
             var prepared = new Dictionary<string, AttachmentDocumentInfo>(StringComparer.Ordinal);
-            var reads = new SemaphoreSlim(1, 1);
+            var imports = new SemaphoreSlim(1, 1);
             return new HarnessFileMaterialSource(generation, exactItems.Concat(items).ToArray(), true,
                 async (item, unit, offset, maxBytes, cancellation) =>
                 {
-                    await reads.WaitAsync(cancellation).ConfigureAwait(false);
-                    try
+                    if (selected.TryGetValue(item.Id, out var selectedInfo))
                     {
-                        if (selected.TryGetValue(item.Id, out var selectedInfo))
-                        {
-                            CheckSelectedPdf(selectedInfo, cancellation);
-                            if (unit > selectedInfo.UnitCount) throw new HarnessMaterialReadException("invalid_file_page");
-                            var text = workspace.ReadUnit(selectedInfo.Id, unit);
-                            CheckSelectedPdf(selectedInfo, cancellation);
-                            return HarnessFileMaterialPageBuilder.Build(item, selectedInfo with { SourceMessageId = item.SourceMessageId },
-                                text, offset, maxBytes);
-                        }
-                        return await ReadHarnessQqFileAsync(generation, account, item, unit, offset, maxBytes, prepared, cancellation).ConfigureAwait(false);
+                        CheckSelectedPdf(selectedInfo, cancellation);
+                        var info = await workspace.EnsureOcrAsync(selectedInfo.Id, cancellation).ConfigureAwait(false);
+                        if (unit > info.UnitCount) throw new HarnessMaterialReadException("invalid_file_page");
+                        var text = workspace.ReadUnit(info.Id, unit);
+                        CheckSelectedPdf(selectedInfo, cancellation);
+                        return HarnessFileMaterialPageBuilder.Build(item, info with { SourceMessageId = item.SourceMessageId },
+                            text, offset, maxBytes);
                     }
-                    finally { reads.Release(); }
+                    return await ReadHarnessQqFileAsync(generation, account, item, unit, offset, maxBytes, PrepareQqFileAsync, cancellation).ConfigureAwait(false);
                 }, async (item, unit, cancellation) =>
                 {
-                    await reads.WaitAsync(cancellation).ConfigureAwait(false);
-                    try
+                    if (selected.TryGetValue(item.Id, out var selectedInfo))
                     {
-                        if (selected.TryGetValue(item.Id, out var selectedInfo))
-                        {
-                            CheckSelectedPdf(selectedInfo, cancellation);
-                            _ = FileLibrary;
-                            using var original = _fileLibrary!.OpenOriginal(selectedInfo.Id, cancellation);
-                            var visual = await AttachmentPdfPageReader.PrepareAsync(selectedInfo, original, unit, cancellation,
-                                item.SourceMessageId).ConfigureAwait(false);
-                            try { CheckSelectedPdf(selectedInfo, cancellation); return visual.Image; }
-                            catch { visual.Image.Dispose(); throw; }
-                        }
-                        return await ReadHarnessFilePageImageAsync(generation, account, item, unit, prepared, cancellation).ConfigureAwait(false);
+                        CheckSelectedPdf(selectedInfo, cancellation);
+                        _ = FileLibrary;
+                        using var original = _fileLibrary!.OpenOriginal(selectedInfo.Id, cancellation);
+                        var visual = await AttachmentPdfPageReader.PrepareAsync(selectedInfo, original, unit, cancellation,
+                            item.SourceMessageId).ConfigureAwait(false);
+                        try { CheckSelectedPdf(selectedInfo, cancellation); return visual.Image; }
+                        catch { visual.Image.Dispose(); throw; }
                     }
-                    finally { reads.Release(); }
+                    return await ReadHarnessFilePageImageAsync(generation, account, item, unit, PrepareQqFileAsync, cancellation).ConfigureAwait(false);
                 })
             {
                 OpenMediaSpool = () => new ProtectedReadMediaSpool(_runtime),
-                OpenFullReadFile = (item, cancellation) => OpenFullReadFileAsync(generation, account, item,
-                    selected.GetValueOrDefault(item.Id), workspace, cancellation)
+                OpenFullReadFile = (item, preferPdfPageImages, cancellation) => OpenFullReadFileAsync(generation, account, item,
+                    selected.GetValueOrDefault(item.Id), workspace, preferPdfPageImages, cancellation)
             };
 
             void CheckSelectedPdf(AttachmentDocumentInfo info, CancellationToken cancellation)
             {
                 cancellation.ThrowIfCancellationRequested();
                 GetActiveChatScope(generation);
-                if (_archive.BoundAccountId != account || workspace.RequireInfo(info.Id) != info)
+                if (_archive.BoundAccountId != account || !AttachmentCache.SameSource(workspace.RequireInfo(info.Id), info))
                     throw QqAttachmentFailures.Create("outside_scope");
+            }
+
+            // Text and page-image tools share the downloaded original. A text tool waiting
+            // for OCR must not hold the import gate while another tool needs the pixels.
+            async Task<AttachmentDocumentInfo> PrepareQqFileAsync(HarnessFileMaterialDescriptor item, CancellationToken cancellation)
+            {
+                await imports.WaitAsync(cancellation).ConfigureAwait(false);
+                try
+                {
+                    if (prepared.TryGetValue(item.Id, out var info)) return info;
+                    info = await PrepareQqBoundedAttachmentAsync(generation, item.SourceMessageId, item.ElementPosition, cancellation)
+                        .ConfigureAwait(false);
+                    if (info.SourceMessageId != item.SourceMessageId) throw QqAttachmentFailures.Create("source_changed");
+                    prepared.Add(item.Id, info);
+                    return info;
+                }
+                finally { imports.Release(); }
             }
         }, token);
 
     private async Task<HarnessFileReadLease> OpenFullReadFileAsync(Guid generation, string account,
         HarnessFileMaterialDescriptor item, AttachmentDocumentInfo? selected, AttachmentWorkspace workspace,
-        CancellationToken cancellationToken)
+        bool preferPdfPageImages, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
@@ -186,7 +194,7 @@ public sealed partial class LiveDesktopSession
                             if (image is null)
                             {
                                 var visual = await renderer.PrepareAsync(sourceInfo, page, readToken,
-                                    item.SourceMessageId).ConfigureAwait(false);
+                                    item.SourceMessageId, retainBitmap: preferPdfPageImages).ConfigureAwait(false);
                                 image = visual.Image;
                                 _ = CheckSource(readToken);
                                 if (cacheKey is { } pendingKey)
@@ -197,7 +205,7 @@ public sealed partial class LiveDesktopSession
                             return image;
                         }
                         catch { image?.Dispose(); throw; }
-                    }, cancellationToken), token).ConfigureAwait(false);
+                    }, cancellationToken, preferPdfPageImages), token).ConfigureAwait(false);
                 pending = null;
                 return structuredLease;
             }
@@ -231,7 +239,7 @@ public sealed partial class LiveDesktopSession
             if (_archive.BoundAccountId != account) throw QqAttachmentFailures.Create("outside_scope");
             if (selected is not null)
             {
-                if (workspace.RequireInfo(selected.Id) != selected) throw QqAttachmentFailures.Create("outside_scope");
+                if (!AttachmentCache.SameSource(workspace.RequireInfo(selected.Id), selected)) throw QqAttachmentFailures.Create("outside_scope");
                 return null;
             }
             var source = _archive.ReadScopedMessage(active.Scope, item.SourceMessageId) ?? throw QqAttachmentFailures.Create("outside_scope");
@@ -253,22 +261,15 @@ public sealed partial class LiveDesktopSession
 
     private async Task<HarnessFileMaterialPage> ReadHarnessQqFileAsync(Guid generation, string account,
         HarnessFileMaterialDescriptor item, int unit, int offset, int maxBytes,
-        IDictionary<string, AttachmentDocumentInfo> prepared, CancellationToken token)
+        Func<HarnessFileMaterialDescriptor, CancellationToken, Task<AttachmentDocumentInfo>> prepare, CancellationToken token)
     {
         _ = CheckSource();
-        if (!prepared.TryGetValue(item.Id, out var info))
-        {
-            info = await PrepareQqBoundedAttachmentAsync(generation, item.SourceMessageId, item.ElementPosition, token).ConfigureAwait(false);
-            _ = CheckSource();
-            if (info.SourceMessageId != item.SourceMessageId) throw QqAttachmentFailures.Create("source_changed");
-            prepared[item.Id] = info;
-        }
-        if (unit < 1 || unit > info.UnitCount) throw new HarnessMaterialReadException("invalid_file_page");
+        var imported = await prepare(item, token).ConfigureAwait(false);
         _ = CheckSource();
         var workspace = GetActiveChatAttachmentWorkspace(generation);
-        AttachmentTextUnit text;
-        try { text = workspace.ReadUnit(info.Id, unit); }
-        catch { prepared.Remove(item.Id); throw; }
+        var info = await workspace.EnsureOcrAsync(imported.Id, token).ConfigureAwait(false);
+        if (unit < 1 || unit > info.UnitCount) throw new HarnessMaterialReadException("invalid_file_page");
+        var text = workspace.ReadUnit(info.Id, unit);
         var result = HarnessFileMaterialPageBuilder.Build(item, info, text, offset, maxBytes);
         _ = CheckSource(); token.ThrowIfCancellationRequested();
         return result;

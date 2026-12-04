@@ -1044,7 +1044,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 token.ThrowIfCancellationRequested();
                 await AttachContextAsync(account, snapshot.EnabledAtUtc!.Value, notices, anchors, selected.Select(job => job.IsPreview).ToArray(),
                     AcademicNoticeExtractor.MaximumBatchCharacters - Math.Min(characters, maximumAnchorCharacters), token).ConfigureAwait(false);
-                await AttachMediaAsync(account, snapshot.EnabledAtUtc!.Value.AddDays(-7), notices, token, _batchMediaReadAhead);
+                await AttachMediaAsync(account, snapshot.EnabledAtUtc!.Value.AddDays(-7), notices, token, _batchMediaReadAhead,
+                    supportsImages: selectedProvider is null || ApiConnection.SupportsImages);
                 // Commit the dispatched batch only. The first deferred notice reuses its locally prepared media.
                 selected.RemoveRange(notices.Count, selected.Count - notices.Count);
                 // Fragments left on earlier messages of this group, so a new message can complete one.

@@ -21,10 +21,10 @@ using UglyToad.PdfPig.Writer;
 namespace QqAiAssistant.App.Tests.Services;
 
 /// <summary>Real parser, SQLCipher and DPAPI/AES files; every file belongs to a new synthetic test root.</summary>
-public sealed class FileLibraryWorkspaceIntegrationTests
+public sealed partial class FileLibraryWorkspaceIntegrationTests
 {
     private const string Text = "SYNTHETIC_FILE_LIBRARY_ONLY_6e6caa\n中文资料😀";
-    private const string TinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+    internal const string TinyPng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
 
     [Fact]
     public async Task RevokingTheScopeDuringLegacyQqAttachmentReparseLeavesTheCacheEmpty()
@@ -82,13 +82,13 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         Assert.Null(result.NextUnitNumber);
     }
 
-    private static (string SourceId, Guid Generation) CreateScopedQqFile(Fixture fixture)
+    private static (string SourceId, Guid Generation) CreateScopedQqFile(Fixture fixture, string name = "说明.txt")
     {
         var now = DateTimeOffset.UtcNow;
         var group = new ConversationRef("10001", ConversationKind.Group, "20001");
         var source = MessageIdentity.CreateStableNative(group.ScopeKey, "37");
         var file = new CanonicalMessage(source, group.ScopeKey, "合成群", "sender", "合成成员", now, now, now,
-            [new(0, MessageElementKind.File, "[文件 说明.txt]")], group);
+            [new(0, MessageElementKind.File, $"[文件 {name}]")], group);
         var observation = new MessageObservation("obs-file", source.MessageId, MessageSourceType.NapCatRealtime, "batch", "37",
             new string('a', 64), "synthetic/v1", "synthetic/1",
             new(now.ToString("O"), SourceTimestampKind.Iso8601, SourceTimeZoneStatus.ExplicitOffset,
@@ -179,6 +179,67 @@ public sealed class FileLibraryWorkspaceIntegrationTests
             Assert.Single(Directory.EnumerateFiles(fixture.Runtime.Temp, "*.media"));
         }
         Assert.Empty(Directory.EnumerateFiles(fixture.Runtime.Temp, "*.media"));
+    }
+
+    [Fact]
+    public async Task SelectedPdfUsesCurrentOriginalAndAcceptsAnOlderTextManifest()
+    {
+        using var fixture = new Fixture(new FixedParser(new("pdf", [], [], HasUnreadVisuals: true)));
+        ManagedPathGuard.CreateDirectory(fixture.Runtime.Layout, fixture.Runtime.Temp);
+        await using var cache = new FullReadPreparedVisualCache(() => new ProtectedReadMediaSpool(fixture.Runtime));
+        var info = await fixture.Workspace.ImportLocalAsync(fixture.Input("本机附件.pdf", CreateSelectedPdf()));
+        Assert.Equal(1, info.UnitCount);
+        var captured = info with { Notice = "之前的解析状态" };
+        using var lease = await fixture.Library.OpenSelectedPdfVisualAsync(fixture.Workspace, captured, cache, () => { }, default);
+        Assert.Equal(2, lease.PdfPageCount);
+        using var page = await lease.ReadPageImageAsync(2, default);
+        Assert.Equal(AttachmentPdfPageReader.ImageId(info.Id, 2), page.Id);
+        Assert.Equal("attachment_" + page.Id + "_1", page.SourceEvidenceId);
+        Assert.Contains("2 / 2", page.Notice);
+        using var repeated = await lease.ReadPageImageAsync(2, default);
+        Assert.Equal(page.Sha256, repeated.Sha256);
+        Assert.Single(Directory.EnumerateFiles(fixture.Runtime.Temp, "*.media"));
+        var released = await fixture.Library.OpenSelectedPdfVisualAsync(fixture.Workspace, info, cache, () => { }, default);
+        released.Dispose();
+        await Assert.ThrowsAsync<ObjectDisposedException>(() => released.ReadPageImageAsync(2, default));
+        var replacement = new string('d', 64);
+        fixture.Archive.SaveLibraryAsset("10001", info.Id, replacement, 1, JsonSerializer.Serialize(info));
+        var changed = await Assert.ThrowsAsync<AttachmentReadException>(() => lease.ReadPageImageAsync(2, default));
+        Assert.Equal("source_changed", changed.Code);
+        Assert.NotNull(page.VerifySource);
+        Assert.Equal("source_changed", Assert.Throws<AttachmentReadException>(() => page.VerifySource!(default)).Code);
+    }
+
+    [Fact]
+    public async Task CachedSelectedQqPdfPageStillRequiresItsScopeOrFileLibrarySelection()
+    {
+        using var fixture = new Fixture(new FixedParser(new("pdf", [], [], HasUnreadVisuals: true)));
+        ManagedPathGuard.CreateDirectory(fixture.Runtime.Layout, fixture.Runtime.Temp);
+        await using var cache = new FullReadPreparedVisualCache(() => new ProtectedReadMediaSpool(fixture.Runtime));
+        const string fileName = "合成附件.pdf";
+        var (sourceId, generation) = CreateScopedQqFile(fixture, fileName);
+        using var original = new MemoryStream(CreateSelectedPdf());
+        var info = await fixture.Workspace.ImportQqSnapshotAsync(original, fileName, sourceId, generation, default, 0);
+        using var lease = await fixture.Library.OpenSelectedPdfVisualAsync(fixture.Workspace, info, cache, () => { }, default);
+        using var page = await lease.ReadPageImageAsync(1, default);
+
+        fixture.Scopes.Revoke();
+        var denied = await Assert.ThrowsAsync<AttachmentReadException>(() => lease.ReadPageImageAsync(1, default));
+        Assert.Equal("scope_required", denied.Code);
+        fixture.Workspace.GrantLibrarySelection(info.Id);
+        using var selected = await fixture.Library.OpenSelectedPdfVisualAsync(fixture.Workspace, info, cache, () => { }, default);
+        using var repeated = await selected.ReadPageImageAsync(1, default);
+        Assert.Equal(page.Sha256, repeated.Sha256);
+        fixture.Workspace.RevokeLibrarySelection(info.Id);
+        Assert.Equal("scope_required", Assert.Throws<AttachmentReadException>(() => repeated.VerifySource!(default)).Code);
+    }
+
+    private static byte[] CreateSelectedPdf()
+    {
+        var document = new PdfDocumentBuilder();
+        document.AddPage(PageSize.A4);
+        document.AddPage(PageSize.A5);
+        return document.Build();
     }
 
     [Fact]
@@ -655,7 +716,7 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         Assert.Equal(Text, File.ReadAllText(source));
     }
 
-    private sealed class Fixture : IDisposable
+    internal sealed class Fixture : IDisposable
     {
         private const string Parent = @"D:\QQ-AI-Assistant\Temp\file-library-workspace-tests";
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
@@ -668,7 +729,7 @@ public sealed class FileLibraryWorkspaceIntegrationTests
         internal ActiveQueryScopeManager Scopes { get; } = new();
         internal AttachmentWorkspace Workspace { get; }
         internal FileLibraryService Library { get; }
-        internal Fixture(ILocalAttachmentParser? parser = null)
+        internal Fixture(ILocalAttachmentParser? parser = null, BackgroundAttachmentOcr? backgroundOcr = null)
         {
             ManagedPathGuard.ValidateExistingPathChain(FixedRuntimeLayout.CreateProduction(), _root);
             Directory.CreateDirectory(_root);
@@ -686,7 +747,7 @@ public sealed class FileLibraryWorkspaceIntegrationTests
             _archive = EncryptedMessageArchive.OpenForTests(Database, _key);
             _archive.BindAccount("10001");
             Originals = new(Runtime, ProtectedArtifactArea.OriginalAttachments, () => 32L << 30);
-            Workspace = new(_archive, Scopes, parser ?? new LocalAttachmentParser(), Originals);
+            Workspace = new(_archive, Scopes, parser ?? new LocalAttachmentParser(), Originals, new(1, 1), backgroundOcr ?? new());
             Library = new(_archive, Workspace, Originals,
                 new ProtectedArtifactStore(Runtime, ProtectedArtifactArea.HarnessCheckpoints, () => 32L << 30),
                 new OpenedAttachmentStore(Runtime));

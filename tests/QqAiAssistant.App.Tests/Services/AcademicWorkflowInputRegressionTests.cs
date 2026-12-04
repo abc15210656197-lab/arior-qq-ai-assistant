@@ -172,13 +172,16 @@ public sealed class AcademicWorkflowInputRegressionTests
         var notices = new[] { Notice("a"), Notice("b"), Notice("c"), Notice("d") };
         var readAhead = new AcademicMediaReadAhead(preserveEarlierDeferrals: interleaveOtherGroup);
         var reads = new List<string>();
-        var reader = new AcademicNoticeMediaReader((media, maximum, token) => readAhead.ReadAsync(media, maximum, Decode, token));
+        var reader = new AcademicNoticeMediaReader((media, maximum, visualLimit, token) =>
+            readAhead.ReadAsync(media, maximum, visualLimit, Decode, token));
         AcademicNotice? deferred = null;
-        var first = await reader.AttachAsync(notices, _ => AcademicReadingOptions.OfficialDefaults, default,
+        var counters = new AcademicLookupCounters();
+        var first = await reader.AttachAsync(notices, _ => AcademicReadingOptions.OfficialDefaults, default, counters,
             deferAtBatchBoundary: notice => deferred = notice);
         Assert.Equal(new[] { "a", "b" }, first.Select(notice => notice.Source.MessageId));
         Assert.Equal("c", deferred?.Source.MessageId);
         Assert.Equal(new[] { "a", "b", "c" }, reads);
+        Assert.Equal(2, counters.ImagesRead);
         readAhead.KeepOnly(deferred);
 
         if (interleaveOtherGroup)
@@ -189,10 +192,11 @@ public sealed class AcademicWorkflowInputRegressionTests
             Assert.Single(Assert.Single(Assert.Single(other).AttachedMaterials).VisualImages).Dispose();
         }
         deferred = null;
-        var second = await reader.AttachAsync(notices[2..], _ => AcademicReadingOptions.OfficialDefaults, default,
+        var second = await reader.AttachAsync(notices[2..], _ => AcademicReadingOptions.OfficialDefaults, default, counters,
             deferAtBatchBoundary: notice => deferred = notice);
         readAhead.KeepOnly(deferred);
         Assert.Equal(interleaveOtherGroup ? new[] { "a", "b", "c", "e", "d" } : new[] { "a", "b", "c", "d" }, reads);
+        Assert.Equal(4, counters.ImagesRead);
         Assert.Equal(new[] { "c", "d" }, second.Select(notice => notice.Source.MessageId));
         foreach (var notice in first.Concat(second))
         {
@@ -207,14 +211,14 @@ public sealed class AcademicWorkflowInputRegressionTests
             return new(source, "查看附件") { MediaReferences = [new(source, 0, AcademicMediaKind.Image)] };
         }
 
-        Task<AcademicMediaText> Decode(AcademicMediaReference media, int _, CancellationToken token)
+        Task<AcademicMediaText> Decode(AcademicMediaReference media, int maximumCharacters, long maximumImageBytes, CancellationToken token)
         {
             token.ThrowIfCancellationRequested();
             reads.Add(media.Source.MessageId);
             var id = new string(media.Source.MessageId[0], 64);
             var bytes = new byte[imageBytes];
             bytes[0] = 42;
-            return Task.FromResult(new AcademicMediaText("本机附件文字", null,
+            return Task.FromResult(new AcademicMediaText(null, null,
                 [new HarnessImageAsset(id, "attachment_" + id + "_1", "image/png", bytes, 1024)]));
         }
     }

@@ -338,6 +338,7 @@ public partial class App
             viewModel.ConfigureAttachmentWorkspace(session.CreateChatAttachmentWorkspace(scope));
             viewModel.ConfigureFileLibrary(session.FileLibrary);
             viewModel.ConfigureHarnessImagePreparation(session.CreateChatImagePreparation(scope));
+            viewModel.ConfigureSelectedPdfVisualOpen(session.CreateChatPdfVisualOpen(scope));
             viewModel.ConfigureHarnessImageMaterials(session.CreateHarnessImageMaterialsAsync);
             viewModel.ConfigureHarnessFileMaterials(session.CreateHarnessQuestionFileMaterialsAsync);
             viewModel.ConfigureChatHistory(session.ChatHistoryStore);

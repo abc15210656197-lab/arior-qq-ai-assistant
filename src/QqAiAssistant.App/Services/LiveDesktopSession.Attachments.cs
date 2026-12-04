@@ -20,6 +20,7 @@ public interface IDesktopQqAttachmentSession
 public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IMcpAttachmentPageStore
 {
     private readonly Lock _attachmentStores = new();
+    private readonly BackgroundAttachmentOcr _backgroundAttachmentOcr = new();
     private AttachmentWorkspace? _attachments;
     private ProtectedArtifactStore? _attachmentOriginals;
     private FileLibraryService? _fileLibrary;
@@ -29,7 +30,7 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
     }
     public IAttachmentWorkspace AttachmentWorkspace
     {
-        get { lock (_attachmentStores) return _attachments ??= new(_archive, ScopeManager, new LocalAttachmentParser(), OriginalStore, _attachmentImports); }
+        get { lock (_attachmentStores) return _attachments ??= new(_archive, ScopeManager, new LocalAttachmentParser(), OriginalStore, _attachmentImports, _backgroundAttachmentOcr); }
     }
     public IFileLibraryService FileLibrary
     {

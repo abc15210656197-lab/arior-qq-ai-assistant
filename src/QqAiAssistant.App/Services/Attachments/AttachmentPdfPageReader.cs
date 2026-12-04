@@ -50,7 +50,7 @@ internal static class AttachmentPdfPageReader
         internal int PageRenderCount { get; private set; }
 
         internal async Task<AttachmentPdfPageVisual> PrepareAsync(AttachmentDocumentInfo info, int page,
-            CancellationToken token, string? sourceMessageId = null)
+            CancellationToken token, string? sourceMessageId = null, bool retainBitmap = false)
         {
             var source = ValidateRequest(info, original, page, token, sourceMessageId, fullRead);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -76,7 +76,7 @@ internal static class AttachmentPdfPageReader
             catch (AttachmentReadException) { throw; }
             catch
             { throw new AttachmentReadException("pdf_page_unavailable", "无法读取这个 PDF 页面，未用文字提取代替看页；原件仍保留。"); }
-            finally { ReleasePage(); }
+            finally { if (!retainBitmap) ReleasePage(); }
         }
 
         internal async Task<SoftwareBitmap> GetBitmapAsync(int page, CancellationToken token)

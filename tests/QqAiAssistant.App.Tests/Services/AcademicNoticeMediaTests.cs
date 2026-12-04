@@ -117,6 +117,118 @@ public sealed class AcademicNoticeMediaTests
         Assert.Equal("m1", Assert.Single(client.Request!.AcademicImages).AcademicEvidenceAlias);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StandaloneVisualReachesModelBeforeOcrAndGroundsItsActualExtractedQuote(bool isPdf)
+    {
+        const string quote = "星空观测活动于11月14日19:00在东区操场集合。";
+        const string response = """
+            [{"source":"m1","items":[{"title":"星空观测活动","kind":"event","change":"create",
+            "evidence":"星空观测活动于11月14日19:00在东区操场集合。","date":"2026-11-14","date_quote":"11月14日",
+            "time":"19:00","time_quote":"19:00","date_role":"start"}]}]
+            """;
+        var source = Source();
+        var media = isPdf ? new AcademicMediaReference(source, 0, AcademicMediaKind.File, "活动.pdf") : Image(source, 0);
+        var notice = Notice("") with { MediaReferences = [media] };
+        var recognized = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var proof = new AcademicMediaProof(() => recognized.Task.IsCompletedSuccessfully ? quote : null,
+            recognized.Task, _ => throw new InvalidOperationException("The scheduled OCR supplies this quote."), _ => { });
+        var id = new string('c', 64);
+        using var picture = new HarnessImageAsset(id, $"attachment_{id}_1", "image/jpeg", new byte[] { 1, 2, 3 }, 1024);
+        var reader = new AcademicNoticeMediaReader((_, _, _) => Task.FromResult(new AcademicMediaText(null, null, [picture]) { Proof = proof }));
+        var prepared = Assert.Single(await reader.AttachAsync([notice], _ => AcademicReadingOptions.OfficialDefaults, default,
+            promoteFileOnly: isPdf));
+        Assert.Equal(isPdf ? AcademicMediaText.PdfVisualOnlyStatus : AcademicMediaText.VisualOnlyStatus, prepared.Text);
+
+        var model = new Stub(response);
+        var operation = new AcademicNoticeExtractor(model).ExtractAsync([prepared]);
+        var initial = Assert.IsType<AiRequest>(model.Request);
+        Assert.Equal("m1", Assert.Single(initial.AcademicImages).AcademicEvidenceAlias);
+        Assert.DoesNotContain(quote, initial.Evidence[0].Text, StringComparison.Ordinal);
+        Assert.False(operation.IsCompleted);
+
+        recognized.SetResult();
+        var item = Assert.Single((await operation.WaitAsync(TimeSpan.FromSeconds(5)))[source.MessageId]);
+        Assert.Equal(quote, item.Evidence);
+        Assert.False(item.EvidenceUnverified);
+        Assert.Same(initial, model.Request);
+    }
+
+    [Fact]
+    public async Task ActualRemainingVisualBudgetChoosesWhenTextIsTheOnlyAvailableInput()
+    {
+        var source = Source();
+        var notice = Notice("星空观测活动资料。") with
+        {
+            MediaReferences = [Image(source, 0), new(source, 1, AcademicMediaKind.File, "活动.pdf")]
+        };
+        var id = new string('d', 64);
+        using var picture = new HarnessImageAsset(id, $"attachment_{id}_1", "image/jpeg",
+            new byte[checked((int)AcademicNoticeMediaReader.MaximumBatchImageBytes)], 1024);
+        var reader = new AcademicNoticeMediaReader((media, _, visualBudget, _) =>
+        {
+            if (media.Kind == AcademicMediaKind.Image)
+            {
+                Assert.Equal(AcademicNoticeMediaReader.MaximumBatchImageBytes, visualBudget);
+                return Task.FromResult(new AcademicMediaText(null, null, [picture]));
+            }
+            Assert.Equal(0, visualBudget);
+            return Task.FromResult(new AcademicMediaText(Poster, null));
+        });
+        var counters = new AcademicLookupCounters();
+        var attached = Assert.Single(await reader.AttachAsync([notice], _ => AcademicReadingOptions.OfficialDefaults, default, counters));
+        Assert.Equal(new[] { AcademicMediaText.VisualOnlyStatus, Poster }, attached.AttachedMaterials.Select(item => item.Text));
+        Assert.Equal(1, counters.ImagesRead);
+        Assert.Equal(1, counters.FilesRead);
+        Assert.Equal(0, counters.MediaUnread);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALinkedPdfUsesNativeTextImmediatelyAndWaitsOnlyForAnActuallyCitedScan(bool nativeContainsSchedule)
+    {
+        const string original = "星空观测活动安排见附件。";
+        const string schedule = "星空观测活动于2026年11月14日19:00在东区操场集合。";
+        const string response = """
+            [{"source":"m1","items":[{"title":"星空观测活动","kind":"event","change":"create","evidence":"星空观测活动安排见附件。",
+            "schedule_source":"m2","schedule_evidence":"星空观测活动于2026年11月14日19:00在东区操场集合。",
+            "date":"2026-11-14","date_quote":"2026年11月14日","time":"19:00","time_quote":"19:00","date_role":"start"}]}]
+            """;
+        var notice = Notice(original) with { MediaReferences = [new(Source(), 1, AcademicMediaKind.File, "星空观测活动.pdf")] };
+        var id = new string('e', 64);
+        using var picture = new HarnessImageAsset(id, $"attachment_{id}_1", "image/jpeg", new byte[] { 1, 2, 3 }, 1024);
+        var requested = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requiredCalls = 0;
+        var proof = new AcademicMediaProof(() => null, null, _ =>
+        {
+            requiredCalls++;
+            return requested.Task;
+        }, _ => { });
+        var text = nativeContainsSchedule ? schedule : "活动须知及路线说明。";
+        var reader = new AcademicNoticeMediaReader((_, _, _) =>
+            Task.FromResult(new AcademicMediaText(text, null, [picture]) { Proof = proof }));
+        var attached = Assert.Single(await reader.AttachAsync([notice], _ => AcademicReadingOptions.OfficialDefaults, default));
+        var model = new Stub(response);
+
+        var operation = new AcademicNoticeExtractor(model).ExtractAsync([attached]);
+        var initial = Assert.IsType<AiRequest>(model.Request);
+        Assert.Equal("m2", Assert.Single(initial.AcademicImages).AcademicEvidenceAlias);
+        Assert.Equal(text, initial.Evidence[1].Text);
+        Assert.Equal(nativeContainsSchedule ? 0 : 1, requiredCalls);
+        if (!nativeContainsSchedule)
+        {
+            Assert.False(operation.IsCompleted);
+            requested.SetResult(schedule);
+        }
+
+        var candidate = Assert.Single((await operation.WaitAsync(TimeSpan.FromSeconds(5)))[notice.Source.MessageId]);
+        Assert.Equal(schedule, candidate.ScheduleEvidence?.Quote);
+        Assert.Equal(Assert.Single(attached.AttachedMaterials).LinkedMaterial, candidate.ScheduleEvidence?.LinkedMaterial);
+        Assert.Same(initial, model.Request);
+    }
+
     [Fact]
     public async Task AFailedReadIsKeptAsUnreadMaterialAndAnImageOnlyMessageStaysBlank()
     {

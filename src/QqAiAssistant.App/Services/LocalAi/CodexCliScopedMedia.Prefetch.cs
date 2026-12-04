@@ -34,7 +34,8 @@ internal sealed partial class CodexCliScopedMedia
             var read = await TryReadMaterialAsync(() => _streamImageSource!.ReadAsync(image.Id, token)).ConfigureAwait(false);
             return new(read.Value, null, read.FailureCode);
         }
-        var opened = await TryReadMaterialAsync(() => _streamFileSource!.OpenFullReadAsync(item.File!.Id, token))
+        var opened = await TryReadMaterialAsync(() => _streamFileSource!.OpenFullReadAsync(item.File!.Id, token,
+            preferPdfPageImages: _streamSupportsImages))
             .ConfigureAwait(false);
         return new(null, opened.Value, opened.FailureCode);
     }

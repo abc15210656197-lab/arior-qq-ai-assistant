@@ -19,6 +19,9 @@ public sealed record AiEvidence(string MessageId, string Text, string? SourceLab
     /// <summary>Local display-only reference to the explicitly selected original, never a model-supplied path.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public AiLocalAttachmentSource? LocalAttachment { get; init; }
+    internal bool? LocalAttachmentHasText { get; init; }
+    internal int? LocalAttachmentPage { get; init; }
+    internal bool LocalAttachmentIsOcr { get; init; }
     /// <summary>An earlier message supplied for context and supplemental quotations only.</summary>
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsReadOnlyOverlapContext { get; init; }

@@ -179,7 +179,7 @@ public sealed partial class FullReadMainWindowViewModelTests
             return Task.FromResult(new HarnessFileMaterialSource(generation, items, true,
                 (item, unit, _, _, token) => ReadPageAsync(item, unit, token))
             {
-                OpenFullReadFile = (item, _) =>
+                OpenFullReadFile = (item, _, _) =>
                 {
                     if (item.Id == fileIds[0]) firstFileOpened.TrySetResult();
                     return Task.FromResult(new HarnessFileReadLease(

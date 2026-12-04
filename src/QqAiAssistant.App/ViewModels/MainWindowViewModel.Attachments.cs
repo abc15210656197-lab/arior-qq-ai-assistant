@@ -288,16 +288,21 @@ public sealed partial class MainWindowViewModel
         ReadCapturedAttachmentEvidenceAsync(_attachedDocuments.Select(item => item.Info).ToArray(), _attachmentWorkspace, cancellationToken);
 
     private async Task<IReadOnlyList<AiEvidence>> ReadCapturedAttachmentEvidenceAsync(
-        IReadOnlyList<AttachmentDocumentInfo> documents, IAttachmentWorkspace? workspace, CancellationToken token)
+        IReadOnlyList<AttachmentDocumentInfo> documents, IAttachmentWorkspace? workspace, CancellationToken token,
+        bool waitForOcr = false)
     {
         if (documents.Count == 0) return [];
         if (workspace is null) throw new LocalAiException("attachment_unavailable", "所选附件的读取服务不可用；未忽略附件发送问题。");
         try
         {
-            var evidence = await Task.Run(() => workspace.ReadEvidence(documents.Select(item => item.Id).ToArray(), token).ToArray(), token);
+            var ids = documents.Select(item => item.Id).ToArray();
+            var evidence = workspace is AttachmentWorkspace retained
+                ? await retained.ReadCurrentEvidenceAsync(ids, waitForOcr, token)
+                : await Task.Run(() => workspace.ReadEvidence(ids, token).ToArray(), token);
             token.ThrowIfCancellationRequested();
-            if (evidence.Length != documents.Sum(item => (long)item.UnitCount) || evidence.Any(item => item is null || string.IsNullOrWhiteSpace(item.Text)) ||
-                evidence.Select(item => item.MessageId).Distinct(StringComparer.Ordinal).Count() != evidence.Length)
+            if ((workspace is not AttachmentWorkspace && evidence.Count != documents.Sum(item => (long)item.UnitCount)) ||
+                evidence.Any(item => item is null || string.IsNullOrWhiteSpace(item.Text)) ||
+                evidence.Select(item => item.MessageId).Distinct(StringComparer.Ordinal).Count() != evidence.Count)
                 throw new AttachmentReadException("cache_incomplete", "附件分段不完整。");
             return evidence;
         }

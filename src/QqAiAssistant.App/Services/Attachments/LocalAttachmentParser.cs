@@ -12,7 +12,7 @@ using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 namespace QqAiAssistant.App.Services.Attachments;
 
 /// <summary>Bounded local text extraction. It never resolves links, executes Office content, or interprets visual content as read.</summary>
-public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
+public sealed partial class LocalAttachmentParser : ILocalAttachmentParser, IDeferredVisualAttachmentParser
 {
     private const int MaximumLegacyOcrAdapterBytes = 100 * 1024 * 1024;
     public const int MaximumExtractedTextBytes = 32 * 1024 * 1024;
@@ -43,7 +43,18 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
     }
 
     public Task<AttachmentParseResult> ParseAsync(Stream content, string displayName,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        ParseAsync(content, displayName, deferOcr: false, cancellationToken);
+
+    bool IDeferredVisualAttachmentParser.CanDeferVisualOcr(string displayName) =>
+        Path.GetExtension(displayName).ToLowerInvariant() is ".pdf" or ".png" or ".jpg" or ".jpeg" or ".bmp" or
+            ".webp" or ".gif" or ".tif" or ".tiff";
+
+    Task<AttachmentParseResult> IDeferredVisualAttachmentParser.ParseWithoutOcrAsync(Stream content, string displayName,
+        CancellationToken cancellationToken) => ParseAsync(content, displayName, deferOcr: true, cancellationToken);
+
+    private Task<AttachmentParseResult> ParseAsync(Stream content, string displayName, bool deferOcr,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(content);
         ArgumentException.ThrowIfNullOrWhiteSpace(displayName);
@@ -66,9 +77,15 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
                     case ".docx": ParseWord(content, output, cancellationToken); break;
                     case ".pptx": ParsePresentation(content, output, cancellationToken); break;
                     case ".xlsx": ParseWorkbook(content, output, cancellationToken); break;
-                    case ".pdf": await ParsePdfAsync(content, output, cancellationToken).ConfigureAwait(false); break;
+                    case ".pdf": await ParsePdfAsync(content, output, deferOcr, cancellationToken).ConfigureAwait(false); break;
                     case ".png": case ".jpg": case ".jpeg": case ".bmp": case ".webp": case ".gif": case ".tif": case ".tiff":
-                        await ParseImageAsync(content, output, cancellationToken).ConfigureAwait(false);
+                        if (deferOcr)
+                        {
+                            await ValidateImageHeaderAsync(content, cancellationToken).ConfigureAwait(false);
+                            output.Add("图片 1", string.Empty, unreadVisuals: true);
+                            output.HasPendingOcr = true;
+                        }
+                        else await ParseImageAsync(content, output, cancellationToken).ConfigureAwait(false);
                         break;
                     default: throw new AttachmentReadException("attachment_unsupported", "暂不支持这种附件格式；未将文件名当作已读正文。");
                 }
@@ -116,10 +133,35 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
         output.Add("图片 1 · OCR", text ?? string.Empty, isOcr: true, unreadVisuals: true);
     }
 
-    private async Task ParsePdfAsync(Stream source, Output output, CancellationToken token)
+    private static async Task ValidateImageHeaderAsync(Stream source, CancellationToken token)
+    {
+        var header = new byte[12];
+        var length = await source.ReadAtLeastAsync(header, header.Length, false, token).ConfigureAwait(false);
+        var signature = header.AsSpan(0, length);
+        if (signature.StartsWith(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }) ||
+            signature.StartsWith(new byte[] { 0xFF, 0xD8, 0xFF }) ||
+            signature.StartsWith("BM"u8) || signature.StartsWith("GIF87a"u8) || signature.StartsWith("GIF89a"u8) ||
+            signature.StartsWith("II\x2A\0"u8) || signature.StartsWith("MM\0\x2A"u8) ||
+            signature.StartsWith("II\x2B\0"u8) || signature.StartsWith("MM\0\x2B"u8) ||
+            signature.Length >= 12 && signature.StartsWith("RIFF"u8) && signature[8..].StartsWith("WEBP"u8))
+            return;
+        throw Invalid();
+    }
+
+    private async Task ParsePdfAsync(Stream source, Output output, bool deferOcr, CancellationToken token)
     {
         var start = source.Position;
         var pages = ReadPdfTextPages(source, token);
+        output.PdfPageCount = pages.Count;
+        if (deferOcr)
+        {
+            foreach (var page in pages)
+            {
+                output.HasPendingOcr |= string.IsNullOrWhiteSpace(page.Text);
+                AddPdfPage(output, page, null, ocrAttempted: false);
+            }
+            return;
+        }
         var scanned = pages.Where(page => string.IsNullOrWhiteSpace(page.Text)).Select(page => page.Number).ToArray();
         IReadOnlyList<AttachmentOcrPage> recognized = [];
         if (scanned.Length != 0)
@@ -145,48 +187,65 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
     }
 
     internal Task<AttachmentParseResult> ParseAcademicPdfAsync(AttachmentPdfPageReader.RenderSession renderer, AttachmentDocumentInfo info,
-        List<HarnessImageAsset> images, long maximumImageBytes, CancellationToken token) =>
+        List<HarnessImageAsset> images, long maximumImageBytes, CancellationToken token,
+        bool preferPreparedVisualToOcr = false, Func<int, bool, string?>? readAvailablePageOcr = null,
+        Action<int, string?>? rememberPageOcr = null) =>
         Task.Run(async () =>
         {
-            var output = new Output(token, maximumTextBytes: _maximumTextBytes, maximumUnits: _maximumUnits);
             var pages = ReadPdfTextPages(renderer.Original, token);
-            var includeVisuals = pages.Any(page => page.Visuals);
+            var output = new Output(token, maximumTextBytes: _maximumTextBytes, maximumUnits: _maximumUnits)
+            { PdfPageCount = pages.Count };
+            var includeVisuals = maximumImageBytes > 0 && pages.Any(page => page.Visuals);
             long imageBytes = 0;
             foreach (var page in pages)
             {
                 token.ThrowIfCancellationRequested();
-                var recognized = string.IsNullOrWhiteSpace(page.Text)
-                    ? await WindowsAttachmentOcr.ReadPdfPageTextAsync(renderer, page.Number, token).ConfigureAwait(false)
-                    : null;
-                AddPdfPage(output, page, recognized);
-                if (includeVisuals)
+                try
                 {
-                    try
+                    var visualPrepared = preferPreparedVisualToOcr && await TryPrepareVisualAsync(page.Number).ConfigureAwait(false);
+                    string? recognized = null;
+                    if (string.IsNullOrWhiteSpace(page.Text))
                     {
-                        var pageId = Convert.ToHexString(SHA256.HashData(Utf8.GetBytes($"{info.Id}:page:{page.Number}")));
-                        var visual = await renderer.PrepareAsync(info with { Id = pageId }, page.Number, token).ConfigureAwait(false);
-                        var totalBytes = imageBytes + visual.Image.EncodedByteCount;
-                        if (totalBytes > maximumImageBytes && images.Count > 0)
+                        recognized = readAvailablePageOcr?.Invoke(page.Number, visualPrepared);
+                        if (recognized is null && !visualPrepared)
                         {
-                            visual.Image.Dispose();
-                            includeVisuals = false;
-                        }
-                        else
-                        {
-                            images.Add(visual.Image);
-                            imageBytes = totalBytes;
+                            recognized = await WindowsAttachmentOcr.ReadPdfPageTextAsync(renderer, page.Number, token).ConfigureAwait(false);
+                            token.ThrowIfCancellationRequested();
+                            rememberPageOcr?.Invoke(page.Number, recognized);
                         }
                     }
-                    catch (Exception error) when (error is not OperationCanceledException)
-                    {
-                        // Keep earlier images and continue extracting OCR text for the rest of the document.
-                        includeVisuals = false;
-                    }
+                    AddPdfPage(output, page, recognized, ocrAttempted: !visualPrepared || !string.IsNullOrWhiteSpace(recognized));
+                    if (!preferPreparedVisualToOcr) await TryPrepareVisualAsync(page.Number).ConfigureAwait(false);
                 }
-                renderer.ReleasePage();
+                finally { renderer.ReleasePage(); }
             }
             token.ThrowIfCancellationRequested();
             return output.Result("pdf");
+
+            async Task<bool> TryPrepareVisualAsync(int number)
+            {
+                if (!includeVisuals) return false;
+                try
+                {
+                    var pageId = Convert.ToHexString(SHA256.HashData(Utf8.GetBytes($"{info.Id}:page:{number}")));
+                    var visual = await renderer.PrepareAsync(info with { Id = pageId }, number, token, retainBitmap: true)
+                        .ConfigureAwait(false);
+                    if (visual.Image.EncodedByteCount > maximumImageBytes - imageBytes)
+                    {
+                        visual.Image.Dispose();
+                        includeVisuals = false;
+                        return false;
+                    }
+                    images.Add(visual.Image);
+                    imageBytes += visual.Image.EncodedByteCount;
+                    return true;
+                }
+                catch (AttachmentReadException)
+                {
+                    // Isolated render failures fall back to OCR on their own page.
+                    return false;
+                }
+            }
         }, token);
 
     private List<PdfTextPage> ReadPdfTextPages(Stream source, CancellationToken token)
@@ -206,12 +265,17 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
         return pages;
     }
 
-    private static void AddPdfPage(Output output, PdfTextPage page, string? recognized)
+    private static void AddPdfPage(Output output, PdfTextPage page, string? recognized, bool ocrAttempted = true)
     {
         if (!string.IsNullOrWhiteSpace(page.Text))
         {
             output.Add($"第 {page.Number} 页", page.Text, unreadVisuals: page.Visuals);
             if (page.Visuals) output.Notice(OfficeVisualNotice);
+            return;
+        }
+        if (!ocrAttempted)
+        {
+            output.Add($"第 {page.Number} 页", string.Empty, unreadVisuals: true);
             return;
         }
         output.Notice(OcrOnlyNotice);
@@ -579,6 +643,8 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
         internal bool IsStreaming => write is not null;
         internal int UnitCount => _unitCount;
         internal bool HasUnreadVisuals { get; set; }
+        internal bool HasPendingOcr { get; set; }
+        internal int? PdfPageCount { get; set; }
         internal void Notice(string text) { if (_listedNotices.Add(text)) _notices.Add(text); }
         internal string PendingNotice => string.Join("；", _notices);
         internal void AppendRemainingNotice()
@@ -643,7 +709,8 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
                 _notices.Clear();
             }
         }
-        internal AttachmentParseResult Result(string format) => new(format, Units.AsReadOnly(), _notices.AsReadOnly(), HasUnreadVisuals);
+        internal AttachmentParseResult Result(string format) => new(format, Units.AsReadOnly(), _notices.AsReadOnly(), HasUnreadVisuals)
+        { HasPendingOcr = HasPendingOcr, PdfPageCount = PdfPageCount };
     }
 
     private sealed record PartRelation(string Id, string Type, string Target, bool External);

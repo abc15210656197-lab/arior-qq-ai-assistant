@@ -332,6 +332,7 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
         RevokeAllChatScopes();
         _lifetime.Cancel();
         StopCollection();
+        await _backgroundAttachmentOcr.DisposeAsync();
         await _fullReadPreparedVisuals.DisposeAsync();
         await _operation.WaitAsync();
         try

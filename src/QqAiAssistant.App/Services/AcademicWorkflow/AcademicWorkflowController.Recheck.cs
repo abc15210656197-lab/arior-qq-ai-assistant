@@ -1,3 +1,4 @@
+using QqAiAssistant.App.Services.LocalAi;
 using QqAiAssistant.Contracts.Messages;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
@@ -96,7 +97,8 @@ internal sealed partial class AcademicWorkflowController
                 start, end, AcademicNoticeExtractor.MaximumBatchCharacters - notice.Text.Length, token, reading.Window);
             if (recheckContext.Count != 0) notice = notice with { Context = recheckContext };
             var notices = new List<AcademicNotice> { AttachMediaCarriers(notice, anchor, refreshedNeighbors, start, end, reading) };
-            await AttachMediaAsync(account, start, notices, token, promoteFileOnly: true).ConfigureAwait(false);
+            await AttachMediaAsync(account, start, notices, token, promoteFileOnly: true,
+                supportsImages: selectedProvider is null || ApiConnection.SupportsImages).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(notices[0].Text))
                 throw new InvalidOperationException("本机尚未读到这条通知的可用原文或附件。");
             notices[0] = notices[0] with

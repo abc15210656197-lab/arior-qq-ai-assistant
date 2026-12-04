@@ -677,16 +677,16 @@ public sealed class LocalAiMainWindowViewModelTests
         var started = false;
         EventHandler observer = (_, _) =>
         {
-            if (viewModel.CancelAiCommand.CanExecute(null)) started = true;
+            if (command.IsRunning) started = true;
             else if (started) completed.TrySetResult();
         };
-        viewModel.CancelAiCommand.CanExecuteChanged += observer;
+        command.CanExecuteChanged += observer;
         try
         {
             command.Execute(null);
             await completed.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
-        finally { viewModel.CancelAiCommand.CanExecuteChanged -= observer; }
+        finally { command.CanExecuteChanged -= observer; }
     }
 
     private static CanonicalMessage Message(string nativeId, string text, DateTimeOffset time, string groupId = "10001") =>

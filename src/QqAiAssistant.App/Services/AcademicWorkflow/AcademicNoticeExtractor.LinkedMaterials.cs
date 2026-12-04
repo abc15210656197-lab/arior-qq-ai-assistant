@@ -49,8 +49,9 @@ public sealed partial class AcademicNoticeExtractor
             var role = material.Origin switch
             {
                 AcademicMaterialOrigin.QqImage => content.VisualImages.Count > 0
-                    ? "群聊原图（已完整提交图像及识别文字）"
+                    ? "群聊原图（含可用时的本机识别文字）"
                     : "群聊图片识别文字（本机识别，可能有错字或缺漏）",
+                AcademicMaterialOrigin.QqFile when content.VisualImages.Count > 0 => "群文件页面及可用正文",
                 AcademicMaterialOrigin.QqFile => "群文件完整正文",
                 _ => material.IsImage ? "网页图片识别文字" : "网页正文"
             };

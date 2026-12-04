@@ -86,7 +86,7 @@ public sealed partial class LiveDesktopSession
             RequireChatScopeOwner(manager);
             if (ReferenceEquals(manager, ScopeManager)) return (AttachmentWorkspace)AttachmentWorkspace;
             if (_chatScopes[manager] is { } workspace) return workspace;
-            return _chatScopes[manager] = new(_archive, manager, new LocalAttachmentParser(), OriginalStore, _attachmentImports);
+            return _chatScopes[manager] = new(_archive, manager, new LocalAttachmentParser(), OriginalStore, _attachmentImports, _backgroundAttachmentOcr);
         }
     }
 

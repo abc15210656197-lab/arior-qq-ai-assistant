@@ -9,12 +9,15 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 /// was not seen. The reader delegate does the local OCR or parsing; nothing here leaves the PC.
 /// </summary>
 internal sealed class AcademicNoticeMediaReader(
-    Func<AcademicMediaReference, int, CancellationToken, Task<AcademicMediaText>> read)
+    Func<AcademicMediaReference, int, long, CancellationToken, Task<AcademicMediaText>> read)
 {
     internal const int MaximumImageCharacters = 16_000;
     internal const int MaximumFileCharacters = AcademicNoticeExtractor.MaximumBatchCharacters;
     internal const int MaximumBatchCharacters = AcademicNoticeExtractor.MaximumBatchCharacters;
     internal const long MaximumBatchImageBytes = CodexCliAiClient.MaximumRequestImageBytes;
+
+    internal AcademicNoticeMediaReader(Func<AcademicMediaReference, int, CancellationToken, Task<AcademicMediaText>> read)
+        : this((media, maximum, _, token) => read(media, maximum, token)) { }
 
     internal async Task<List<AcademicNotice>> AttachAsync(IReadOnlyList<AcademicNotice> notices,
         Func<AcademicNotice, AcademicReadingOptions> options, CancellationToken token, AcademicLookupCounters? counters = null,
@@ -71,6 +74,9 @@ internal sealed class AcademicNoticeMediaReader(
             var remainingNoticeCharacters = noticeBudget;
             var materials = new List<AcademicNotice>(selected.Length);
             var imageNumbers = new Dictionary<string, int>(StringComparer.Ordinal);
+            var imagesRead = 0;
+            var filesRead = 0;
+            var mediaUnread = 0;
             foreach (var media in selected)
             {
                 var number = 0;
@@ -82,7 +88,7 @@ internal sealed class AcademicNoticeMediaReader(
                 {
                     var limit = Math.Min(media.Kind == AcademicMediaKind.Image ? MaximumImageCharacters : MaximumFileCharacters,
                         remainingNoticeCharacters);
-                    try { text = await read(media, limit, token).ConfigureAwait(false); }
+                    try { text = await read(media, limit, noticeRemainingImageBytes, token).ConfigureAwait(false); }
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                     catch (Exception) { text = AcademicMediaText.Failed("这份资料未能读取。"); }
                 }
@@ -94,7 +100,7 @@ internal sealed class AcademicNoticeMediaReader(
                     var kept = new List<QqAiAssistant.App.Services.Harness.HarnessImageAsset>(candidates.Count);
                     foreach (var image in candidates)
                     {
-                        var size = (long)image.EncodedBytes.Length;
+                        var size = (long)image.EncodedByteCount;
                         if (size <= noticeRemainingImageBytes)
                         {
                             noticeRemainingImageBytes -= size;
@@ -111,17 +117,15 @@ internal sealed class AcademicNoticeMediaReader(
                 if (readText is not null) remainingNoticeCharacters -= readText.Length;
                 if (isReadable)
                 {
-                    if (counters is not null)
-                    {
-                        if (media.Kind == AcademicMediaKind.Image) counters.ImagesRead++;
-                        else counters.FilesRead++;
-                    }
+                    if (media.Kind == AcademicMediaKind.Image) imagesRead++;
+                    else filesRead++;
                 }
-                else if (counters is not null) counters.MediaUnread++;
-                materials.Add(Material(media, notice, readText ?? (isReadable ? AcademicMediaText.VisualOnlyStatus :
-                    text.Unread ?? "这份资料未能读取。"), !isReadable, number, attachedImages));
+                else mediaUnread++;
+                materials.Add(Material(media, notice, readText ?? (isReadable ? VisualOnlyStatus(media.Kind) :
+                    text.Unread ?? "这份资料未能读取。"), !isReadable, number, attachedImages,
+                    attachedImages.Count != 0 ? text.Proof : null));
             }
-            // A message with no caption is readable through its own recognized image text or parsed file text.
+            // A message with no caption can be read through its own visual assets or local text.
             if (string.IsNullOrWhiteSpace(notice.Text))
             {
                 var readable = materials.Where(item => item.Source == notice.Source && !item.LinkedMaterialUnread).ToArray();
@@ -132,16 +136,17 @@ internal sealed class AcademicNoticeMediaReader(
                 {
                     var recognized = own.Select(item => AcademicMediaText.WithoutVisualOnlyStatus(item.Text)).OfType<string>();
                     var text = string.Join('\n', recognized);
-                    if (text.Length == 0) text = AcademicMediaText.VisualOnlyStatus;
+                    var imageText = own[0].LinkedMaterial!.IsImage;
+                    if (text.Length == 0) text = VisualOnlyStatus(imageText ? AcademicMediaKind.Image : AcademicMediaKind.File);
                     var cut = Math.Min(text.Length, MaximumBatchCharacters);
                     if (cut < text.Length && char.IsHighSurrogate(text[cut - 1])) cut--;
-                    var imageText = own[0].LinkedMaterial!.IsImage;
                     notice = notice with
                     {
                         Text = text[..cut],
                         IsImageText = imageText,
                         IsFileText = !imageText,
-                        VisualImages = own.SelectMany(item => item.VisualImages).ToArray()
+                        VisualImages = own.SelectMany(item => item.VisualImages).ToArray(),
+                        MediaProofs = own.SelectMany(item => item.MediaProofs).ToArray()
                     };
                     materials.RemoveAll(item => Array.IndexOf(own, item) >= 0);
                 }
@@ -163,6 +168,12 @@ internal sealed class AcademicNoticeMediaReader(
             batchImageBytes += imageBytes;
             batchAnchorCharacters += prepared.Text.Length;
             result[index] = prepared;
+            if (counters is not null)
+            {
+                counters.ImagesRead += imagesRead;
+                counters.FilesRead += filesRead;
+                counters.MediaUnread += mediaUnread;
+            }
         }
         return result;
     }
@@ -200,7 +211,7 @@ internal sealed class AcademicNoticeMediaReader(
     }
 
     private static AcademicNotice Material(AcademicMediaReference media, AcademicNotice anchor, string text, bool unread, int number,
-        IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> visualImages)
+        IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> visualImages, AcademicMediaProof? proof)
     {
         var image = media.Kind == AcademicMediaKind.Image;
         var title = image ? number > 1 ? $"群聊图片 {number}" : "群聊图片" :
@@ -213,10 +224,14 @@ internal sealed class AcademicNoticeMediaReader(
             },
             LinkedMaterialAnchorId = anchor.Source.MessageId,
             LinkedMaterialUnread = unread,
-            VisualImages = visualImages
+            VisualImages = visualImages,
+            MediaProofs = proof is null ? [] : [proof]
         };
     }
 
     private static string? AcademicMaterialTitle(string? fileName) =>
         AcademicExtractionWire.CleanName(fileName, 240);
+
+    private static string VisualOnlyStatus(AcademicMediaKind kind) => kind == AcademicMediaKind.Image
+        ? AcademicMediaText.VisualOnlyStatus : AcademicMediaText.PdfVisualOnlyStatus;
 }

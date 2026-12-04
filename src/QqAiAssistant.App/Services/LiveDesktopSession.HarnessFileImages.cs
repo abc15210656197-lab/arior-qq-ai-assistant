@@ -6,9 +6,8 @@ namespace QqAiAssistant.App.Services;
 
 public sealed partial class LiveDesktopSession
 {
-    // The caller holds the same catalog read gate used for file text, preventing duplicate imports/downloads.
     private async Task<HarnessImageAsset> ReadHarnessFilePageImageAsync(Guid generation, string account,
-        HarnessFileMaterialDescriptor item, int page, IDictionary<string, AttachmentDocumentInfo> prepared,
+        HarnessFileMaterialDescriptor item, int page, Func<HarnessFileMaterialDescriptor, CancellationToken, Task<AttachmentDocumentInfo>> prepare,
         CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
@@ -17,13 +16,7 @@ public sealed partial class LiveDesktopSession
         try
         {
             CheckSource();
-            if (!prepared.TryGetValue(item.Id, out var info))
-            {
-                info = await PrepareQqBoundedAttachmentAsync(generation, item.SourceMessageId, item.ElementPosition, token).ConfigureAwait(false);
-                CheckSource();
-                if (info.SourceMessageId != item.SourceMessageId) throw QqAttachmentFailures.Create("source_changed");
-                prepared[item.Id] = info;
-            }
+            var info = await prepare(item, token).ConfigureAwait(false);
             if (info.SourceMessageId != item.SourceMessageId) throw QqAttachmentFailures.Create("source_changed");
             if (info.Format != "pdf") throw new HarnessMaterialReadException("file_page_image_unsupported");
             CheckSource();

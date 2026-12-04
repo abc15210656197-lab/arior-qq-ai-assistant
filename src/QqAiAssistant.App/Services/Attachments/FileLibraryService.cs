@@ -15,7 +15,7 @@ internal sealed class FileLibraryPartialCleanupException(long removedFileBytes, 
 }
 
 /// <summary>Only assistant-owned copies and caches. Never deletes a user's source path.</summary>
-public sealed class FileLibraryService(EncryptedMessageArchive archive, AttachmentWorkspace workspace,
+public sealed partial class FileLibraryService(EncryptedMessageArchive archive, AttachmentWorkspace workspace,
     ProtectedArtifactStore originals, ProtectedArtifactStore checkpoints,
     OpenedAttachmentStore? openedFiles = null) : IFileLibraryService
 {
@@ -130,7 +130,9 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
                 return await workspace.ReparseLibraryAsync(asset, token, explicitSelection: GrantWorkspaceSelection).ConfigureAwait(false);
             var cache = archive.ReadAttachmentInfo(Account, id) ?? throw new AttachmentReadException("cache_unavailable", "文件缓存不可用。");
             if (GrantWorkspaceSelection) workspace.GrantLibrarySelection(id);
-            return JsonSerializer.Deserialize<AttachmentDocumentInfo>(cache.Manifest) ?? throw new InvalidDataException();
+            var info = JsonSerializer.Deserialize<AttachmentDocumentInfo>(cache.Manifest) ?? throw new InvalidDataException();
+            workspace.QueueLibraryOcr(info, asset);
+            return info;
         }
         finally { _actions.Release(); }
     }
@@ -140,6 +142,7 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
         await _actions.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            using var storage = await workspace.LockStorageWritesAsync(token).ConfigureAwait(false);
             var asset = RequireAsset(id);
             if (asset.BlobId is null || !originals.Contains(asset.BlobId))
                 throw new AttachmentReadException("original_unavailable", "未保留原件，不能把唯一解析副本当作可重建缓存清除；如确需移除，请使用删除助手副本。");
@@ -156,6 +159,7 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
         await _actions.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            using var storage = await workspace.LockStorageWritesAsync(token).ConfigureAwait(false);
             var asset = RequireAsset(id);
             token.ThrowIfCancellationRequested();
             long removed = 0;
@@ -222,8 +226,9 @@ public sealed class FileLibraryService(EncryptedMessageArchive archive, Attachme
     public Task SetCacheQuotaAsync(long bytes, CancellationToken token = default)
     {
         if (bytes != long.MaxValue && (bytes is < 0 or > 64L * 1024 * 1024 * 1024)) throw new AttachmentReadException("storage_quota", "文件库限额须在 0–65536 MiB 内。");
-        return Task.Run(() =>
+        return Task.Run(async () =>
         {
+            using var storage = await workspace.LockStorageWritesAsync(token).ConfigureAwait(false);
             token.ThrowIfCancellationRequested();
             archive.SetState("file-library-quota-v1", bytes == long.MaxValue ? "unlimited" : bytes.ToString(CultureInfo.InvariantCulture));
             if (workspace.CacheQuotaBytes != bytes) throw new IOException("File library quota readback failed.");

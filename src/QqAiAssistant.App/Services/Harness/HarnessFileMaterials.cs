@@ -25,6 +25,7 @@ internal sealed class HarnessFileReadLease(
 {
     internal int UnitCount { get; } = unitCount;
     internal int? PdfPageCount { get; init; }
+    internal Func<int, CancellationToken, Task<string?>>? ReadPdfPageTextFallback { get; init; }
     internal Task<HarnessFileMaterialPage> ReadAsync(int unit, int offset, int maxBytes, CancellationToken token) =>
         read(unit, offset, maxBytes, token);
 
@@ -80,13 +81,13 @@ public sealed class HarnessFileMaterialSource
     public bool ListingIsComplete { get; }
     public bool SupportsPageImages => _readPageImage is not null;
     internal Func<ProtectedReadMediaSpool>? OpenMediaSpool { get; init; }
-    internal Func<HarnessFileMaterialDescriptor, CancellationToken, Task<HarnessFileReadLease>>? OpenFullReadFile { get; init; }
+    internal Func<HarnessFileMaterialDescriptor, bool, CancellationToken, Task<HarnessFileReadLease>>? OpenFullReadFile { get; init; }
 
-    internal Task<HarnessFileReadLease> OpenFullReadAsync(string id, CancellationToken token)
+    internal Task<HarnessFileReadLease> OpenFullReadAsync(string id, CancellationToken token, bool preferPdfPageImages = false)
     {
         token.ThrowIfCancellationRequested();
         if (!_byId.TryGetValue(id, out var item)) throw new HarnessMaterialReadException("file_not_in_selected_scope");
-        return OpenFullReadFile?.Invoke(item, token) ?? Task.FromResult(new HarnessFileReadLease(
+        return OpenFullReadFile?.Invoke(item, preferPdfPageImages && SupportsPageImages, token) ?? Task.FromResult(new HarnessFileReadLease(
             (unit, offset, maxBytes, cancellation) => ReadAsync(id, unit, offset, maxBytes, cancellation),
             (page, cancellation) => ReadPageImageAsync(id, page, cancellation)));
     }

@@ -107,16 +107,18 @@ public sealed partial class MainWindowViewModel
     private static ChatHistoryMediaReceipt CaptureMediaReceipt(IHarnessQuestionSession? question,
         IReadOnlyList<HarnessImageAsset> imageAssets, ChatHistoryMediaScope selection, int attachedTextUnits = 0,
         IReadOnlySet<string>? directVisualSources = null, CodexCliScopedMedia? directMedia = null,
-        CodexCliMaterialSession? tools = null)
+        CodexCliMaterialSession? tools = null, IReadOnlySet<string>? explicitPdfPageIds = null)
     {
         var offer = question?.MediaOffer ?? tools?.Tools.MediaOffer ?? default;
         var images = question?.ImageReadStatus ?? tools?.ImageStatus ?? HarnessImageReadStatus.Empty;
         var files = question?.FileReadStatus ?? tools?.FileStatus ?? HarnessFileReadStatus.Empty;
         var readVisualSources = question?.ReadVisualSourceIds ?? directVisualSources;
         var sentAttachedImages = readVisualSources is null ? 0 : imageAssets.Count(asset =>
-            readVisualSources.Contains(asset.SourceEvidenceId));
+            readVisualSources.Contains(asset.SourceEvidenceId) && explicitPdfPageIds?.Contains(asset.SourceEvidenceId) != true);
         var receivedPdfPages = directMedia is not null && readVisualSources is not null
             ? directMedia.DeliveredPdfPages(readVisualSources) + images.DeliveredFilePages : images.DeliveredFilePages;
+        if (explicitPdfPageIds is not null && readVisualSources is not null)
+            receivedPdfPages += explicitPdfPageIds.Count(readVisualSources.Contains);
         return new(selection.QqImages && offer.Images, offer.Files, offer.PageImages,
             (directMedia?.CandidateImages ?? 0) + images.CandidateImages,
             directMedia is not null && readVisualSources is not null ? directMedia.DeliveredImages(readVisualSources) + images.DeliveredImages : images.DeliveredImages,

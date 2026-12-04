@@ -62,7 +62,7 @@ internal sealed partial class AcademicWorkflowController
                     token, allowStandaloneFile: true).ConfigureAwait(false);
                 var sourceIds = notices.Select(notice => notice.Source.MessageId).ToArray();
                 await AttachMediaAsync(account, enabled.AddDays(-7), notices, token, _batchMediaReadAhead,
-                    promoteFileOnly: true).ConfigureAwait(false);
+                    promoteFileOnly: true, supportsImages: selectedProvider is null || ApiConnection.SupportsImages).ConfigureAwait(false);
                 included.ExceptWith(sourceIds.Skip(notices.Count));
                 notices.RemoveAll(notice => string.IsNullOrWhiteSpace(notice.Text));
                 if (notices.Count > 0)

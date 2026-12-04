@@ -467,7 +467,7 @@ public sealed class CodexCliScopedMediaPrefetchTests(ITestOutputHelper output)
         Func<HarnessFileMaterialDescriptor, CancellationToken, Task<HarnessFileReadLease>> open, bool pageImages = false) =>
         new(generation, files, true, (_, _, _, _, _) => throw new InvalidOperationException("The fixture uses native file leases."),
             pageImages ? (_, _, _) => throw new InvalidOperationException("The fixture uses native PDF page leases.") : null)
-        { OpenFullReadFile = open };
+        { OpenFullReadFile = (item, _, token) => open(item, token) };
 
     private static HarnessFileReadLease TextLease(HarnessFileMaterialDescriptor file, string text, IDisposable? owner = null) =>
         new((unit, _, _, token) =>

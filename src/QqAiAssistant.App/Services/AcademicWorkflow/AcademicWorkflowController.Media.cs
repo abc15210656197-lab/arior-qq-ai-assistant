@@ -38,7 +38,7 @@ internal sealed partial class AcademicWorkflowController
     /// allows, and binds their text to the notice as linked material. Updates <paramref name="notices"/> in place.
     /// </summary>
     private async Task AttachMediaAsync(string account, DateTimeOffset authorizedStartUtc, List<AcademicNotice> notices,
-        CancellationToken token, AcademicMediaReadAhead? readAhead = null, bool promoteFileOnly = false)
+        CancellationToken token, AcademicMediaReadAhead? readAhead = null, bool promoteFileOnly = false, bool supportsImages = true)
     {
         if (!notices.Any(notice => notice.MediaReferences.Count > 0 ||
                 notice.Context?.Any(item => item.MediaReferences.Count > 0) == true))
@@ -47,13 +47,13 @@ internal sealed partial class AcademicWorkflowController
             return;
         }
         var counters = new AcademicLookupCounters();
-        var reader = new AcademicNoticeMediaReader((media, maximum, cancellation) =>
+        var reader = new AcademicNoticeMediaReader((media, maximum, maximumImages, cancellation) =>
             // Media is read only for an authorized message inside the authorized reading period.
             media.Source.SentAtUtc < authorizedStartUtc
                 ? Task.FromResult(AcademicMediaText.Failed("这份资料早于授权读取范围，未读取。"))
                 : readAhead is null
-                    ? Read(media, maximum, cancellation)
-                    : readAhead.ReadAsync(media, maximum, Read, cancellation));
+                    ? Read(media, maximum, supportsImages ? maximumImages : 0, cancellation)
+                    : readAhead.ReadAsync(media, maximum, supportsImages ? maximumImages : 0, Read, cancellation));
         AcademicNotice? deferred = null;
         var attached = await reader.AttachAsync(notices, notice => ReadingOptionsFor(notice.Source), token, counters,
                 readAhead is null ? null : notice => deferred = notice, promoteFileOnly)
@@ -62,14 +62,14 @@ internal sealed partial class AcademicWorkflowController
         readAhead?.KeepOnly(deferred);
         notices.Clear();
         notices.AddRange(attached);
-        // Closed counts only: images read (count) and files read (pages); a failure flag when some stayed unread.
+        // Closed counts only: one successful input per image or file, and a failure flag when some stayed unread.
         if (counters.ImagesRead + counters.FilesRead + counters.MediaUnread > 0)
             DiagnosticEvents.Record(DiagnosticOperation.AcademicExtraction, DiagnosticOutcome.Changed,
                 counters.MediaUnread > 0 ? DiagnosticFailure.SourceUnavailable : DiagnosticFailure.None,
                 count: counters.ImagesRead, pages: counters.FilesRead);
 
-        Task<AcademicMediaText> Read(AcademicMediaReference media, int maximum, CancellationToken cancellation) =>
-            _session.ReadAcademicMediaTextAsync(account, media, maximum, cancellation);
+        Task<AcademicMediaText> Read(AcademicMediaReference media, int maximum, long maximumImages, CancellationToken cancellation) =>
+            _session.ReadAcademicMediaTextAsync(account, media, maximum, maximumImages, cancellation);
     }
 
     /// <summary>
@@ -99,7 +99,7 @@ internal sealed class AcademicMediaReadAhead(bool preserveEarlierDeferrals = fal
 {
     private const long MaximumBytes = 2 * AcademicNoticeMediaReader.MaximumBatchImageBytes;
     private const int MaximumCharacters = 2 * AcademicNoticeMediaReader.MaximumBatchCharacters;
-    private readonly Dictionary<AcademicMediaReference, AcademicMediaText> _prepared = [];
+    private readonly Dictionary<(AcademicMediaReference Media, long VisualBudget), AcademicMediaText> _prepared = [];
     private readonly HashSet<AcademicMediaReference> _batchReads = [];
     private long _bytes;
     private int _characters;
@@ -112,31 +112,32 @@ internal sealed class AcademicMediaReadAhead(bool preserveEarlierDeferrals = fal
         _scopeVersion = (context, authorization);
     }
 
-    internal async Task<AcademicMediaText> ReadAsync(AcademicMediaReference media, int maximum,
-        Func<AcademicMediaReference, int, CancellationToken, Task<AcademicMediaText>> read, CancellationToken token)
+    internal async Task<AcademicMediaText> ReadAsync(AcademicMediaReference media, int maximum, long maximumImageBytes,
+        Func<AcademicMediaReference, int, long, CancellationToken, Task<AcademicMediaText>> read, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         if (preserveEarlierDeferrals) _batchReads.Add(media);
-        if (!_prepared.TryGetValue(media, out var material))
+        var key = (media, maximumImageBytes);
+        if (!_prepared.TryGetValue(key, out var material))
         {
             // The local parser already reads the attachment before truncating text. Keep the bounded full
             // result so a deferred notice can use its fresh per-batch allowance without another decode.
             var fullLimit = media.Kind == AcademicMediaKind.Image
                 ? AcademicNoticeMediaReader.MaximumImageCharacters : AcademicNoticeMediaReader.MaximumFileCharacters;
-            material = await read(media, fullLimit, token).ConfigureAwait(false);
-            if (material.Text is not { Length: > 0 } fullText) return material;
+            material = await read(media, fullLimit, maximumImageBytes, token).ConfigureAwait(false);
             var bytes = ImageBytes(material);
-            if (_bytes + bytes > MaximumBytes || _characters + fullText.Length > MaximumCharacters)
+            var characters = material.Text?.Length ?? 0;
+            if (bytes + characters == 0 || _bytes + bytes > MaximumBytes || _characters + characters > MaximumCharacters)
                 return Limit(material, maximum);
-            _prepared.Add(media, material);
+            _prepared.Add(key, material);
             _bytes += bytes;
-            _characters += fullText.Length;
+            _characters += characters;
         }
 
         // The batch reader can dispose images above its visual budget. Keep ownership of the cached copies.
         return Limit(material with { Images = material.Images?.Select(image =>
             new HarnessImageAsset(image.Id, image.SourceEvidenceId, image.MimeType, image.EncodedBytes,
-                image.InputTokenUpperBound, image.Notice)).ToArray() }, maximum);
+                image.InputTokenUpperBound, image.Notice) { PixelWidth = image.PixelWidth, PixelHeight = image.PixelHeight }).ToArray() }, maximum);
     }
 
     internal void KeepOnly(AcademicNotice? notice)
@@ -144,28 +145,28 @@ internal sealed class AcademicMediaReadAhead(bool preserveEarlierDeferrals = fal
         var retained = notice is null ? null :
             notice.MediaReferences.Concat((notice.Context ?? []).SelectMany(item => item.MediaReferences)).ToHashSet();
         // A scheduled community pass can visit another group before returning to an unstarted deferral.
-        foreach (var media in _prepared.Keys.Where(media => (!preserveEarlierDeferrals || _batchReads.Contains(media)) &&
-            retained?.Contains(media) != true).ToArray()) Remove(media);
+        foreach (var key in _prepared.Keys.Where(key => (!preserveEarlierDeferrals || _batchReads.Contains(key.Media)) &&
+            retained?.Contains(key.Media) != true).ToArray()) Remove(key);
         _batchReads.Clear();
     }
 
     internal void Clear()
     {
-        foreach (var media in _prepared.Keys.ToArray()) Remove(media);
+        foreach (var key in _prepared.Keys.ToArray()) Remove(key);
         _batchReads.Clear();
     }
 
-    private void Remove(AcademicMediaReference media)
+    private void Remove((AcademicMediaReference Media, long VisualBudget) key)
     {
-        var material = _prepared[media];
+        var material = _prepared[key];
         _bytes -= ImageBytes(material);
-        _characters -= material.Text!.Length;
+        _characters -= material.Text?.Length ?? 0;
         foreach (var image in material.Images ?? []) image.Dispose();
-        _prepared.Remove(media);
+        _prepared.Remove(key);
     }
 
     private static long ImageBytes(AcademicMediaText material) =>
-        material.Images?.Sum(image => (long)image.EncodedBytes.Length) ?? 0;
+        material.Images?.Sum(image => (long)image.EncodedByteCount) ?? 0;
 
     private static AcademicMediaText Limit(AcademicMediaText material, int maximum)
     {

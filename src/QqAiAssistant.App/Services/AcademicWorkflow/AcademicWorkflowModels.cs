@@ -110,6 +110,8 @@ public sealed record AcademicNotice(AcademicSource Source, string Text, string? 
     internal bool IsFileText { get; init; }
     /// <summary>Visual image assets (QQ images or rendered PDF pages) sent alongside this notice or material.</summary>
     internal IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> VisualImages { get; init; } = [];
+    /// <summary>Local-only quote verification for images already included in the extraction request.</summary>
+    internal IReadOnlyList<AcademicMediaProof> MediaProofs { get; init; } = [];
     /// <summary>A long context message shortened to its opening and its schedule sentences.</summary>
     internal bool IsExcerpt { get; init; }
     /// <summary>How a lookup round found this context message; none for the initial window.</summary>

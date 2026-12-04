@@ -14,19 +14,20 @@ public sealed partial class LocalAttachmentParser
     internal static HarnessFileReadLease OpenFullReadDocument(Stream original, HarnessFileMaterialDescriptor file,
         Action<CancellationToken> verify,
         Func<AttachmentPdfPageReader.RenderSession, int, CancellationToken, Task<HarnessImageAsset>> readPageImage,
-        CancellationToken lifetimeToken)
+        CancellationToken lifetimeToken, bool preferPdfPageImages = false)
     {
         var format = Path.GetExtension(file.DisplayName).TrimStart('.').ToLowerInvariant();
         verify(lifetimeToken);
         original.Position = 0;
         return format == "pdf"
-            ? OpenPdfFullRead(original, file, verify, readPageImage)
+            ? OpenPdfFullRead(original, file, verify, readPageImage, preferPdfPageImages)
             : new OfficeFullRead(original, file, format, verify, lifetimeToken).CreateLease();
     }
 
     private static HarnessFileReadLease OpenPdfFullRead(Stream original, HarnessFileMaterialDescriptor file,
         Action<CancellationToken> verify,
-        Func<AttachmentPdfPageReader.RenderSession, int, CancellationToken, Task<HarnessImageAsset>> readPageImage)
+        Func<AttachmentPdfPageReader.RenderSession, int, CancellationToken, Task<HarnessImageAsset>> readPageImage,
+        bool preferPdfPageImages)
     {
         PdfDocument document;
         try { document = PdfDocument.Open(new AttachmentReadStream(original)); }
@@ -58,16 +59,18 @@ public sealed partial class LocalAttachmentParser
                     try { (text, visuals) = ReadPdfPage(document, nextPage); }
                     catch (Exception error) when (error is not OperationCanceledException) { throw Invalid(); }
                     var requiresOcr = string.IsNullOrWhiteSpace(text);
-                    if (requiresOcr)
+                    var usedOcr = requiresOcr && !preferPdfPageImages;
+                    if (usedOcr)
                     {
                         text = await WindowsAttachmentOcr.ReadPdfPageTextAsync(renderer, nextPage, token).ConfigureAwait(false)
                             ?? string.Empty;
                     }
+                    if (requiresOcr && !usedOcr) text = string.Empty;
                     verify(token);
                     page = nextPage;
                     visualPage = requiresOcr ? page : null;
-                    var locator = "第 " + page.ToString(CultureInfo.InvariantCulture) + " 页" + (requiresOcr ? " · OCR" : string.Empty);
-                    output.Add(locator, text, isOcr: requiresOcr, unreadVisuals: visuals);
+                    var locator = "第 " + page.ToString(CultureInfo.InvariantCulture) + " 页" + (usedOcr ? " · OCR" : string.Empty);
+                    output.Add(locator, text, isOcr: usedOcr, unreadVisuals: visuals);
                 }
                 unit = chunks.Dequeue();
                 current = number;
@@ -85,14 +88,37 @@ public sealed partial class LocalAttachmentParser
         {
             verify(token);
             if (number < 1 || number > document.NumberOfPages) throw new HarnessMaterialReadException("invalid_file_page");
+            var retainBitmapOnFailure = preferPdfPageImages && number == visualPage;
             try
             {
                 var image = await readPageImage(renderer, number, token).ConfigureAwait(false);
+                retainBitmapOnFailure = false;
                 try { verify(token); return image; }
                 catch { image.Dispose(); throw; }
             }
+            finally
+            {
+                // Keep a failed render's bitmap for immediate OCR, never across delivery of an encoded image.
+                if (!retainBitmapOnFailure || token.IsCancellationRequested) renderer.ReleasePage();
+            }
+        }, owner)
+        {
+            PdfPageCount = document.NumberOfPages,
+            ReadPdfPageTextFallback = preferPdfPageImages ? ReadCurrentScanTextAsync : null
+        };
+
+        async Task<string?> ReadCurrentScanTextAsync(int number, CancellationToken token)
+        {
+            verify(token);
+            if (number != visualPage) throw new HarnessMaterialReadException("invalid_file_page");
+            try
+            {
+                var text = await WindowsAttachmentOcr.ReadPdfPageTextAsync(renderer, number, token).ConfigureAwait(false);
+                verify(token);
+                return string.IsNullOrWhiteSpace(text) ? null : text;
+            }
             finally { renderer.ReleasePage(); }
-        }, owner) { PdfPageCount = document.NumberOfPages };
+        }
     }
 
     private sealed class PdfFullReadOwner(Stream original, PdfDocument document, AttachmentPdfPageReader.RenderSession renderer) : IDisposable

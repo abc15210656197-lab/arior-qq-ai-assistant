@@ -85,6 +85,7 @@ public sealed partial class AcademicNoticeExtractor
             if (completion.DroppedCitations != 0) throw Rejected(DiagnosticFailure.ModelCitationRejected, completion.Answer);
             result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
             var reply = ReadCommunityReply(completion.Answer, notices.Count);
+            var mediaProofs = new MediaReplyProofs(academicImages, verifyWithProgram);
             var reviewNotices = notices.ToDictionary(n => n.Source.MessageId, StringComparer.Ordinal);
             foreach (var row in reply)
             {
@@ -113,6 +114,11 @@ public sealed partial class AcademicNoticeExtractor
                 }
                 ReadLookup(result, row, notice);
 
+                notice = await mediaProofs.ResolveAsync(notice, row.Source, row.Source, row.Items, token).ConfigureAwait(false);
+                var linkedMaterials = await mediaProofs.ResolveContextAsync(materialContext.GetValueOrDefault(row.Source), row.Source,
+                    row.Items, token).ConfigureAwait(false);
+                reviewNotices[notice.Source.MessageId] = notice;
+
                 var bindings = new Dictionary<string, AcademicNotice>(StringComparer.Ordinal);
                 var candidates = new List<AcademicCandidate>(row.Items.Length);
                 foreach (var item in row.Items)
@@ -121,16 +127,17 @@ public sealed partial class AcademicNoticeExtractor
                         throw Rejected(DiagnosticFailure.ExtractionCommunityShape, completion.Answer);
                     if (item is null) continue;
                     var context = BindTranscriptEvidence(item, notice, byAlias);
-                    if (materialContext.TryGetValue(row.Source, out var linked))
-                        foreach (var (alias, material) in linked) context.Add(alias, material);
+                    if (linkedMaterials is not null)
+                        foreach (var (alias, material) in linkedMaterials) context.Add(alias, material);
+                    var verifiedContext = await mediaProofs.ResolveContextAsync(context, row.Source, [item], token).ConfigureAwait(false);
                     var candidate = verifyWithProgram
-                        ? ValidateCommunityCandidate(item, notice, context, row.Source, relevanceRules, Options,
+                        ? ValidateCommunityCandidate(item, notice, verifiedContext, row.Source, relevanceRules, Options,
                             completion.Answer)
-                        : ParseUnverifiedCandidate(item, notice, context, targets: null, relevanceRules, communityOnly: true, Options, row.Source);
+                        : ParseUnverifiedCandidate(item, notice, verifiedContext, targets: null, relevanceRules, communityOnly: true, Options, row.Source);
                     if (candidate is not null)
                     {
                         candidates.Add(candidate);
-                        foreach (var (alias, source) in context) bindings.TryAdd(alias, source);
+                        foreach (var (alias, source) in verifiedContext ?? context) bindings.TryAdd(alias, source);
                     }
                 }
                 var distinct = ApplyRejectRule(RemoveRedundantRegistrationItems(candidates.Distinct()), rejectedRuleId, rejectRules,
@@ -153,7 +160,7 @@ public sealed partial class AcademicNoticeExtractor
                 }
                 result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
             }
-            await FinalizeExtractionAsync(result, notices, reviewNotices.Values, materials, modelId, reasoningEffort,
+            await FinalizeExtractionAsync(result, notices.Select(mediaProofs.Get), reviewNotices.Values, mediaProofs.GetMaterials(materials), modelId, reasoningEffort,
                 acceptPartial: false, verifyWithProgram, verifyWithAi ?? _reviewSchedules,
                 verifyWithAi == true || _reviewSchedules, token).ConfigureAwait(false);
             return result;
@@ -286,6 +293,7 @@ public sealed partial class AcademicNoticeExtractor
 
         result.RawModelOutput = AcademicProcessingLedgerBuilder.TruncateRawOutput(completion.Answer);
         var reply = ReadCommunityReply(completion.Answer, byAlias.Count);
+        var mediaProofs = new MediaReplyProofs(academicImages, verifyWithProgram);
         foreach (var row in reply)
         {
             if (row?.Source is null || !byAlias.Remove(row.Source, out var notice))
@@ -311,10 +319,13 @@ public sealed partial class AcademicNoticeExtractor
                 result.RejectedRuleIds[notice.Source.MessageId] = rejectedRuleId;
                 manuallyRejected = row.Disposition == "background";
             }
+            notice = await mediaProofs.ResolveAsync(notice, row.Source, row.Source, row.Items, token).ConfigureAwait(false);
+            var context = await mediaProofs.ResolveContextAsync(contextByAnchor.GetValueOrDefault(row.Source), row.Source,
+                row.Items, token).ConfigureAwait(false);
             var candidates = RemoveRedundantRegistrationItems(row.Items.Select(item => verifyWithProgram
-                    ? ValidateCommunityCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source),
+                    ? ValidateCommunityCandidate(item, notice, context,
                         row.Source, relevanceRules, Options)
-                    : ParseUnverifiedCandidate(item, notice, contextByAnchor.GetValueOrDefault(row.Source), targets: null,
+                    : ParseUnverifiedCandidate(item, notice, context, targets: null,
                         relevanceRules, communityOnly: true, Options, row.Source))
                 .OfType<AcademicCandidate>()
                 .Distinct());
@@ -331,7 +342,8 @@ public sealed partial class AcademicNoticeExtractor
             }
             result.ClarificationResolutions.AddRange(ReadClarificationResolutions(row.Questions, notice, dynamicContextMemory));
         }
-        await FinalizeExtractionAsync(result, notices, notices, materials, modelId, reasoningEffort, acceptPartial: false,
+        await FinalizeExtractionAsync(result, notices.Select(mediaProofs.Get), notices.Select(mediaProofs.Get),
+            mediaProofs.GetMaterials(materials), modelId, reasoningEffort, acceptPartial: false,
             verifyWithProgram, verifyWithAi, verifyWithAi || _reviewSchedules, token).ConfigureAwait(false);
         return result;
     }

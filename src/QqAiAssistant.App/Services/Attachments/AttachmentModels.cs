@@ -11,7 +11,11 @@ public sealed record AttachmentTextUnit(int Number, string Locator, string Text,
 }
 
 public sealed record AttachmentParseResult(string Format, IReadOnlyList<AttachmentTextUnit> Units,
-    IReadOnlyList<string> Notices, bool HasUnreadVisuals = false);
+    IReadOnlyList<string> Notices, bool HasUnreadVisuals = false)
+{
+    public bool HasPendingOcr { get; init; }
+    public int? PdfPageCount { get; init; }
+}
 
 public interface ILocalAttachmentParser
 {
@@ -25,6 +29,15 @@ public sealed record AttachmentDocumentInfo(string Id, string DisplayName, strin
 {
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool IsStreamingText { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public Guid? PendingOcrId { get; init; }
+
+    [JsonIgnore]
+    public bool IsOcrPending => PendingOcrId.HasValue;
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int? PdfPageCount { get; init; }
 }
 
 public sealed class AttachmentReadException(string code, string message) : Exception(message)

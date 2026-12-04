@@ -116,7 +116,7 @@ public sealed partial class FullReadMainWindowViewModelTests
     [Theory]
     [InlineData(null)]
     [InlineData("explicit-qq-pdf")]
-    public async Task ExplicitPdfEnablesOnlyItsOwnFileToolsWithAutomaticAssociationOff(string? sourceMessageId)
+    public async Task ExplicitScanSuppliesPagePixelsWithoutEnablingOtherFileTools(string? sourceMessageId)
     {
         using var test = new Fixture(harness: true);
         var info = new AttachmentDocumentInfo(new string('B', 64), "合成扫描件.pdf", "pdf", 1, 0, true,
@@ -130,6 +130,15 @@ public sealed partial class FullReadMainWindowViewModelTests
         test.Session.ScopeManager.Apply(proposal, proposal.RequiresExplicitConsent ? test.Session.ScopeManager.Confirm(proposal) : null);
         Assert.True(test.ViewModel.AddPreparedAttachment(info));
         var calls = 0;
+        var pageReads = 0;
+        var sentVisual = false;
+        var imageId = new string('D', 64);
+        HarnessImageAsset ReadPage(int page)
+        {
+            Assert.Equal(1, page);
+            pageReads++;
+            return new(imageId, "attachment_" + imageId + "_1", "image/jpeg", new byte[] { 1, 2, 3 }, 200);
+        }
         test.ViewModel.ConfigureHarnessFileMaterials((generation, mediaGroups, selected, _) =>
         {
             calls++;
@@ -139,18 +148,123 @@ public sealed partial class FullReadMainWindowViewModelTests
                 [new(new string('C', 64), "attachment_" + info.Id + "_1", info.DisplayName, "选定的 PDF", Start, 0)
                     { IsExplicitAttachment = true }], true,
                 (_, _, _, _, _) => throw new InvalidOperationException("not read"),
-                (_, _, _) => throw new InvalidOperationException("not read")));
+                (_, page, _) => Task.FromResult(ReadPage(page)))
+            {
+                OpenFullReadFile = (descriptor, vision, _) =>
+                {
+                    Assert.True(vision);
+                    return Task.FromResult(new HarnessFileReadLease(
+                        (unit, _, _, _) => Task.FromResult(new HarnessFileMaterialPage(descriptor.Id,
+                            descriptor.SourceMessageId, unit, "第 1 页", "", null, null, 1, true, "") { VisualPageNumber = 1 }),
+                        (page, _) => Task.FromResult(ReadPage(page))) { PdfPageCount = 1 });
+                }
+            });
         });
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            if (FullReadReviewTestReply.IsExtraction(request))
+            {
+                var scoped = Assert.Single(test.Harness!.Questions).Options.FullReadImageLookup;
+                var source = Assert.Single(request.Evidence, item => item.Text.Contains("以画面提供", StringComparison.Ordinal));
+                Assert.NotNull(scoped?.Invoke(source.MessageId));
+                Assert.Equal(info.Id, source.LocalAttachment?.DocumentId);
+                sentVisual = true;
+            }
+            return Task.FromResult(CompletionFor(request));
+        };
         Assert.False(test.ViewModel.SelectionHasMediaAssociation);
         test.ViewModel.AiQuestion = "看一下这个 PDF";
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
 
         Assert.Equal(1, calls);
+        Assert.Equal(1, pageReads);
+        Assert.True(sentVisual);
         var question = Assert.Single(test.Harness!.Questions);
         Assert.Null(question.Options.ImageMaterials);
-        Assert.True(question.Options.FileMaterials!.SupportsPageImages);
-        Assert.True(Assert.Single(question.Options.FileMaterials.Items).IsExplicitAttachment);
+        Assert.Null(question.Options.FileMaterials);
         AssertNoQqOperations(test);
+    }
+
+    [Fact]
+    public async Task AttachmentOnlyQuestionSuppliesScanPagesWithoutAnActiveQqScope()
+    {
+        using var test = new Fixture(harness: true);
+        var model = test.ViewModel;
+        var info = new AttachmentDocumentInfo(new string('B', 64), "合成扫描件.pdf", "pdf", 1, 0,
+            true, "文字识别待完成", IsStatusOnly: true) { PdfPageCount = 2, PendingOcrId = Guid.NewGuid() };
+        model.ConfigureAttachmentWorkspace(new LocalMaterialWorkspace(info));
+        var pages = new List<int>();
+        model.ConfigureSelectedPdfVisualOpen((document, _) =>
+        {
+            Assert.Equal(info.Id, document.Id);
+            return Task.FromResult(new HarnessFileReadLease(
+                (_, _, _, _) => throw new InvalidOperationException("Scan has no text to read."),
+                (page, _) =>
+                {
+                    pages.Add(page);
+                    var id = new string(page == 1 ? 'C' : 'D', 64);
+                    return Task.FromResult(new HarnessImageAsset(id, $"attachment_{id}_1", "image/jpeg", new byte[] { 1 }, 100));
+                }) { PdfPageCount = 2 });
+        });
+        await ModelCatalogTestSupport.RefreshAsync(model);
+        Assert.Null(test.Session.ScopeManager.GetCurrent());
+        Assert.True(model.AddPreparedAttachment(info));
+        model.AiQuestion = "读一下附件";
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            var session = Assert.Single(test.Harness!.Questions);
+            Assert.Equal(request.Evidence.Select(item => item.MessageId), session.Options.Assets!.Select(image => image.SourceEvidenceId));
+            Assert.All(request.Evidence, item => Assert.Equal(info.Id, item.LocalAttachment?.DocumentId));
+            return Task.FromResult(new AiCompletion("读到扫描页。", AiCompletionStatus.Completed, "stop"));
+        };
+
+        await RunAsync(model, model.AskAiCommand);
+
+        Assert.Equal([1, 2], pages);
+        Assert.Equal("读到扫描页。", model.AiAnswer);
+        AssertNoQqOperations(test);
+    }
+
+    [Fact]
+    public async Task ComposerSendsRetainedPictureAndAnswersWhileOcrIsStillBlocked()
+    {
+        var ocr = new FileLibraryWorkspaceIntegrationTests.GatedWorkspaceOcr();
+        var worker = new BackgroundAttachmentOcr();
+        using var retained = new FileLibraryWorkspaceIntegrationTests.Fixture(new LocalAttachmentParser(ocr), worker);
+        await using var stopWorker = worker;
+        using var test = new Fixture(harness: true);
+        var model = test.ViewModel;
+        model.ConfigureAttachmentWorkspace(retained.Workspace);
+        model.ConfigureHarnessImagePreparation(retained.Library.PrepareImageAssetsAsync);
+        await ModelCatalogTestSupport.RefreshAsync(model);
+        Assert.Null(test.Session.ScopeManager.GetCurrent());
+        var source = retained.Input("clipboard-screenshot.png", Convert.FromBase64String(FileLibraryWorkspaceIntegrationTests.TinyPng));
+        var timeout = TimeSpan.FromSeconds(20);
+        await model.AddLocalAttachmentsAsync([source]).WaitAsync(timeout);
+        var attachment = Assert.Single(model.AttachedDocuments);
+        await ocr.Entered.Task.WaitAsync(timeout);
+        Assert.True(attachment.Info.IsOcrPending);
+        model.AiQuestion = "看这张截图";
+        test.Client.CompletionHandler = (request, _) =>
+        {
+            Assert.False(ocr.Release.Task.IsCompleted);
+            var image = Assert.Single(Assert.Single(test.Harness!.Questions).Options.Assets!);
+            Assert.Equal(attachment.Id, image.Id);
+            Assert.Equal("image/jpeg", image.MimeType);
+            Assert.Equal((1, 1), (image.PixelWidth, image.PixelHeight));
+            Assert.Equal(new byte[] { 0xff, 0xd8 }, image.EncodedBytes.Span[..2].ToArray());
+            var evidence = Assert.Single(request.Evidence);
+            Assert.Equal(image.SourceEvidenceId, evidence.MessageId);
+            Assert.False(evidence.LocalAttachmentHasText);
+            return Task.FromResult(new AiCompletion("收到截图画面。", AiCompletionStatus.Completed, "stop"));
+        };
+
+        await RunAsync(model, model.AskAiCommand).WaitAsync(timeout);
+
+        Assert.Equal("收到截图画面。", model.AiAnswer);
+        Assert.True(retained.Workspace.RequireInfo(attachment.Id).IsOcrPending);
+        Assert.False(ocr.Release.Task.IsCompleted);
+        ocr.Release.TrySetResult();
     }
 
     [Theory]
@@ -197,7 +311,11 @@ public sealed partial class FullReadMainWindowViewModelTests
         internal AttachmentDocumentInfo Info { get; } = info ?? new(new string('A', 64), "合成笔记.txt", "txt", 1, 6, false, "");
         public Task<AttachmentDocumentInfo> ImportLocalAsync(string path, CancellationToken cancellationToken = default) => Task.FromResult(Info);
         public IReadOnlyList<AiEvidence> ReadEvidence(IReadOnlyList<string> ids, CancellationToken cancellationToken = default) =>
-            [new("attachment_" + Info.Id + "_1", "本机合成正文", "用户选择的本机附件")];
+            [new("attachment_" + Info.Id + "_1", "本机合成正文", "用户选择的本机附件")
+            {
+                LocalAttachment = new(Info.Id, Info.DisplayName, IsImage: false),
+                LocalAttachmentHasText = !Info.IsStatusOnly
+            }];
         public AttachmentTextUnit ReadUnit(string id, int unit) => new(1, "正文", "本机合成正文");
     }
     [Fact]

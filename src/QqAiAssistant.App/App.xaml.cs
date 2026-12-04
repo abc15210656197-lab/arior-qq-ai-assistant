@@ -507,6 +507,7 @@ public partial class App : Application
         viewModel.ConfigureFileLibrary(_liveSession.FileLibrary);
         viewModel.ConfigureStorageManagement(_liveSession.StorageManagement);
         viewModel.ConfigureHarnessImagePreparation(((QqAiAssistant.App.Services.Attachments.FileLibraryService)_liveSession.FileLibrary).PrepareImageAssetsAsync);
+        viewModel.ConfigureSelectedPdfVisualOpen(_liveSession.OpenSelectedPdfVisualAsync);
         viewModel.ConfigureHarnessImageMaterials(_liveSession.CreateHarnessImageMaterialsAsync);
         viewModel.ConfigureHarnessFileMaterials(_liveSession.CreateHarnessQuestionFileMaterialsAsync);
         viewModel.ConfigureChatHistory(_liveSession.ChatHistoryStore);
