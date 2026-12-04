@@ -1,5 +1,7 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation.Peers;
+using System.Windows.Automation.Provider;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Media;
@@ -12,6 +14,65 @@ namespace QqAiAssistant.App.Tests.Presentation;
 
 public sealed partial class GroupMemoryManagementRenderTests
 {
+    [Fact]
+    public void Academic_summary_toggle_acts_only_on_visibly_truncated_text() => host.Run(() =>
+    {
+        var now = DateTimeOffset.UtcNow;
+        var source = new AcademicSource("summary", "workshop", "工作坊", now);
+        var url = $"https://example.com/register?token={new string('a', 600)}";
+        var compact = Item("compact", $"请填写[报名表]({url})。", source);
+        var longSummary = Item("long", string.Join("\n", Enumerable.Repeat("请核对报名要求并准备材料。", 5)),
+            source with { MessageId = "long-summary" });
+        var snapshot = new AcademicWorkflowSnapshot(true, now, [source.GroupId], [longSummary, compact], 0, 0, true, true, null, 1);
+        var drawer = new AcademicDrawer(new SyntheticSource(snapshot, []));
+        var window = new Window
+        {
+            Content = drawer, Width = 1100, Height = 850, Left = -10000, Top = -10000,
+            WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false
+        };
+        try
+        {
+            window.Show();
+            Layout(drawer, 1100, 850);
+            var list = Assert.IsType<ListBox>(drawer.FindName("ItemList"));
+            var toggles = Descendants(list).OfType<ToggleButton>().Where(button => button.Name == "CardSummaryToggle").ToArray();
+            Assert.False(Assert.Single(toggles, button => button.DataContext is AcademicDrawer.AcademicDrawerRow row
+                && row.Item.Id == compact.Id).IsVisible);
+
+            var toggle = Assert.Single(toggles, button => button.DataContext is AcademicDrawer.AcademicDrawerRow row
+                && row.Item.Id == longSummary.Id);
+            var text = Assert.Single(Descendants(list).OfType<TextBlock>(), summary =>
+                summary.Name == "CardSummaryText" && ReferenceEquals(summary.DataContext, toggle.DataContext));
+            Assert.True(toggle.IsVisible);
+            var hitPoint = toggle.TranslatePoint(new Point(toggle.ActualWidth / 2, toggle.ActualHeight / 2), window);
+            var hit = Assert.IsAssignableFrom<DependencyObject>(window.InputHitTest(hitPoint));
+            Assert.True(ReferenceEquals(hit, toggle) || toggle.IsAncestorOf(hit));
+            var foldedHeight = text.ActualHeight;
+            var peer = Assert.IsAssignableFrom<IToggleProvider>(new ToggleButtonAutomationPeer(toggle).GetPattern(PatternInterface.Toggle));
+
+            peer.Toggle();
+            Layout(drawer, 1100, 850);
+            Assert.True(toggle.IsChecked);
+            Assert.True(text.ActualHeight > foldedHeight);
+            Assert.Contains(Descendants(toggle).OfType<TextBlock>(), label => label.Text == "收起摘要");
+
+            peer.Toggle();
+            Layout(drawer, 1100, 850);
+            Assert.False(toggle.IsChecked);
+            Assert.Equal(foldedHeight, text.ActualHeight);
+            Assert.Contains(Descendants(toggle).OfType<TextBlock>(), label => label.Text == "展开摘要");
+        }
+        finally
+        {
+            drawer.Detach();
+            window.Close();
+        }
+
+        static AcademicItem Item(string id, string details, AcademicSource source) =>
+            new(id, new("经验分享会 · 报名", AcademicItemKind.Task, "报名原文", Details: details),
+                AcademicItemStatus.Active, [source]) { Disposition = AcademicItemDisposition.Pending };
+    });
+
     /// <summary>
     /// Opt-in visual check (QQAI_CARD_PREVIEW=1): renders a synthetic multi-update registration card folded, with its
     /// sessions listed, narrow, and with its update history open, to PNG files under D:\QQ-AI-Assistant\Temp\AcademicCardPreview.

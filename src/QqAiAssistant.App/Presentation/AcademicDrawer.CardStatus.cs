@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 
@@ -9,17 +10,36 @@ internal sealed record AcademicLayeredKeyPoint(string Text, AcademicEvidenceBadg
 
 internal partial class AcademicDrawer
 {
-    // Lays the details out at the card's actual width, off screen, to decide whether “展开全文” is needed.
     private void CardDetails_OnSizeChanged(object sender, SizeChangedEventArgs args)
     {
-        if (!args.WidthChanged || sender is not TextBlock { DataContext: AcademicDrawerRow row } text ||
-            row.CardDetails is not { } details || text.ActualWidth <= 0) return;
+        if (args.WidthChanged && sender is TextBlock { DataContext: AcademicDrawerRow row } text)
+            UpdateCardDetailsOverflow(text, row);
+    }
+
+    private void CardDetails_OnDataContextChanged(object sender, DependencyPropertyChangedEventArgs args)
+    {
+        // A recycled card can receive a different summary at the same width.
+        if (sender is TextBlock text && args.NewValue is AcademicDrawerRow row)
+            UpdateCardDetailsOverflow(text, row);
+    }
+
+    private static void UpdateCardDetailsOverflow(TextBlock text, AcademicDrawerRow row)
+    {
+        if (row.CardDetails is not { } details || text.ActualWidth <= 0) return;
         var probe = new TextBlock
         {
-            Text = details, FontFamily = text.FontFamily, FontSize = text.FontSize, FontStyle = text.FontStyle,
-            FontWeight = text.FontWeight, LineHeight = text.LineHeight, LineStackingStrategy = text.LineStackingStrategy,
-            TextWrapping = TextWrapping.Wrap
+            FontFamily = text.FontFamily,
+            FontSize = text.FontSize,
+            FontStyle = text.FontStyle,
+            FontWeight = text.FontWeight,
+            FontStretch = text.FontStretch,
+            LineHeight = text.LineHeight,
+            LineStackingStrategy = text.LineStackingStrategy,
+            TextWrapping = text.TextWrapping
         };
+        // Registration URLs and Markdown link targets are shortened in the actual summary.
+        TextOptions.SetTextFormattingMode(probe, TextOptions.GetTextFormattingMode(text));
+        LinkText.PopulateInlines(probe, details, LinkText.GetLinkForeground(text), LinkText.GetCompactProseLinks(text));
         probe.Measure(new Size(text.ActualWidth, double.PositiveInfinity));
         row.CardDetailsOverflows = probe.DesiredSize.Height > AcademicDrawerRow.CollapsedDetailsHeight + 1;
     }
