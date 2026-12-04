@@ -960,14 +960,14 @@ public sealed class ConversationInboxViewModelTests
 
         var anchor = Assert.IsType<InboxMessageViewModel>(await vm.NavigateToInboxBatchAsync(group.ScopeKey, requested));
         Assert.Equal(first.MessageId, anchor.MessageId);
-        Assert.Equal("本批原消息 2 / 3", vm.InboxMonitorBatchPosition);
+        Assert.Equal("监控来源 2 / 3", vm.InboxMonitorBatchPosition);
         Assert.Equal(new[] { first.MessageId, second.MessageId }, vm.InboxTimelineMessages
             .Where(row => row.IsMonitorBatchTarget).Select(row => row.MessageId));
         Assert.DoesNotContain(vm.InboxTimelineMessages, row => row.IsReferenceTarget);
         Assert.Empty(session.PageRequests);
 
         Assert.Equal(early.MessageId, (await vm.MoveInboxBatchAnchorAsync(-1))?.MessageId);
-        Assert.Equal("本批原消息 1 / 3", vm.InboxMonitorBatchPosition);
+        Assert.Equal("监控来源 1 / 3", vm.InboxMonitorBatchPosition);
         Assert.Equal(early.MessageId, Assert.Single(vm.InboxTimelineMessages, row => row.IsMonitorBatchTarget).MessageId);
         Assert.Equal(new[] { null, early.MessageId }, exactReads);
 

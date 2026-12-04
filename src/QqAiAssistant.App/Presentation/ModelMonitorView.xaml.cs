@@ -1181,7 +1181,7 @@ internal partial class ModelMonitorView : UserControl
                 $"{group.MessageCount} 条 · {sealedStatus}"))
             .Concat((live?.QuietWaitingGroups ?? []).Select(group => new QuietGroupRow(group.GroupName,
                 group.ReadyAtUtc > now
-                    ? $"{group.MessageCount} 条 · {FormatBeijingStamp(group.ReadyAtUtc, now)} 封批"
+                    ? $"{group.MessageCount} 条待封批 · 预计 {FormatBeijingStamp(group.ReadyAtUtc, now)}"
                     : $"{group.MessageCount} 条 · 静默期已到，等待封批")))
             .ToArray();
         if (!_railWaitingGroups.SequenceEqual(waiting))

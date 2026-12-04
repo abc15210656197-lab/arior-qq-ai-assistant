@@ -1669,12 +1669,13 @@
               <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,8,0"
                           Visibility="{Binding HasInboxMonitorBatch, Converter={StaticResource BooleanVisibility}}">
                 <TextBlock Text="{Binding InboxMonitorBatchPosition}" VerticalAlignment="Center" Margin="0,0,5,0"
-                           FontSize="11.5" Foreground="{StaticResource MutedInkBrush}" AutomationProperties.LiveSetting="Polite"/>
+                           FontSize="11.5" Foreground="{StaticResource MutedInkBrush}" AutomationProperties.LiveSetting="Polite"
+                           ToolTip="黄色标记来自你在监控中点开的材料列表。附近的未标黄消息在此供对照。"/>
                 <Button Content="↑" Style="{StaticResource QuietButton}" MinHeight="30" Padding="8,4"
-                        AutomationProperties.Name="本批上一条原消息" ToolTip="本批上一条原消息"
+                        AutomationProperties.Name="上一条监控来源" ToolTip="上一条监控来源"
                         Click="InboxPreviousBatchMessage_OnClick" IsEnabled="{Binding CanGoToPreviousInboxBatchMessage}"/>
                 <Button Content="↓" Style="{StaticResource QuietButton}" MinHeight="30" Padding="8,4"
-                        AutomationProperties.Name="本批下一条原消息" ToolTip="本批下一条原消息"
+                        AutomationProperties.Name="下一条监控来源" ToolTip="下一条监控来源"
                         Click="InboxNextBatchMessage_OnClick" IsEnabled="{Binding CanGoToNextInboxBatchMessage}"/>
               </StackPanel>
               <Button Content="回到最新" Command="{Binding RefreshInboxCommand}" Style="{StaticResource SecondaryButton}"

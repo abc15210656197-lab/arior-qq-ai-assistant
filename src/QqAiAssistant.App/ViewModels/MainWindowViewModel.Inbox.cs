@@ -101,7 +101,7 @@ public sealed partial class MainWindowViewModel
     public bool CanGoToNextInboxBatchMessage => !_inboxLoading && _inboxMonitorBatch is { } batch &&
         batch.AnchorIndex + 1 < batch.AvailableIds.Length;
     public string InboxMonitorBatchPosition => _inboxMonitorBatch is { } batch
-        ? $"本批原消息 {batch.AnchorIndex + 1} / {batch.AvailableIds.Length}" : string.Empty;
+        ? $"监控来源 {batch.AnchorIndex + 1} / {batch.AvailableIds.Length}" : string.Empty;
     internal long InboxPageVersion => _inboxPageVersion;
     internal InboxMessageViewModel? InboxContextMentionAnchor => _inboxMonitorBatch is { } batch
         ? InboxTimelineMessages.FirstOrDefault(row => row.MessageId == batch.AvailableIds[batch.AnchorIndex])
