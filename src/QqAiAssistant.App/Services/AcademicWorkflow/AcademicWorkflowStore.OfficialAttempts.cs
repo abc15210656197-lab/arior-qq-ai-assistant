@@ -191,6 +191,19 @@ public sealed partial class AcademicWorkflowStore
         }
     }
 
+    internal int QueueFailedNotificationRetries(IReadOnlySet<string> visibleGroups, DateTimeOffset now)
+    {
+        lock (_sync)
+        {
+            if (!CanSendToCurrentRecipient) return 0;
+            var jobs = _pending.Values.Where(job => IsFailed(job) && !job.AttemptInProgress && !job.ManualRetryGranted &&
+                    visibleGroups.Contains(job.Source.GroupId) && IsAuthorized(job.Source.GroupId))
+                .Select(job => GrantManualAttempt(job, now)).ToArray();
+            if (jobs.Length > 0) Persist(_state, jobs, NoHandledJobs, []);
+            return jobs.Length;
+        }
+    }
+
     private static bool SameOfficialAttempt(AcademicJob pending, AcademicJob dispatched)
     {
         var active = pending with { AuthorizationVersion = dispatched.AuthorizationVersion };

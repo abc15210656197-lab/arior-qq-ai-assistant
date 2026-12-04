@@ -339,6 +339,16 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         store.RetryPending(now);
     });
 
+    public Task RetryFailedNotificationsAsync()
+    {
+        var queued = 0;
+        return ChangeAsync(store =>
+        {
+            var visibleGroups = _groups.Concat(_communityGroups).Select(group => group.Id).ToHashSet(StringComparer.Ordinal);
+            queued = store.QueueFailedNotificationRetries(visibleGroups, DateTimeOffset.UtcNow);
+        }, completionNotice: () => queued > 0 ? $"已为 {queued:N0} 条失败通知安排重试。" : "当前没有可重新排队的失败通知。");
+    }
+
     public Task RefreshAsync() => ChangeAsync(store =>
     {
         var snapshot = store.Snapshot(includeTimetableItems: false);

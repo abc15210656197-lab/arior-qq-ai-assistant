@@ -111,6 +111,7 @@ internal partial class AcademicDrawer
         var runs = _snapshot.ProcessingLedger ?? [];
         var latest = runs.Count > 0 ? runs[0] : null;
         _heroRetryRunId = null;
+        LedgerHeroRetryFailedButton.Visibility = Visibility.Collapsed;
 
         var pendingCount = Math.Max(live?.PendingCount ?? 0, _snapshot.Workflow?.Pending ?? 0);
 
@@ -266,7 +267,9 @@ internal partial class AcademicDrawer
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
             LedgerHeroRefreshButton.Visibility = Visible(_snapshot.Workflow?.Enabled == true);
             LedgerHeroRefreshButton.IsEnabled = !_busy;
-            var canRetry = latestNoticeRun is { Status: not AcademicProcessingRunStatus.Succeeded, Entries.Length: > 0 };
+            LedgerHeroRetryFailedButton.Visibility = Visible(retryCount > 0);
+            LedgerHeroRetryFailedButton.IsEnabled = !_busy && _snapshot.Workflow is { Enabled: true, RequiresProviderAuthorization: false };
+            var canRetry = retryCount == 0 && latestNoticeRun is { Status: not AcademicProcessingRunStatus.Succeeded, Entries.Length: > 0 };
             _heroRetryRunId = canRetry ? latestNoticeRun!.Id : null;
             LedgerHeroRetryButton.Visibility = Visible(canRetry);
             LedgerHeroRetryButton.IsEnabled = !_busy && canRetry;
@@ -415,6 +418,9 @@ internal partial class AcademicDrawer
         if (answer != MessageBoxResult.Yes) return;
         await RunAsync(_source.ClearPendingQueueAsync, "未能清空待处理队列，请重试。");
     }
+
+    private async void LedgerHeroRetryFailed_OnClick(object sender, RoutedEventArgs args) =>
+        await RunAsync(_source.RetryFailedNotificationsAsync, "未能将失败通知重新排队，请重试。");
 
     private async void LedgerHeroRetry_OnClick(object sender, RoutedEventArgs args)
     {

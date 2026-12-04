@@ -2309,6 +2309,40 @@ public sealed class AcademicWorkflowStoreTests
     }
 
     [Fact]
+    public void TargetedRetryQueuesOnlyVisibleFailuresWaitingForManualRetry()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable([Group, OtherGroup], Start);
+        Assert.True(store.Enqueue(Source("visible-failed", Start)));
+        Assert.True(store.Enqueue(Source("hidden-failed", Start, OtherGroup)));
+
+        var now = Start;
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            now = now.AddHours(1);
+            var due = store.GetDueJobs(now, 5);
+            Assert.Equal(2, due.Count);
+            foreach (var job in due) store.Retry(job, now);
+        }
+
+        now = now.AddHours(1);
+        Assert.True(store.Enqueue(Source("automatic-retry", now)));
+        store.Retry(Assert.Single(store.GetDueJobs(now, 5)), now);
+        Assert.True(store.Enqueue(Source("fresh", now)));
+
+        Assert.Equal(1, store.QueueFailedNotificationRetries(new HashSet<string> { Group }, now));
+        Assert.Equal(0, store.QueueFailedNotificationRetries(new HashSet<string> { Group }, now));
+        Assert.Equal(0, store.Snapshot(availableGroupIds: new HashSet<string> { Group }).Failed);
+        Assert.Equal(1, store.Snapshot(availableGroupIds: new HashSet<string> { OtherGroup }).Failed);
+
+        var jobs = store.GetDueJobs(now, 5);
+        Assert.Equal(2, jobs.Count);
+        Assert.True(Assert.Single(jobs, job => job.Source.MessageId == "visible-failed").ManualRetryGranted);
+        Assert.False(Assert.Single(jobs, job => job.Source.MessageId == "fresh").ManualRetryGranted);
+    }
+
+    [Fact]
     public void RepeatedFailuresStopAutomaticRetryUntilUserRestartsTheJob()
     {
         using var fixture = new Fixture();

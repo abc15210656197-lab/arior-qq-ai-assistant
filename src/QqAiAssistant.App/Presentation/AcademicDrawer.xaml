@@ -2589,6 +2589,9 @@
                       <Button x:Name="LedgerHeroRefreshButton" Content="全面刷新" Click="LedgerHeroRefresh_OnClick"
                               Style="{StaticResource ChecklistAction}" Visibility="Collapsed" Margin="4,0,0,0"
                               ToolTip="补查已授权群的消息，并重新整理近期事项；比立即整理慢。"/>
+                      <Button x:Name="LedgerHeroRetryFailedButton" Content="重试失败通知" Click="LedgerHeroRetryFailed_OnClick"
+                              Style="{StaticResource ChecklistAction}" Visibility="Collapsed" Margin="4,0,0,0"
+                              ToolTip="为当前可见队列中等待手动重试的失败通知各安排一次重试。"/>
                       <Button x:Name="LedgerHeroRetryButton" Content="重新整理" Click="LedgerHeroRetry_OnClick"
                               Style="{StaticResource ChecklistAction}" Visibility="Collapsed" Margin="4,0,0,0"
                               ToolTip="重新整理最近一批未完成的消息"/>

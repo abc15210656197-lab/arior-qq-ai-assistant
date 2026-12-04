@@ -23,6 +23,8 @@ internal interface IAcademicDrawerSource
     Task SetPausedAsync(bool paused);
     Task ImportPreviewAsync();
     Task RetryAsync();
+    Task RetryFailedNotificationsAsync() =>
+        Task.FromException(new NotSupportedException("当前数据源不支持重试失败通知。"));
     Task RefreshAsync();
     /// <summary>Flushes only the official groups currently waiting in the quiet-window buffer without triggering a full archive/resummary refresh.</summary>
     Task FlushQuietWindowAsync() => RefreshAsync();
