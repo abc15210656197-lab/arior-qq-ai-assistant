@@ -21,8 +21,10 @@ public sealed partial class LiveDesktopSession
     /// the PDFs chosen for this question.
     /// </summary>
     internal Task<HarnessFileMaterialSource> CreateHarnessQuestionFileMaterialsAsync(Guid generation, IReadOnlySet<string>? mediaGroupIds,
-        IReadOnlyList<AttachmentDocumentInfo> selectedPdfs, CancellationToken token) =>
-        Task.Run(() =>
+        IReadOnlyList<AttachmentDocumentInfo> selectedPdfs, CancellationToken token)
+    {
+        var options = CaptureAttachmentAiReadingOptions();
+        return Task.Run(() =>
         {
             token.ThrowIfCancellationRequested(); var active = GetActiveChatScope(generation);
             var account = _archive.BoundAccountId ?? throw QqAttachmentFailures.Create("outside_scope");
@@ -46,13 +48,14 @@ public sealed partial class LiveDesktopSession
             var mediaScope = MediaScope(active.Scope, mediaGroupIds);
             IReadOnlyList<ArchiveMediaElement> elements = mediaScope is null
                 ? [] : _archive.ReadScopedMediaElements(mediaScope, MessageElementKind.File, token);
-            var items = elements.Select(element => new HarnessFileMaterialDescriptor(
+            var items = elements.Where(element => options.ReadGif || !AttachmentReadBudget.IsGif(FileDisplayName(element.FileText ?? "")))
+                .Select(element => new HarnessFileMaterialDescriptor(
                 Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(element.MessageId + ":file:" + element.ElementPosition))),
                 element.MessageId, FileDisplayName(element.FileText ?? ""),
                 CleanFileLabel($"{BeijingTime.DateTimeWithWeekday(element.SentAtUtc)}（北京时间） · {element.GroupDisplayName} · 文件 {element.ElementPosition + 1}", 1024),
                 element.SentAtUtc, element.ElementPosition,
                 long.TryParse(element.DeclaredSize, NumberStyles.None, CultureInfo.InvariantCulture, out var size) && size >= 0 ? size : null)
-            { GroupId = element.GroupId });
+            { GroupId = element.GroupId }).ToArray();
             GetActiveChatScope(generation); token.ThrowIfCancellationRequested();
             if (_archive.BoundAccountId != account) throw QqAttachmentFailures.Create("outside_scope");
             var prepared = new Dictionary<string, AttachmentDocumentInfo>(StringComparer.Ordinal);
@@ -87,8 +90,10 @@ public sealed partial class LiveDesktopSession
                 })
             {
                 OpenMediaSpool = () => new ProtectedReadMediaSpool(_runtime),
+                FileTokenLimit = options.FileTokenLimit,
+                IgnoredGifCount = elements.Count - items.Length,
                 OpenFullReadFile = (item, preferPdfPageImages, cancellation) => OpenFullReadFileAsync(generation, account, item,
-                    selected.GetValueOrDefault(item.Id), workspace, preferPdfPageImages, cancellation)
+                    selected.GetValueOrDefault(item.Id), workspace, preferPdfPageImages, options.ReadGif, cancellation)
             };
 
             void CheckSelectedPdf(AttachmentDocumentInfo info, CancellationToken cancellation)
@@ -107,7 +112,7 @@ public sealed partial class LiveDesktopSession
                 try
                 {
                     if (prepared.TryGetValue(item.Id, out var info)) return info;
-                    info = await PrepareQqBoundedAttachmentAsync(generation, item.SourceMessageId, item.ElementPosition, cancellation)
+                    info = await PrepareQqBoundedAttachmentAsync(generation, item.SourceMessageId, item.ElementPosition, cancellation, options.ReadGif)
                         .ConfigureAwait(false);
                     if (info.SourceMessageId != item.SourceMessageId) throw QqAttachmentFailures.Create("source_changed");
                     prepared.Add(item.Id, info);
@@ -116,10 +121,11 @@ public sealed partial class LiveDesktopSession
                 finally { imports.Release(); }
             }
         }, token);
+    }
 
     private async Task<HarnessFileReadLease> OpenFullReadFileAsync(Guid generation, string account,
         HarnessFileMaterialDescriptor item, AttachmentDocumentInfo? selected, AttachmentWorkspace workspace,
-        bool preferPdfPageImages, CancellationToken cancellationToken)
+        bool preferPdfPageImages, bool readGif, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         deadline.CancelAfter(TimeSpan.FromMinutes(3));
@@ -144,6 +150,7 @@ public sealed partial class LiveDesktopSession
             }
             _ = CheckSource(token);
             var original = pending;
+            if (!readGif && AttachmentImageReader.IsGifOriginal(original)) throw new HarnessMaterialReadException("attachment_gif_disabled");
             deadline.CancelAfter(Timeout.InfiniteTimeSpan);
             // The bounded parser records all successfully parsed text, but PDF pages also need the
             // original page numbers and scan flags. Keep the native per-page PDF path for those.

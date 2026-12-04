@@ -189,7 +189,7 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser, IDef
     internal Task<AttachmentParseResult> ParseAcademicPdfAsync(AttachmentPdfPageReader.RenderSession renderer, AttachmentDocumentInfo info,
         List<HarnessImageAsset> images, long maximumImageBytes, CancellationToken token,
         bool preferPreparedVisualToOcr = false, Func<int, bool, string?>? readAvailablePageOcr = null,
-        Action<int, string?>? rememberPageOcr = null) =>
+        Action<int, string?>? rememberPageOcr = null, Predicate<HarnessImageAsset>? acceptVisual = null) =>
         Task.Run(async () =>
         {
             var pages = ReadPdfTextPages(renderer.Original, token);
@@ -230,7 +230,8 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser, IDef
                     var pageId = Convert.ToHexString(SHA256.HashData(Utf8.GetBytes($"{info.Id}:page:{number}")));
                     var visual = await renderer.PrepareAsync(info with { Id = pageId }, number, token, retainBitmap: true)
                         .ConfigureAwait(false);
-                    if (visual.Image.EncodedByteCount > maximumImageBytes - imageBytes)
+                    if (visual.Image.EncodedByteCount > maximumImageBytes - imageBytes ||
+                        acceptVisual?.Invoke(visual.Image) == false)
                     {
                         visual.Image.Dispose();
                         includeVisuals = false;

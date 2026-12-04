@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http;
 using System.Text.Json;
 using QqAiAssistant.App.Services.Attachments;
+using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.Contracts.Messages;
 using QqAiAssistant.Mcp;
 using QqAiAssistant.OneBotGateway;
@@ -51,11 +52,11 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
         PrepareQqAttachmentAsync(generation, messageId, elementPosition, allowDeferredDocument: true, cancellationToken);
 
     private Task<AttachmentDocumentInfo> PrepareQqBoundedAttachmentAsync(Guid generation, string messageId,
-        int elementPosition, CancellationToken cancellationToken) =>
-        PrepareQqAttachmentAsync(generation, messageId, elementPosition, allowDeferredDocument: false, cancellationToken);
+        int elementPosition, CancellationToken cancellationToken, bool readGif) =>
+        PrepareQqAttachmentAsync(generation, messageId, elementPosition, allowDeferredDocument: false, cancellationToken, readGif);
 
     private async Task<AttachmentDocumentInfo> PrepareQqAttachmentAsync(Guid generation, string messageId,
-        int elementPosition, bool allowDeferredDocument, CancellationToken cancellationToken)
+        int elementPosition, bool allowDeferredDocument, CancellationToken cancellationToken, bool readGif = true)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         linked.CancelAfter(TimeSpan.FromMinutes(3));
@@ -68,6 +69,9 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
             var source = _archive.ReadScopedMessage(active.Scope, messageId) ?? throw QqAttachmentFailures.Create("outside_scope");
             var element = source.Elements.SingleOrDefault(item => item.Position == elementPosition &&
                 item.Kind is MessageElementKind.File or MessageElementKind.Image) ?? throw AttachmentError("这个位置没有可读取附件。");
+            if (!readGif && AttachmentReadBudget.IsGif(element.Kind == MessageElementKind.File
+                ? FileDisplayName(element) : element.Attributes.GetValueOrDefault("file")))
+                throw new HarnessMaterialReadException("attachment_gif_disabled");
             var workspace = GetActiveChatAttachmentWorkspace(generation);
             if (await workspace.TryReadPreparedQqAsync(messageId, elementPosition, generation, token,
                 allowDeferredDocument).ConfigureAwait(false) is { } prepared)
@@ -77,6 +81,8 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
                 using var fileBytes = await ReadQqFileSnapshotAsync(generation, source, element, token).ConfigureAwait(false);
                 try
                 {
+                    if (!readGif && AttachmentImageReader.IsGifOriginal(fileBytes))
+                        throw new HarnessMaterialReadException("attachment_gif_disabled");
                     var fileName = element.Text.StartsWith("[文件 ", StringComparison.Ordinal) && element.Text.EndsWith(']') ? element.Text[4..^1] : "QQ附件";
                     var info = await workspace.ImportQqSnapshotAsync(fileBytes, fileName, messageId, generation, token,
                         elementPosition, allowDeferredDocument).ConfigureAwait(false);
@@ -91,7 +97,7 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
                 token.ThrowIfCancellationRequested(); var currentScope = GetActiveChatScope(generation);
                 if (_archive.BoundAccountId != imageAccount) throw QqAttachmentFailures.Create("outside_scope");
                 QqImageDownload.VerifySameSource(source, element, _archive.ReadScopedMessage(currentScope.Scope, messageId));
-            }, token).ConfigureAwait(false);
+            }, token, readGif).ConfigureAwait(false);
             using var bytes = image.Bytes;
             GetActiveChatScope(generation);
             return await workspace.ImportQqSnapshotAsync(bytes, image.Name, messageId, generation, token, elementPosition).ConfigureAwait(false);
@@ -106,6 +112,8 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
 
         AttachmentDocumentInfo CheckReadMode(AttachmentDocumentInfo info)
         {
+            if (!readGif && AttachmentReadBudget.IsGif(info.Format))
+                throw new HarnessMaterialReadException("attachment_gif_disabled");
             if (!allowDeferredDocument && info.IsStreamingText && LocalAttachmentParser.SupportsFullReadDocument(info.DisplayName))
                 throw new AttachmentReadException("attachment_resource_limit", "此附件正文需要在全量阅读时逐段读取。");
             return info;
@@ -113,7 +121,7 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
     }
 
     private async Task<(Stream Bytes, string Name)> ReadQqImageSnapshotAsync(CanonicalMessage source,
-        MessageElement element, Action verifySource, CancellationToken token)
+        MessageElement element, Action verifySource, CancellationToken token, bool readGif = true)
     {
         using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false,
             AutomaticDecompression = DecompressionMethods.None, UseProxy = false };
@@ -124,12 +132,15 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
         if (!response.IsSuccessStatusCode || response.Content.Headers.ContentEncoding.Count != 0 ||
             response.Content.Headers.ContentType?.MediaType is "text/html" or "application/json")
             throw QqAttachmentFailures.Create("qq_download_rejected");
+        if (!readGif && AttachmentReadBudget.IsGif(response.Content.Headers.ContentType?.MediaType))
+            throw new HarnessMaterialReadException("attachment_gif_disabled");
         using var network = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
         var bytes = await OriginalStore.SnapshotAsync(network, token).ConfigureAwait(false);
         try
         {
             if (bytes.Length == 0) throw QqAttachmentFailures.Create("file_size");
             verifySource();
+            if (!readGif && AttachmentImageReader.IsGifOriginal(bytes)) throw new HarnessMaterialReadException("attachment_gif_disabled");
             return (bytes, "QQ图片" + ImageExtension(response.Content.Headers.ContentType?.MediaType, bytes));
         }
         catch { bytes.Dispose(); throw; }
@@ -174,6 +185,7 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
 
     private static string ImageExtension(string? mediaType, Stream bytes)
     {
+        if (AttachmentImageReader.IsGifOriginal(bytes)) return ".gif";
         Span<byte> data = stackalloc byte[8];
         bytes.ReadExactly(data[..(int)Math.Min(bytes.Length, data.Length)]);
         bytes.Position = 0;
@@ -182,6 +194,7 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
         return mediaType switch { "image/png" => ".png", "image/jpeg" => ".jpg", "image/webp" => ".webp",
             "image/gif" => ".gif", "image/bmp" => ".bmp", "image/tiff" => ".tiff", _ => ".png" };
     }
+
 
     IReadOnlyList<McpAttachment> IMcpAttachmentPageStore.ListAttachments(QueryScope scope, string? messageId, int maximumResults, int offset)
     {

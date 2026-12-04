@@ -17,24 +17,31 @@ public sealed partial class LiveDesktopSession
     /// whose images and files are given to the model); null keeps the whole scope.
     /// </summary>
     public Task<HarnessImageMaterialSource> CreateHarnessImageMaterialsAsync(Guid generation, IReadOnlySet<string>? mediaGroupIds,
-        CancellationToken token = default) =>
-        Task.Run(() =>
+        CancellationToken token = default)
+    {
+        var options = CaptureAttachmentAiReadingOptions();
+        return Task.Run(() =>
         {
             token.ThrowIfCancellationRequested(); var active = GetActiveChatScope(generation);
             var account = _archive.BoundAccountId ?? throw QqAttachmentFailures.Create("outside_scope");
             var mediaScope = MediaScope(active.Scope, mediaGroupIds);
             IReadOnlyList<ArchiveMediaElement> elements = mediaScope is null
                 ? [] : _archive.ReadScopedMediaElements(mediaScope, MessageElementKind.Image, token);
-            var items = elements.Select(element => new HarnessImageMaterialDescriptor(
+            var items = elements.Where(element => options.ReadGif || !AttachmentReadBudget.IsGif(element.ImageFileName))
+                .Select(element => new HarnessImageMaterialDescriptor(
                 Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(element.MessageId + ":image:" + element.ElementPosition))),
                 element.MessageId, $"{BeijingTime.DateTimeWithWeekday(element.SentAtUtc)}（北京时间） · {element.GroupDisplayName} · 图片 {element.ElementPosition + 1}",
                 element.SentAtUtc, element.ElementPosition) { GroupId = element.GroupId }).ToArray();
             GetActiveChatScope(generation); token.ThrowIfCancellationRequested();
             if (_archive.BoundAccountId != account) throw QqAttachmentFailures.Create("outside_scope");
             return new HarnessImageMaterialSource(generation, items, true,
-                (item, cancellation) => ReadHarnessQqImageAsync(generation, account, item, cancellation))
-            { OpenMediaSpool = () => new ProtectedReadMediaSpool(_runtime) };
+                (item, cancellation) => ReadHarnessQqImageAsync(generation, account, item, options.ReadGif, cancellation))
+            {
+                OpenMediaSpool = () => new ProtectedReadMediaSpool(_runtime),
+                IgnoredGifCount = elements.Count - items.Length
+            };
         }, token);
+    }
 
     // The active scope narrowed to the conversations whose media may be read; null when none of them is in it.
     private static QueryScope? MediaScope(QueryScope scope, IReadOnlySet<string>? mediaGroupIds)
@@ -45,7 +52,7 @@ public sealed partial class LiveDesktopSession
     }
 
     private async Task<HarnessImageAsset> ReadHarnessQqImageAsync(Guid generation, string account,
-        HarnessImageMaterialDescriptor item, CancellationToken cancellationToken)
+        HarnessImageMaterialDescriptor item, bool readGif, CancellationToken cancellationToken)
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         linked.CancelAfter(TimeSpan.FromSeconds(45)); var token = linked.Token;
@@ -54,10 +61,13 @@ public sealed partial class LiveDesktopSession
             var source = CheckSource(token);
             var element = source.Elements.SingleOrDefault(element => element.Position == item.ElementPosition && element.Kind == MessageElementKind.Image)
                 ?? throw QqAttachmentFailures.Create("qq_source_invalid_reference");
+            if (!readGif && AttachmentReadBudget.IsGif(element.Attributes.GetValueOrDefault("file")))
+                throw new HarnessMaterialReadException("attachment_gif_disabled");
             using var original = TryOpenAutomaticallyRetainedQqAttachment(source, element, token, out var fingerprint) ??
                 (await ReadQqImageSnapshotAsync(source, element,
-                    () => VerifySource(token), token).ConfigureAwait(false)).Bytes;
+                    () => VerifySource(token), token, readGif).ConfigureAwait(false)).Bytes;
             VerifySource(token);
+            if (!readGif && AttachmentImageReader.IsGifOriginal(original)) throw new HarnessMaterialReadException("attachment_gif_disabled");
             HarnessImageAsset? prepared = fingerprint is null ? null :
                 await _fullReadPreparedVisuals.TryReadAsync(new(account, fingerprint), token).ConfigureAwait(false);
             try

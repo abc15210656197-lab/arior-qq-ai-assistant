@@ -15,6 +15,20 @@ internal static class AttachmentImageReader
     internal const long InputTokenUpperBound = 32768;
     private static readonly DecodeBudget Decodes = new(WindowsAttachmentOcr.AvailableDecodePixels);
 
+    internal static bool IsGifOriginal(Stream bytes)
+    {
+        if (bytes.Length < 6) return false;
+        Span<byte> header = stackalloc byte[6];
+        var originalOffset = bytes.Position;
+        try
+        {
+            bytes.Position = 0;
+            bytes.ReadExactly(header);
+            return header.SequenceEqual("GIF87a"u8) || header.SequenceEqual("GIF89a"u8);
+        }
+        finally { bytes.Position = originalOffset; }
+    }
+
     internal static Task<HarnessImageAsset> PrepareAsync(AttachmentDocumentInfo info, byte[] original, CancellationToken token) =>
         PrepareAsync(info, new MemoryStream(original, writable: false), token);
 

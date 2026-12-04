@@ -49,6 +49,33 @@ public sealed class HarnessFileMaterialTests
     }
 
     [Fact]
+    public async Task TokenLimitKeepsAnOriginalPrefixAcrossLaterUnitAndOffsetRequests()
+    {
+        var body = new string('中', 128);
+        var info = new AttachmentDocumentInfo(File.Id, File.DisplayName, "pdf", 3, 3 * body.Length,
+            false, "", File.SourceMessageId);
+        var source = new HarnessFileMaterialSource(Guid.NewGuid(), [File], true, (item, unit, offset, max, _) =>
+            Task.FromResult(HarnessFileMaterialPageBuilder.Build(item, info, new(unit, $"第 {unit} 页", body), offset, max)))
+        { FileTokenLimit = checked((int)AttachmentReadBudget.EstimateText(body) + 16) };
+
+        var late = await Assert.ThrowsAsync<HarnessMaterialReadException>(() => source.ReadAsync(File.Id, 3, 0, 7000, default));
+        Assert.Equal("file_token_limit", late.Code);
+        var first = await source.ReadAsync(File.Id, 1, 0, 7000, default);
+        var boundary = await source.ReadAsync(File.Id, 2, 0, 7000, default);
+        var repeated = await source.ReadAsync(File.Id, 2, 1, 7000, default);
+        Assert.Equal(body, first.Text);
+        Assert.Equal(2, first.NextUnitNumber);
+        Assert.True(boundary.TokenLimited);
+        Assert.InRange(boundary.Text.Length, 2, body.Length - 1);
+        Assert.Equal("第 2 页", boundary.Locator);
+        Assert.Null(boundary.NextUnitNumber);
+        Assert.Null(boundary.NextOffset);
+        Assert.Equal(boundary.Text[1..], repeated.Text);
+        Assert.Equal(1, source.ReadStatus.TokenLimitedFiles);
+        Assert.Equal(0, source.ReadStatus.FailedFiles);
+    }
+
+    [Fact]
     public async Task EmptyPagesAndRepeatedFragmentsDoNotInflateTheAttachmentCount()
     {
         var source = new HarnessFileMaterialSource(Guid.NewGuid(), [File], true, (_, unit, _, _, _) =>

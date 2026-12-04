@@ -47,6 +47,8 @@ internal sealed partial class AcademicWorkflowController
             return;
         }
         var counters = new AcademicLookupCounters();
+        var attachmentReading = _session.CaptureAttachmentAiReadingOptions();
+        readAhead?.SetAttachmentReadingOptions(attachmentReading);
         var reader = new AcademicNoticeMediaReader((media, maximum, maximumImages, cancellation) =>
             // Media is read only for an authorized message inside the authorized reading period.
             media.Source.SentAtUtc < authorizedStartUtc
@@ -69,7 +71,8 @@ internal sealed partial class AcademicWorkflowController
                 count: counters.ImagesRead, pages: counters.FilesRead);
 
         Task<AcademicMediaText> Read(AcademicMediaReference media, int maximum, long maximumImages, CancellationToken cancellation) =>
-            _session.ReadAcademicMediaTextAsync(account, media, maximum, maximumImages, cancellation);
+            _session.ReadAcademicMediaTextAsync(account, media, maximum, maximumImages, cancellation,
+                readingOptions: attachmentReading);
     }
 
     /// <summary>
@@ -104,6 +107,14 @@ internal sealed class AcademicMediaReadAhead(bool preserveEarlierDeferrals = fal
     private long _bytes;
     private int _characters;
     private (long Context, long Authorization)? _scopeVersion;
+    private AttachmentAiReadingOptions? _attachmentReading;
+
+    internal void SetAttachmentReadingOptions(AttachmentAiReadingOptions options)
+    {
+        if (_attachmentReading == options) return;
+        Clear();
+        _attachmentReading = options;
+    }
 
     internal void SetScopeVersion(long context, long authorization = 0)
     {

@@ -794,7 +794,7 @@ public sealed partial class MainWindowViewModel
                     var syntheticNotice = new AcademicNotice(
                         new AcademicSource("chat-import-link", "chat-import", "对话输入", DateTimeOffset.UtcNow),
                         rawInput) { ReadsWebLinks = true };
-                    var webResults = await AcademicNoticeMaterialReader.Create()
+                    var webResults = await AcademicNoticeMaterialReader.Create(CaptureAttachmentReadingOptions)
                         .ReadBatchAsync([syntheticNotice], token);
                     if (webResults.TryGetValue("chat-import-link", out var fetchedMaterials) && fetchedMaterials.Count > 0)
                     {

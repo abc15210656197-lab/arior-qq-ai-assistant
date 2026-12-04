@@ -92,6 +92,7 @@ internal sealed class AcademicNoticeMediaReader(
                     catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                     catch (Exception) { text = AcademicMediaText.Failed("这份资料未能读取。"); }
                 }
+                if (ReferenceEquals(text, AcademicMediaText.Ignored)) continue;
                 var readText = text.Text is { } value && !string.IsNullOrWhiteSpace(value)
                     ? value.Length <= MaximumFileCharacters ? value : value[..MaximumFileCharacters] : null;
                 IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> attachedImages = [];

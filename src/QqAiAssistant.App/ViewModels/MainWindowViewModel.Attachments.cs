@@ -95,12 +95,20 @@ public sealed partial class MainWindowViewModel
             AttachmentStatus = "附件读取服务尚未就绪，请稍后重试。";
             return;
         }
-        if (paths.Count > MaximumAttachedDocuments - _attachedDocuments.Count)
+        var readGif = CaptureAttachmentReadingOptions().ReadGif;
+        var capturedPaths = paths.Where(path => readGif || !AttachmentReadBudget.IsGif(path)).ToArray();
+        var skippedGif = paths.Count - capturedPaths.Length;
+        var gifStatus = skippedGif > 0 ? $"已按设置跳过 {skippedGif} 个 GIF。" : string.Empty;
+        if (capturedPaths.Length == 0)
+        {
+            AttachmentStatus = gifStatus;
+            return;
+        }
+        if (capturedPaths.Length > MaximumAttachedDocuments - _attachedDocuments.Count)
         {
             AttachmentStatus = "每道问题最多选择 16 个附件，请减少文件数量后重试。";
             return;
         }
-        var capturedPaths = paths.ToArray();
         var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _attachmentImportCancellation = cancellation;
         IsAttachmentBusy = true;
@@ -129,8 +137,8 @@ public sealed partial class MainWindowViewModel
                     failure = AttachmentFailureMessage(exception);
                 }
             }
-            AttachmentStatus = failed == 0 ? $"已选 {_attachedDocuments.Count} 个附件；随问题发送。" :
-                $"已添加 {added} 个；{failed} 个未读取。{failure}";
+            AttachmentStatus = (failed == 0 ? $"已选 {_attachedDocuments.Count} 个附件，随问题发送。" :
+                $"已添加 {added} 个，{failed} 个未读取。{failure}") + gifStatus;
         }
         catch (OperationCanceledException)
         {
@@ -198,6 +206,11 @@ public sealed partial class MainWindowViewModel
     public async Task PrepareQqAttachmentAsync(InboxAttachmentOption option)
     {
         if (!CanAddLocalAttachments || _liveSession is not Services.IDesktopQqAttachmentSession session) return;
+        if (!CaptureAttachmentReadingOptions().ReadGif && AttachmentReadBudget.IsGif(option.DisplayName))
+        {
+            AttachmentStatus = "已按设置跳过 GIF。";
+            return;
+        }
         var active = _chatScopeManager!.GetCurrent();
         if (active is null) { AttachmentStatus = "请先勾选并授权附件所在会话和时间范围，再读取附件。"; return; }
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);

@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
 
@@ -14,6 +15,49 @@ public sealed class AcademicNoticeMaterialCacheTests
     private const string ArticleBody = "校园活动说明";
     private const string PosterText = "报告厅二楼集合";
     private static readonly DateTimeOffset Sent = new(2026, 12, 1, 9, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task GifIsSkippedBeforeOcrAndCurrentFileBudgetAppliesToCachedPosterText()
+    {
+        const string namedGif = "https://static.example.com/animated.GIF?size=large";
+        const string hiddenGif = "https://static.example.com/content";
+        using var network = new Fixture((uri, _) =>
+        {
+            if (uri.AbsoluteUri == ArticleUrl)
+                return Page(ArticleBody + $"<img src='{namedGif}'><img src='{hiddenGif}'><img src='{ImageUrl}'>");
+            if (uri.AbsoluteUri == ImageUrl) return Image();
+            var gif = new ByteArrayContent("GIF89a"u8.ToArray());
+            gif.Headers.ContentType = new("image/gif");
+            return new(HttpStatusCode.OK) { Content = gif };
+        });
+        using var http = new HttpClient(network);
+        var options = new AttachmentAiReadingOptions();
+        var calls = 0;
+        var reader = new AcademicNoticeMaterialReader(new PublicWebService(http), (_, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            return Task.FromResult<string?>(new string('字', 512));
+        }, readAttachmentOptions: () => options);
+        var notice = Notice("notice", ArticleUrl);
+
+        var initial = (await reader.ReadBatchAsync([notice], default))["notice"];
+        Assert.Equal(2, initial.Count);
+        Assert.Equal(ArticleBody, initial[0].Text);
+        Assert.Equal(512, initial[1].Text.Length);
+        Assert.Equal(1, calls);
+        Assert.DoesNotContain(network.Calls, uri => uri.AbsoluteUri == namedGif);
+
+        options = new(FileTokenLimit: 12);
+        var limited = (await reader.ReadBatchAsync([notice], default))["notice"];
+        Assert.Equal(ArticleBody, limited[0].Text);
+        Assert.InRange(limited[1].Text.Length, 1, 511);
+        Assert.Equal(1, calls);
+
+        options = new(ReadGif: true);
+        var optedIn = (await reader.ReadBatchAsync([notice], default))["notice"];
+        Assert.Equal(4, optedIn.Count);
+        Assert.Contains(network.Calls, uri => uri.AbsoluteUri == namedGif);
+    }
 
     [Fact]
     public async Task CacheHitsRecheckTheRuleAndBindToTheCurrentAuthorizedMessage()

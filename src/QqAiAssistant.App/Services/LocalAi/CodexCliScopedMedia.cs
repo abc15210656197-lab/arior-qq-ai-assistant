@@ -24,6 +24,7 @@ internal sealed partial class CodexCliScopedMedia : IDisposable
     private readonly bool _fileCatalogComplete;
     private int _imageFailures;
     private int _fileFailures;
+    private int _ignoredGifs;
 
     private CodexCliScopedMedia(HarnessImageMaterialSource? imageSource, HarnessFileMaterialSource? fileSource,
         IReadOnlyList<HarnessImageAsset> attachedImages, IReadOnlyList<AiEvidence> attachedEvidence)
@@ -35,6 +36,7 @@ internal sealed partial class CodexCliScopedMedia : IDisposable
         CandidateFiles = fileSource?.Items.Count(item => !item.IsExplicitAttachment) ?? 0;
         _imageCatalogComplete = imageSource?.ListingIsComplete ?? true;
         _fileCatalogComplete = fileSource?.ListingIsComplete ?? true;
+        _ignoredGifs = (imageSource?.IgnoredGifCount ?? 0) + (fileSource?.IgnoredGifCount ?? 0);
     }
 
     internal IReadOnlyList<AiEvidence> Evidence => _evidence;
@@ -80,6 +82,7 @@ internal sealed partial class CodexCliScopedMedia : IDisposable
             {
                 var descriptor = items[index];
                 try { return new(await source.ReadAsync(descriptor.Id, itemToken).ConfigureAwait(false), false); }
+                catch (HarnessMaterialReadException error) when (error.Code == "attachment_gif_disabled") { return new(null, false); }
                 catch (HarnessMaterialReadException error) when (error.Code != "material_scope_revoked") { return new(null, true); }
                 catch (AttachmentReadException error) when (error.Code is not ("outside_scope" or "scope_required")) { return new(null, true); }
             },
@@ -158,7 +161,9 @@ internal sealed partial class CodexCliScopedMedia : IDisposable
                         for (var number = 1; number <= Math.Max(1, page.TotalUnits); number++)
                         {
                             fileToken.ThrowIfCancellationRequested();
-                            var asset = await source.ReadPageImageAsync(file.Id, number, fileToken).ConfigureAwait(false);
+                            HarnessImageAsset asset;
+                            try { asset = await source.ReadPageImageAsync(file.Id, number, fileToken).ConfigureAwait(false); }
+                            catch (HarnessMaterialReadException error) when (error.Code == "file_token_limit") { break; }
                             pdfPages.Add((number, asset));
                             progress?.RecordScannedPdfPage();
                         }
@@ -311,6 +316,7 @@ internal sealed partial class CodexCliScopedMedia : IDisposable
               (images < CandidateImages ? "其余未发送的画面模型没有看到。" : "") +
               (_imageCatalogComplete ? "" : "候选目录未完整列出。") +
               (_imageFailures == 0 ? "" : $"有 {_imageFailures} 张读取失败。") : string.Empty;
+        if (_ignoredGifs > 0) notice += $"按当前设置跳过了 {_ignoredGifs} 个 GIF。";
         return pdfPages == 0 ? notice : $"{notice}另发送了 {pdfPages} 页扫描版 PDF 的页面画面。";
     }
 
@@ -320,6 +326,8 @@ internal sealed partial class CodexCliScopedMedia : IDisposable
         (_fileFailures == 0 ? "" : $"有 {_fileFailures} 个文件读取未完成，缺失的内容未提供给模型。")) +
         (_streamFailedFileDescriptions.Count == 0 ? "" :
             "未完整读取的文件包括" + string.Join("、", _streamFailedFileDescriptions) + "。") +
+        (_streamLimitedFileCount == 0 ? "" : $"有 {_streamLimitedFileCount} 个文件达到读取上限，包括" +
+            string.Join("、", _streamLimitedFiles) + "。" + AttachmentReadBudget.LimitNotice(_streamFileSource!.FileTokenLimit)) +
         (_unmatchedCatalogItems == 0 ? "" : $"有 {_unmatchedCatalogItems} 项未与本轮归档原文对齐，已按目录记录单独检查。");
 
     internal AnswerSourceMap? CaptureAnswerSourceMap() => _qqOrigins.Count == 0 ? null : new(_qqOrigins);

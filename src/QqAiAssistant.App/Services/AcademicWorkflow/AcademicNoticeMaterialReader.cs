@@ -9,7 +9,7 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 /// <summary>Reads URLs present in an authorized notice using the public-only HTTP transport. The extracted
 /// poster text remains evidence linked to the notice, distinct from the archived QQ message.</summary>
 internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<byte[], CancellationToken, Task<string?>> readImageText,
-    TimeProvider? timeProvider = null)
+    TimeProvider? timeProvider = null, Func<AttachmentAiReadingOptions>? readAttachmentOptions = null)
 {
     private const int MaximumCharactersPerMaterial = 24_000;
     private const int MaximumConcurrentPageReads = 6;
@@ -34,8 +34,8 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
     private readonly RecentReads<PublicWebArticle> _articles = new(timeProvider ?? TimeProvider.System);
     private readonly RecentReads<ImageText> _images = new(timeProvider ?? TimeProvider.System);
 
-    internal static AcademicNoticeMaterialReader Create() =>
-        new(PublicWebService.Shared, new WindowsAttachmentOcr().ReadImageLinesAsync);
+    internal static AcademicNoticeMaterialReader Create(Func<AttachmentAiReadingOptions>? readAttachmentOptions = null) =>
+        new(PublicWebService.Shared, new WindowsAttachmentOcr().ReadImageLinesAsync, readAttachmentOptions: readAttachmentOptions);
 
     internal static IReadOnlyList<string> ArchivedUrls(CanonicalMessage? message) => message is null ? [] :
         message.Elements.Where(element => element.Kind == MessageElementKind.Link)
@@ -93,13 +93,15 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
     internal async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicNotice>>> ReadBatchAsync(
         IEnumerable<AcademicNotice> notices, CancellationToken token, IReadOnlyList<AcademicNotice>? transcript = null)
     {
-        var links = notices.Select(notice => (Notice: notice, Links: MaterialLinks(notice, transcript)))
+        var attachmentOptions = readAttachmentOptions?.Invoke() ?? new AttachmentAiReadingOptions();
+        var links = notices.Select(notice => (Notice: notice, Links: MaterialLinks(notice, transcript)
+                .Where(link => attachmentOptions.ReadGif || !AttachmentReadBudget.IsGif(new Uri(link.Url).AbsolutePath)).ToArray()))
             .Where(row => row.Links.Length != 0).ToArray();
         if (links.Length == 0) return new Dictionary<string, IReadOnlyList<AcademicNotice>>();
         var pages = new ConcurrentDictionary<string, IReadOnlyList<Material>>(StringComparer.Ordinal);
         await Parallel.ForEachAsync(links.SelectMany(row => row.Links).Select(link => link.Url)
             .Distinct(StringComparer.Ordinal), new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = MaximumConcurrentPageReads },
-            async (url, ct) => pages[url] = await ReadPageAsync(url, ct).ConfigureAwait(false)).ConfigureAwait(false);
+            async (url, ct) => pages[url] = await ReadPageAsync(url, attachmentOptions, ct).ConfigureAwait(false)).ConfigureAwait(false);
         return links.ToDictionary(row => row.Notice.Source.MessageId,
             row => (IReadOnlyList<AcademicNotice>)row.Links.SelectMany(link =>
                 (pages.TryGetValue(link.Url, out var material)
@@ -140,7 +142,7 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
             .Select(value => PublicWebService.TryNormalizeUrl(value, out var uri) ? uri.AbsoluteUri : null)
             .OfType<string>().Distinct(StringComparer.Ordinal).ToArray();
 
-    private async Task<IReadOnlyList<Material>> ReadPageAsync(string url, CancellationToken token)
+    private async Task<IReadOnlyList<Material>> ReadPageAsync(string url, AttachmentAiReadingOptions options, CancellationToken token)
     {
         PublicWebArticle page;
         try
@@ -157,30 +159,35 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
         if (!string.IsNullOrWhiteSpace(page.Text)) results.Add(new(new(page.Url, Label(page.Title), false), Bound(page.Text), false));
         else if (page.ImageUrls.Count == 0) results.Add(Unread(page.Url, page.Title, image: false, "网页没有可读的正文或图片。"));
 
-        var imageResults = await Task.WhenAll(page.ImageUrls.Take(PublicWebText.MaximumNoticeImages)
-            .Select(image => ReadImageAsync(image, page.Title, token))).ConfigureAwait(false);
+        var imageUrls = page.ImageUrls.Where(image => options.ReadGif || !AttachmentReadBudget.IsGif(image.AbsolutePath)).ToArray();
+        var imageResults = (await Task.WhenAll(imageUrls.Take(PublicWebText.MaximumNoticeImages)
+            .Select(image => ReadImageAsync(image, page.Title, options, token))).ConfigureAwait(false)).OfType<Material>().ToArray();
         token.ThrowIfCancellationRequested();
         // A poster-only page can be reused once at least one image has yielded evidence.
         // Its failed images are still retried independently on the next read.
         if (string.IsNullOrWhiteSpace(page.Text) && imageResults.Any(image => !image.Unread)) _articles.Remember(url, page);
         results.AddRange(imageResults);
-        if (page.ImageUrls.Count > PublicWebText.MaximumNoticeImages)
+        if (imageUrls.Length > PublicWebText.MaximumNoticeImages)
             results.Add(Unread(page.Url, page.Title, image: true, "网页还有未读取的图片。"));
         return results;
     }
 
-    private async Task<Material> ReadImageAsync(Uri image, string title, CancellationToken token)
+    private async Task<Material?> ReadImageAsync(Uri image, string title, AttachmentAiReadingOptions options, CancellationToken token)
     {
         try
         {
             // Linked web images reach both consumers as text only. Even a page with a body can put its only
             // schedule in a poster, so a cache miss still requires poster OCR to provide quotable evidence.
             // Cache text by normalized image URL and apply the current article's title on each read.
-            var recognized = await _images.ReadAsync(image.AbsoluteUri, ReadImageTextAsync,
-                static result => result.Text.Length > 0, token).ConfigureAwait(false);
-            return recognized.Text.Length == 0
+            var key = $"{options.ReadGif}:{image.AbsoluteUri}";
+            var recognized = await _images.ReadAsync(key, ReadImageTextAsync,
+                static result => result.Ignored || result.Text.Length > 0, token).ConfigureAwait(false);
+            if (recognized.Ignored) return null;
+            var budget = new AttachmentReadBudget(options.FileTokenLimit);
+            var text = budget.TakeText(recognized.Text, token);
+            return text.Length == 0
                 ? Unread(recognized.Url, title, image: true, "未能从这张图片识别文字。")
-                : new(new(recognized.Url, Label(title), true), recognized.Text, false);
+                : new(new(recognized.Url, Label(title), true), text, false);
         }
         catch (Exception error) when (error is PublicWebException ||
             error is OperationCanceledException && !token.IsCancellationRequested)
@@ -196,6 +203,9 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
                 using var timeout = new CancellationTokenSource(ImageTimeout, _clock);
                 using var deadline = CancellationTokenSource.CreateLinkedTokenSource(requestToken, timeout.Token);
                 var (url, bytes) = await web.ReadNoticeImageAsync(image, deadline.Token).ConfigureAwait(false);
+                if (!options.ReadGif && (AttachmentReadBudget.IsGif(url.AbsolutePath) ||
+                    bytes.AsSpan().StartsWith("GIF87a"u8) || bytes.AsSpan().StartsWith("GIF89a"u8)))
+                    return new(url.AbsoluteUri, "", Ignored: true);
                 var text = await readImageText(bytes, deadline.Token).ConfigureAwait(false);
                 deadline.Token.ThrowIfCancellationRequested();
                 return new(url.AbsoluteUri, string.IsNullOrWhiteSpace(text) ? "" : Bound(OcrSpacing.Replace(text, "")));
@@ -219,7 +229,7 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
     }
 
     private sealed record Material(AcademicLinkedScheduleMaterial Source, string Text, bool Unread);
-    private sealed record ImageText(string Url, string Text);
+    private sealed record ImageText(string Url, string Text, bool Ignored = false);
 
     private sealed class RecentReads<T>(TimeProvider clock) where T : class
     {

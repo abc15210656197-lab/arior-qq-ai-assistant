@@ -10,7 +10,8 @@ public sealed partial class MainWindowViewModel
     private async Task<CodexCliScopedMedia> PrepareStreamingCodexMediaAsync(Guid generation,
         IReadOnlySet<string> attachAllGroupIds, IReadOnlyList<AttachmentDocumentInfo> selectedStreamedFiles,
         IReadOnlyList<HarnessImageAsset> imageAssets, IReadOnlyList<AiEvidence> attachedEvidence,
-        CancellationToken token, bool supportsImages = true, IReadOnlySet<string>? cachedAttachmentIds = null)
+        CancellationToken token, bool supportsImages = true, IReadOnlySet<string>? cachedAttachmentIds = null,
+        string? modelId = null)
     {
         var attachScoped = attachAllGroupIds.Count > 0;
         SetAiStage("检查图片和文件目录", ChatLocalPreparation.PreparingAttachments);
@@ -22,6 +23,6 @@ public sealed partial class MainWindowViewModel
             throw new LocalAiException("attachment_unavailable", "所选群聊的媒体读取服务不可用，请重新连接后重试。");
 
         return CodexCliScopedMedia.CreateStreaming(generation, images, files, imageAssets, attachedEvidence, token,
-            supportsImages, cachedAttachmentIds);
+            supportsImages, cachedAttachmentIds, modelId: modelId);
     }
 }

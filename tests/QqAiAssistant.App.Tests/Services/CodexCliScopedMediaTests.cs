@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text;
+using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
 
@@ -11,6 +12,40 @@ public sealed class CodexCliScopedMediaTests
     private static readonly DateTimeOffset Start = new(2026, 11, 10, 2, 0, 0, TimeSpan.Zero);
     private static readonly byte[] Png = Convert.FromBase64String(
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==");
+
+    [Fact]
+    public async Task StreamingSharesOneTextAllowanceAcrossUnitsAndKeepsOriginalSource()
+    {
+        var generation = Guid.NewGuid();
+        var body = new string('中', 128);
+        var parent = new AiEvidence("limited-message", "原文", Metadata:
+            new AiSourceMetadata("群", "发言人", Start, []) { GroupId = "group-a" });
+        var file = new HarnessFileMaterialDescriptor(Id("limited-file"), parent.MessageId, "资料.txt", "群", Start, 0)
+        { GroupId = "group-a" };
+        var visited = new List<int>();
+        var files = new HarnessFileMaterialSource(generation, [file], true, (_, _, _, _, _) =>
+            throw new InvalidOperationException("Full read should open a streaming lease."))
+        {
+            FileTokenLimit = checked((int)AttachmentReadBudget.EstimateText(body) + 16),
+            OpenFullReadFile = (_, _, _) => Task.FromResult(new HarnessFileReadLease((unit, _, _, _) =>
+            {
+                visited.Add(unit);
+                return Task.FromResult(new HarnessFileMaterialPage(file.Id, file.SourceMessageId, unit, $"第 {unit} 段",
+                    body, null, unit == 3 ? null : unit + 1, 3, false, ""));
+            }, (_, _) => throw new InvalidOperationException()))
+        };
+        using var media = CodexCliScopedMedia.CreateStreaming(generation, null, files, [], [], default);
+        var result = new List<AiEvidence>();
+        await foreach (var item in media.PrepareForMessageAsync(parent, default)) result.Add(item);
+
+        Assert.Equal(new[] { 1, 2 }, visited);
+        Assert.Equal(2, result.Count);
+        Assert.All(result, item => Assert.Equal(parent.MessageId, item.FullReadAnchorMessageId));
+        Assert.StartsWith(body, result[0].Text);
+        Assert.DoesNotContain(body, result[1].Text);
+        Assert.Contains("读取上限", result[1].Text);
+        Assert.Contains("读取上限", media.FileNotice);
+    }
 
     [Fact]
     public async Task StreamingCatalogReadsOnlyTheCurrentGroupsMessageAndPreservesElementOrder()

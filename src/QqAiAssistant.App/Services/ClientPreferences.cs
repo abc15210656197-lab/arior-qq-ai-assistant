@@ -18,6 +18,7 @@ public sealed class ClientPreferences
     private readonly string _pathName;
     private readonly PreferenceSaveQueue<PreferenceChange> _saves;
     private volatile int _groupMemoryParallelism = DefaultGroupMemoryParallelism;
+    private volatile AttachmentAiReadingOptions _attachmentAiReading = new();
     public ClientPreferences() : this(DefaultStateDirectory) { }
 
     private ClientPreferences(string stateDirectory)
@@ -35,6 +36,7 @@ public sealed class ClientPreferences
     public QuestionMaterialDefaults QuestionDefaults { get; private set; } = new();
     internal bool QuestionAfterMaterials { get; private set; }
     internal bool StopOnDuplicateFullReadQuotes { get; private set; }
+    internal AttachmentAiReadingOptions AttachmentAiReading => _attachmentAiReading;
     internal int GroupMemoryParallelism => _saves.TryReadLatest(_pathName, out var change)
         ? change.GroupMemoryParallelism ?? _groupMemoryParallelism : _groupMemoryParallelism;
     internal string GlobalAiProvider { get; private set; } = MainWindowViewModel.CodexProvider;
@@ -247,6 +249,7 @@ public sealed class ClientPreferences
                 preferences.QuestionDefaults = ParseQuestionDefaults(root);
                 preferences.QuestionAfterMaterials = ParseQuestionAfterMaterials(root);
                 preferences.StopOnDuplicateFullReadQuotes = ParseStopOnDuplicateFullReadQuotes(root);
+                preferences._attachmentAiReading = ParseAttachmentAiReading(root);
                 preferences._groupMemoryParallelism = ParseGroupMemoryParallelism(root);
                 preferences.GlobalAiProvider = ParseGlobalAiProvider(root);
                 preferences.QqRequestIntensity = ParseQqRequestIntensity(root);
@@ -285,6 +288,23 @@ public sealed class ClientPreferences
 
     internal void SaveStopOnDuplicateFullReadQuotes(bool stop) => SaveStopOnDuplicateFullReadQuotesAsync(stop).GetAwaiter().GetResult();
     internal Task SaveStopOnDuplicateFullReadQuotesAsync(bool stop) => Queue(new(StopOnDuplicateFullReadQuotes: stop));
+
+    private static AttachmentAiReadingOptions ParseAttachmentAiReading(JsonElement root)
+    {
+        if (!root.TryGetProperty("attachmentAiReading", out var saved) || saved.ValueKind != JsonValueKind.Object)
+            return new();
+        var readGif = saved.TryGetProperty("readGif", out var gif) && gif.ValueKind == JsonValueKind.True;
+        var fileTokenLimit = saved.TryGetProperty("fileTokenLimit", out var limit) &&
+            limit.ValueKind == JsonValueKind.Number && limit.TryGetInt32(out var value) && value >= 0
+                ? value : AttachmentAiReadingOptions.DefaultFileTokenLimit;
+        return new(readGif, fileTokenLimit);
+    }
+
+    internal Task SaveAttachmentAiReadingAsync(AttachmentAiReadingOptions options)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(options.FileTokenLimit);
+        return Queue(new(AttachmentAiReading: options));
+    }
 
     internal Task SaveGroupMemoryParallelismAsync(int count)
     {
@@ -368,7 +388,8 @@ public sealed class ClientPreferences
         QuestionMaterialDefaults? QuestionDefaults = null, bool? QuestionAfterMaterials = null, bool? StopOnDuplicateFullReadQuotes = null,
         int? GroupMemoryParallelism = null, string? GlobalAiProvider = null, int? QqRequestIntensity = null,
         AiRoleModelSetting? ChatRoutingModel = null, AiRoleModelSetting? ChatAcademicImportModel = null,
-        string? PreferredCodexModel = null, TimeRangePreference? LastTimeRange = null, bool? PublicWebEnabled = null)
+        string? PreferredCodexModel = null, TimeRangePreference? LastTimeRange = null, bool? PublicWebEnabled = null,
+        AttachmentAiReadingOptions? AttachmentAiReading = null)
     {
         public PreferenceChange Merge(PreferenceChange next) => new(next.AutoReceive ?? AutoReceive,
             next.DisplayName ?? DisplayName, next.ShowTimetable ?? ShowTimetable, next.QuestionDefaults ?? QuestionDefaults,
@@ -376,7 +397,8 @@ public sealed class ClientPreferences
             next.GroupMemoryParallelism ?? GroupMemoryParallelism, next.GlobalAiProvider ?? GlobalAiProvider,
             next.QqRequestIntensity ?? QqRequestIntensity, next.ChatRoutingModel ?? ChatRoutingModel,
             next.ChatAcademicImportModel ?? ChatAcademicImportModel, next.PreferredCodexModel ?? PreferredCodexModel,
-            next.LastTimeRange ?? LastTimeRange, next.PublicWebEnabled ?? PublicWebEnabled);
+            next.LastTimeRange ?? LastTimeRange, next.PublicWebEnabled ?? PublicWebEnabled,
+            next.AttachmentAiReading ?? AttachmentAiReading);
     }
 
     private void Write(PreferenceChange change)
@@ -387,6 +409,7 @@ public sealed class ClientPreferences
         var material = change.QuestionDefaults ?? QuestionDefaults;
         var questionAfter = change.QuestionAfterMaterials ?? QuestionAfterMaterials;
         var stopOnDuplicates = change.StopOnDuplicateFullReadQuotes ?? StopOnDuplicateFullReadQuotes;
+        var attachmentAiReading = change.AttachmentAiReading ?? _attachmentAiReading;
         var parallelism = change.GroupMemoryParallelism ?? _groupMemoryParallelism;
         var provider = change.GlobalAiProvider ?? GlobalAiProvider;
         var intensity = change.QqRequestIntensity ?? QqRequestIntensity;
@@ -413,6 +436,7 @@ public sealed class ClientPreferences
             publicWebEnabled = publicWeb,
             questionAfterMaterials = questionAfter,
             stopOnDuplicateFullReadQuotes = stopOnDuplicates,
+            attachmentAiReading = new { readGif = attachmentAiReading.ReadGif, fileTokenLimit = attachmentAiReading.FileTokenLimit },
             lastTimeRange = timeRange is null ? null : new
             {
                 mode = timeRange.Mode,
@@ -474,7 +498,8 @@ public sealed class ClientPreferences
                 ParsePreferredCodexModel(root) != codexModel ||
                 !Equals(ParseLastTimeRange(root), timeRange) ||
                 ParsePublicWebEnabled(root) != publicWeb || ParseQuestionAfterMaterials(root) != questionAfter ||
-                ParseStopOnDuplicateFullReadQuotes(root) != stopOnDuplicates)
+                ParseStopOnDuplicateFullReadQuotes(root) != stopOnDuplicates ||
+                ParseAttachmentAiReading(root) != attachmentAiReading)
                 throw new IOException("Preference readback failed.");
         }
         AutoReceiveEnabled = enabled;
@@ -483,6 +508,7 @@ public sealed class ClientPreferences
         QuestionDefaults = material;
         QuestionAfterMaterials = questionAfter;
         StopOnDuplicateFullReadQuotes = stopOnDuplicates;
+        _attachmentAiReading = attachmentAiReading;
         _groupMemoryParallelism = parallelism;
         GlobalAiProvider = provider;
         QqRequestIntensity = intensity;

@@ -64,8 +64,8 @@ public sealed partial class HarnessMaterialMcpServer
                     file_id = fileId, source_message_id = files.SourceAlias(page.SourceMessageId), unit = page.UnitNumber,
                     locator = page.Locator, offset, next_offset = page.NextOffset, next_unit = page.NextUnitNumber,
                     total_units = page.TotalUnits, text = page.Text, has_unread_visuals = page.HasUnreadVisuals,
-                    notice = ShortNotice(page.Notice), notice_shortened = page.Notice.Length > 256,
-                    all_extracted_text_returned = page.Text.Length > 0 && unit == 1 && offset == 0 && page.TotalUnits == 1 && page.NextOffset is null && page.NextUnitNumber is null,
+                    notice = ShortNotice(page.Notice), notice_shortened = page.Notice.Length > 256, token_limited = page.TokenLimited,
+                    all_extracted_text_returned = !page.TokenLimited && page.Text.Length > 0 && unit == 1 && offset == 0 && page.TotalUnits == 1 && page.NextOffset is null && page.NextUnitNumber is null,
                     returned_pages = files.Status.ReturnedPages + 1
                 }, JsonOptions)!));
                 if (response.Length <= MaximumToolResultBytes)
@@ -79,6 +79,16 @@ public sealed partial class HarnessMaterialMcpServer
             var result = new JsonObject { ["error"] = error.Code, ["untrusted"] = true, ["file_content_returned"] = false };
             if (error.Code == "file_not_in_selected_scope")
                 result["next_action"] = "先调用qqai_file_list，再逐字复制目录条目的file_id。文件名和source_message_id都不是file_id。";
+            if (error.Code == "file_token_limit")
+                result["notice"] = "该内容超出当前设置的单个文件读取上限。";
+            if (error.Code == "file_text_already_supplied")
+                result["notice"] = "初始材料已提供这份文件的正文范围，请以其中的引用为准。";
+            if (error.Code == "file_page_already_supplied")
+                result["notice"] = "初始材料已提供这页画面，请使用其中的页面引用。";
+            if (error.Code == "file_in_full_read")
+                result["notice"] = "这份文件已纳入本轮全量阅读。";
+            if (error.Code == "attachment_gif_disabled")
+                result["notice"] = "按当前设置跳过了 GIF 文件。";
             return (RpcResult(id, ToolOutput(result, true)), null);
         }
         catch (OperationCanceledException) { throw; }

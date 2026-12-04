@@ -1,3 +1,4 @@
+using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
 using QqAiAssistant.App.Services.LocalAi;
@@ -22,21 +23,28 @@ public sealed partial class MainWindowViewModel
 
     private sealed record SelectedAttachmentInputs(IReadOnlyList<AiEvidence> Evidence,
         IReadOnlyList<HarnessImageAsset> Images, IReadOnlyList<AttachmentDocumentInfo> StreamedFiles,
-        IReadOnlySet<string> PdfPageImageIds, IReadOnlyList<string> Notices);
+        IReadOnlySet<string> PdfPageImageIds, IReadOnlyList<string> Notices, int PreparedLocally);
+
+    private AttachmentAiReadingOptions CaptureAttachmentReadingOptions() =>
+        AnswerAttachmentSession?.CaptureAttachmentAiReadingOptions() ?? new();
 
     private async Task<SelectedAttachmentInputs> PrepareSelectedAttachmentInputsAsync(
         IReadOnlyList<AttachmentDocumentInfo> documents, IAttachmentWorkspace? workspace,
         ILocalAiClient client, string model, bool streamPdfPages, CancellationToken token, bool fullRead = false)
     {
         var supportsImages = CanSendSelectedVisuals(client, model);
-        var snapshot = await ReadCapturedAttachmentEvidenceAsync(documents, workspace, token);
+        var readingOptions = CaptureAttachmentReadingOptions();
+        var allowed = documents.Where(document => readingOptions.ReadGif || !AttachmentReadBudget.IsGif(document.Format)).ToArray();
+        var snapshot = await ReadCapturedAttachmentEvidenceAsync(allowed, workspace, token);
         var evidence = new List<AiEvidence>();
         var images = new List<HarnessImageAsset>();
         var streamedFiles = new List<AttachmentDocumentInfo>();
         var pdfImages = new HashSet<string>(StringComparer.Ordinal);
         var notices = new List<string>();
+        if (allowed.Length != documents.Count) notices.Add($"已按设置跳过 {documents.Count - allowed.Length} 个 GIF。");
         long imageBytes = 0;
         long imageTokens = 0;
+        var preparedLocally = 0;
         var maximumInlineImages = client is CodexCliAiClient ? int.MaxValue : 64;
         var maximumInlineBytes = client is CodexCliAiClient ? CodexCliAiClient.MaximumRequestImageBytes : HarnessQuestionImageMaterials.MaximumBytes;
         var maximumInlineImageTokens = long.MaxValue;
@@ -48,7 +56,7 @@ public sealed partial class MainWindowViewModel
         }
         try
         {
-            foreach (var document in documents)
+            foreach (var document in allowed)
             {
                 token.ThrowIfCancellationRequested();
                 var entries = snapshot.Where(item => BelongsToAttachment(item, document)).ToArray();
@@ -62,6 +70,7 @@ public sealed partial class MainWindowViewModel
                     continue;
                 }
 
+                var fileBudget = new AttachmentReadBudget(readingOptions.FileTokenLimit);
                 AttachmentReadException? visualFailure = null;
                 var visualsCapped = false;
                 var visualPages = new HashSet<int>();
@@ -72,16 +81,24 @@ public sealed partial class MainWindowViewModel
                     try
                     {
                         var asset = await PrepareSelectedImageAsync(document.Id, token);
-                        if (TryKeepImage(asset, allowSeparateBatches: fullRead))
+                        if (TryKeepImage(asset, fileBudget, allowSeparateBatches: fullRead))
                         {
                             var source = entries.FirstOrDefault(item => item.MessageId == asset.SourceEvidenceId);
-                            evidence.Add(source is not null && HasAttachmentText(source, document)
-                                ? source with { Text = source.Text + "\n[本次同时附有图片画面。]" }
-                                : AttachmentMarker(document, "用户附加的图片画面。", asset.SourceEvidenceId, source));
-                            evidence.AddRange(entries.Where(item => item.MessageId != asset.SourceEvidenceId && HasAttachmentText(item, document)));
+                            var provided = source is not null && HasAttachmentText(source, document)
+                                ? fileBudget.TakeText(source.Text, token) : string.Empty;
+                            evidence.Add(provided.Length > 0 ? source! with { Text = provided } :
+                                AttachmentMarker(document, "用户附加的图片画面。", asset.SourceEvidenceId, source));
+                            evidence.AddRange(LimitText(entries.Where(item => item.MessageId != asset.SourceEvidenceId), document, fileBudget));
+                            NoteFileLimit(document, fileBudget);
+                            preparedLocally++;
                             continue;
                         }
                         visualsCapped = true;
+                    }
+                    catch (AttachmentReadException error) when (error.Code == "gif_ignored")
+                    {
+                        notices.Add($"已按设置跳过 GIF「{document.DisplayName}」。");
+                        continue;
                     }
                     catch (AttachmentReadException error) when (error.Code is "image_unavailable" or "image_dimensions")
                     {
@@ -100,7 +117,7 @@ public sealed partial class MainWindowViewModel
                         foreach (var page in Enumerable.Range(1, physicalPages.Value).Where(page => !textPages.Contains(page)))
                         {
                             var image = await lease.ReadPageImageAsync(page, token);
-                            if (!TryKeepImage(image)) { visualsCapped = true; break; }
+                            if (!TryKeepImage(image, fileBudget)) { visualsCapped = true; break; }
                             visualPages.Add(page);
                             pdfImages.Add(image.SourceEvidenceId);
                             pageEvidence.Add(AttachmentMarker(document, $"用户附加 PDF 的第 {page} / {physicalPages} 页画面。",
@@ -113,15 +130,16 @@ public sealed partial class MainWindowViewModel
                     }
                 }
 
-                if ((hasImage && !entries.Any(item => HasAttachmentText(item, document))) ||
-                    needsPdfPages && (!supportsImages || _openSelectedPdfVisual is null || visualFailure is not null || visualsCapped))
+                if (!fileBudget.WasLimited && ((hasImage && !entries.Any(item => HasAttachmentText(item, document))) ||
+                    needsPdfPages && (!supportsImages || _openSelectedPdfVisual is null || visualFailure is not null || visualsCapped)))
                 {
                     entries = (await ReadCapturedAttachmentEvidenceAsync([document], workspace, token, waitForOcr: true)).ToArray();
                 }
-                var genuine = entries.Where(item => HasAttachmentText(item, document))
-                    .Select(item => item.LocalAttachmentHasText is null ? item with { LocalAttachmentHasText = true } : item).ToArray();
+                var genuine = LimitText(entries, document, fileBudget).ToArray();
+                NoteFileLimit(document, fileBudget);
                 if (genuine.Length == 0 && visualPages.Count == 0)
                 {
+                    if (fileBudget.WasLimited) continue;
                     if (visualFailure is not null) throw visualFailure;
                     if (visualsCapped)
                         throw new LocalAiException("input_too_large", "当前请求容量不足以发送附加画面，本机亦未提取到可用文字。请减少附件或使用全量总结逐批读取。");
@@ -151,9 +169,10 @@ public sealed partial class MainWindowViewModel
                     else if (pageEvidence.Count > 0) pageEvidence[0] = pageEvidence[0] with { Text = pageEvidence[0].Text + "\n[" + notice + "]" };
                 }
                 evidence.AddRange(genuine.Concat(pageEvidence).OrderBy(item => item.LocalAttachmentPage ?? int.MaxValue));
+                if (genuine.Length > 0 || pageEvidence.Count > 0) preparedLocally++;
             }
             token.ThrowIfCancellationRequested();
-            return new(evidence, images, streamedFiles, pdfImages, notices);
+            return new(evidence, images, streamedFiles, pdfImages, notices, preparedLocally);
         }
         catch
         {
@@ -161,12 +180,33 @@ public sealed partial class MainWindowViewModel
             throw;
         }
 
-        bool TryKeepImage(HarnessImageAsset asset, bool allowSeparateBatches = false)
+        IEnumerable<AiEvidence> LimitText(IEnumerable<AiEvidence> entries, AttachmentDocumentInfo document, AttachmentReadBudget budget)
+        {
+            foreach (var item in entries.Where(item => HasAttachmentText(item, document)))
+            {
+                var text = budget.TakeText(item.Text, token);
+                if (text.Length > 0) yield return item with { Text = text, LocalAttachmentHasText = true };
+                if (budget.Remaining == 0 && budget.WasLimited) yield break;
+            }
+        }
+
+        void NoteFileLimit(AttachmentDocumentInfo document, AttachmentReadBudget budget)
+        {
+            if (budget.WasLimited)
+                notices.Add($"附件「{document.DisplayName}」{AttachmentReadBudget.LimitNotice(readingOptions.FileTokenLimit)}");
+        }
+
+        bool TryKeepImage(HarnessImageAsset asset, AttachmentReadBudget fileBudget, bool allowSeparateBatches = false)
         {
             var estimatedTokens = client is CodexCliAiClient ? VisualInputTokenEstimator.ForCodex(asset, model) : asset.InputTokenUpperBound;
             if (allowSeparateBatches ? asset.EncodedByteCount > maximumInlineBytes :
                 images.Count >= maximumInlineImages || asset.EncodedByteCount > maximumInlineBytes - imageBytes ||
                 estimatedTokens > maximumInlineImageTokens - imageTokens)
+            {
+                asset.Dispose();
+                return false;
+            }
+            if (!fileBudget.TryTakeImage(AttachmentReadBudget.EstimateImage(asset, model)))
             {
                 asset.Dispose();
                 return false;

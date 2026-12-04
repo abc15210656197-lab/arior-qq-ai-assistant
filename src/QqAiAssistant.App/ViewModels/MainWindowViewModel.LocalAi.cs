@@ -757,7 +757,7 @@ public sealed partial class MainWindowViewModel
             imageAssets = inputs.Images;
             var attachedEvidence = inputs.Evidence;
             var streamedFiles = inputs.StreamedFiles;
-            var preparedAttachmentCount = capturedAttachments.Length - streamedFiles.Count;
+            var preparedAttachmentCount = inputs.PreparedLocally;
             mediaPrepMs += attachSw.ElapsedMilliseconds;
             if (capturedAttachments.Length > 0) SetAiStage(materialStage);
             SetFullReadLocalStage("准备阅读材料", AiLoadingStepKind.Plan);
@@ -779,7 +779,7 @@ public sealed partial class MainWindowViewModel
                     scopedMedia = await PrepareStreamingCodexMediaAsync(generation, attachAllGroupIds,
                         streamedFiles, imageAssets, attachedEvidence, token,
                         supportsImages: supportsImages,
-                        cachedAttachmentIds: cachedAttachmentIds);
+                        cachedAttachmentIds: cachedAttachmentIds, modelId: model);
                     mediaPrepMs += mediaCatalogSw.ElapsedMilliseconds;
                     SetAiStage(materialStage);
                     SetFullReadLocalStage("准备阅读材料", AiLoadingStepKind.Plan);
@@ -804,6 +804,7 @@ public sealed partial class MainWindowViewModel
                     SetAiStage("准备所选图片和文件", ChatLocalPreparation.PreparingAttachments);
                 var scopedImages = readImages is not null ? await readImages(generation, toolGroupIds, token) : null;
                 var fileMaterials = readFiles is not null ? await readFiles(generation, toolGroupIds, toolPdfs, token) : null;
+                fileMaterials?.RegisterSuppliedEvidence(attachedEvidence, capturedAttachments, imageAssets, model, token, streamedFiles);
                 if (AiLocalPreparation == ChatLocalPreparation.PreparingAttachments)
                 {
                     SetAiStage(materialStage);
@@ -872,6 +873,7 @@ public sealed partial class MainWindowViewModel
                             "正在准备按需读取的图片和文件目录…", "已准备按需读取的媒体目录");
                         var onDemandImages = await listImages(generation, onDemandGroupIds, token);
                         var onDemandFiles = await listFiles(generation, onDemandGroupIds, [], token);
+                        onDemandFiles.RegisterSuppliedEvidence(attachedEvidence, capturedAttachments, imageAssets, model, token, streamedFiles);
                         if (onDemandImages.Items.Count > 0 || onDemandFiles.Items.Count > 0)
                         {
                             codexMaterials = await openMaterials(generation, onDemandImages.Items.Count > 0 ? onDemandImages : null,

@@ -15,6 +15,7 @@ internal sealed record AcademicMediaText(string? Text, string? Unread, IReadOnly
     internal const string PdfVisualOnlyStatus = "[已向模型提供此 PDF 群文件的可用页面画面。]";
 
     internal static AcademicMediaText Failed(string status) => new(null, status);
+    internal static readonly AcademicMediaText Ignored = new(null, null);
     internal AcademicMediaProof? Proof { get; init; }
 
     // Older cards can contain the status on its own or alongside recognizable text.
@@ -45,7 +46,7 @@ public sealed partial class LiveDesktopSession
     /// </summary>
     internal async Task<AcademicMediaText> ReadAcademicMediaTextAsync(string accountId, AcademicMediaReference media,
         int maximumCharacters, long maximumImageBytes, CancellationToken token, string? expectedOriginal = null,
-        IReadOnlyList<int>? proofPages = null)
+        IReadOnlyList<int>? proofPages = null, AttachmentAiReadingOptions? readingOptions = null)
     {
         ArgumentNullException.ThrowIfNull(media);
         token.ThrowIfCancellationRequested();
@@ -57,10 +58,16 @@ public sealed partial class LiveDesktopSession
         var element = source.Elements.FirstOrDefault(item => item.Position == media.Position);
         var expected = media.Kind == AcademicMediaKind.Image ? MessageElementKind.Image : MessageElementKind.File;
         if (element is null || element.Kind != expected) return AcademicMediaText.Failed("原消息中的这份资料已变化。");
+        var attachmentOptions = readingOptions ?? CaptureAttachmentAiReadingOptions();
         var name = media.Kind == AcademicMediaKind.File ? FileDisplayName(element) : "QQ图片";
+        var gif = AttachmentReadBudget.IsGif(name) || AttachmentReadBudget.IsGif(media.FileName) ||
+            AttachmentReadBudget.IsGif(element.Attributes.GetValueOrDefault("file")) ||
+            AttachmentReadBudget.IsGif(element.Attributes.GetValueOrDefault("format")) ||
+            AttachmentReadBudget.IsGif(element.Attributes.GetValueOrDefault("mime_type"));
+        if (gif && !attachmentOptions.ReadGif) return AcademicMediaText.Ignored;
         if (media.Kind == AcademicMediaKind.File)
         {
-            if (!AcademicReadableFileTypes.Contains(Path.GetExtension(name).ToLowerInvariant(), StringComparer.Ordinal))
+            if (!gif && !AcademicReadableFileTypes.Contains(Path.GetExtension(name).ToLowerInvariant(), StringComparer.Ordinal))
                 return AcademicMediaText.Failed("暂不读取这种格式的群文件。");
             if (media.Size is > AcademicMaximumFileBytes) return AcademicMediaText.Failed("群文件过大，本次未读取。");
         }
@@ -81,10 +88,19 @@ public sealed partial class LiveDesktopSession
             {
                 if (media.Kind == AcademicMediaKind.File && media.Size is null)
                     return AcademicMediaText.Failed("群文件大小未知，且本机没有已保存的副本，本次未读取。");
-                original = media.Kind == AcademicMediaKind.Image
-                    ? (await ReadQqImageSnapshotAsync(source, element,
-                        () => QqImageDownload.VerifySameSource(source, element, CheckedScope()), read).ConfigureAwait(false)).Bytes
-                    : await ReadQqFileSnapshotAsync(() => { _ = CheckedScope(); return exact; }, source, element, read).ConfigureAwait(false);
+                if (media.Kind == AcademicMediaKind.Image)
+                {
+                    var snapshot = await ReadQqImageSnapshotAsync(source, element,
+                        () => QqImageDownload.VerifySameSource(source, element, CheckedScope()), read).ConfigureAwait(false);
+                    if (!attachmentOptions.ReadGif && AttachmentReadBudget.IsGif(snapshot.Name))
+                    {
+                        snapshot.Bytes.Dispose();
+                        return AcademicMediaText.Ignored;
+                    }
+                    original = snapshot.Bytes;
+                }
+                else original = await ReadQqFileSnapshotAsync(() => { _ = CheckedScope(); return exact; }, source, element, read)
+                    .ConfigureAwait(false);
             }
             using (original)
             {
@@ -98,6 +114,9 @@ public sealed partial class LiveDesktopSession
                 var backgroundOwnsBytes = false;
                 try
                 {
+                    gif |= bytes.AsSpan().StartsWith("GIF87a"u8) || bytes.AsSpan().StartsWith("GIF89a"u8);
+                    if (gif && !attachmentOptions.ReadGif) return AcademicMediaText.Ignored;
+                    var fileBudget = new AttachmentReadBudget(media.Kind == AcademicMediaKind.File ? attachmentOptions.FileTokenLimit : 0);
                     var docId = Convert.ToHexString(SHA256.HashData(bytes));
                     if (expectedOriginal is not null && !string.Equals(docId, expectedOriginal, StringComparison.Ordinal))
                         return AcademicMediaText.Failed("原附件已变化，无法用当前副本核对引用。");
@@ -107,9 +126,9 @@ public sealed partial class LiveDesktopSession
                     Func<byte[], CancellationToken, Task>? optionalOcr = null;
                     Func<string?>? completedOcr = null;
                     IReadOnlyList<int>? selectedProofPages = null;
-                    if (media.Kind == AcademicMediaKind.Image)
+                    if (media.Kind == AcademicMediaKind.Image || gif)
                     {
-                        await PrepareImageAsync(docId, bytes).ConfigureAwait(false);
+                        await PrepareImageAsync(docId, bytes, fileBudget).ConfigureAwait(false);
                         text = _academicMediaOcr.TryRead(cacheKey, page: 0);
                         if (text is null && visualImages.Count > 0)
                         {
@@ -145,7 +164,8 @@ public sealed partial class LiveDesktopSession
                                     var recognized = _academicMediaOcr.TryRead(cacheKey, page);
                                     if (recognized is null && visualAccepted) uncachedPages.Add(page);
                                     return recognized;
-                                }, rememberPageOcr: (page, recognized) => _academicMediaOcr.Remember(cacheKey, page, recognized, read))
+                                }, rememberPageOcr: (page, recognized) => _academicMediaOcr.Remember(cacheKey, page, recognized, read),
+                                acceptVisual: image => fileBudget.TryTakeImage(AttachmentReadBudget.EstimateImage(image)))
                                 .ConfigureAwait(false);
                             if (uncachedPages.Count > 0)
                             {
@@ -159,8 +179,11 @@ public sealed partial class LiveDesktopSession
                             .Select(unit => unit.Text.Trim()));
                     }
                     VerifyCurrentMediaSource(read);
+                    if (!string.IsNullOrWhiteSpace(text))
+                        text = fileBudget.TakeText(Bound(text.Trim(), maximumCharacters), read);
                     if (string.IsNullOrWhiteSpace(text) && visualImages.Count == 0)
-                        return AcademicMediaText.Failed(media.Kind == AcademicMediaKind.Image ? "未能从这张图片识别文字。" : "群文件中没有可读的文字。");
+                        return AcademicMediaText.Failed(fileBudget.WasLimited ? AttachmentReadBudget.LimitNotice(attachmentOptions.FileTokenLimit) :
+                            media.Kind == AcademicMediaKind.Image ? "未能从这张图片识别文字。" : "群文件中没有可读的文字。");
                     Task? pending = null;
                     if (optionalOcr is not null)
                     {
@@ -171,25 +194,40 @@ public sealed partial class LiveDesktopSession
                                 return optionalOcr(input, cancellation);
                             }, out backgroundOwnsBytes);
                     }
-                    var result = new AcademicMediaText(string.IsNullOrWhiteSpace(text) ? null : Bound(text.Trim(), maximumCharacters), null,
+                    var result = new AcademicMediaText(string.IsNullOrWhiteSpace(text) ? null : text, null,
                         visualImages);
                     imagesTransferred = true;
+                    var proofCharacters = maximumCharacters - (result.Text?.Length ?? 0);
+                    var proofRemaining = fileBudget.Remaining;
                     return completedOcr is null ? result : result with
                     {
-                        Proof = new(completedOcr, pending, async cancellation =>
+                        Proof = new(() => ReadProof(requireComplete: proofRemaining != long.MaxValue), pending, async cancellation =>
                         {
                             // This reference may have missed an admission slot before another reference queued its OCR.
                             if (_academicMediaOcr.FindPending(cacheKey) is { } shared)
                                 await shared.WaitAsync(cancellation).ConfigureAwait(false);
                             VerifyCurrentMediaSource(cancellation);
-                            if (selectedProofPages is null && completedOcr() is { Length: > 0 } imageText) return imageText;
-                            if (selectedProofPages?.All(page => _academicMediaOcr.TryRead(cacheKey, page) is not null) == true)
-                                return completedOcr();
+                            var confirmed = ReadProof(requireComplete: true, cancellation: cancellation);
+                            if (confirmed is { Length: > 0 } ||
+                                selectedProofPages?.All(page => _academicMediaOcr.TryRead(cacheKey, page) is not null) == true)
+                                return confirmed;
                             var fallback = await ReadAcademicMediaTextAsync(accountId, media, maximumCharacters, 0, cancellation,
-                                docId, selectedProofPages).ConfigureAwait(false);
-                            return fallback.Text;
+                                docId, selectedProofPages, attachmentOptions).ConfigureAwait(false);
+                            return BoundProof(fallback.Text, cancellation);
                         }, VerifyCurrentMediaSource)
                     };
+
+                    string? ReadProof(bool requireComplete, CancellationToken cancellation = default) =>
+                        requireComplete && selectedProofPages?.Any(page => _academicMediaOcr.TryRead(cacheKey, page) is null) == true
+                            ? null : BoundProof(completedOcr?.Invoke(), cancellation);
+
+                    string? BoundProof(string? value, CancellationToken cancellation)
+                    {
+                        if (proofRemaining == long.MaxValue || string.IsNullOrWhiteSpace(value)) return value;
+                        if (proofCharacters <= (result.Text is null ? 0 : 1) || proofRemaining == 0) return null;
+                        var joined = result.Text is null ? Bound(value, proofCharacters) : "\n" + Bound(value, proofCharacters - 1);
+                        return new AttachmentReadBudget(checked((int)proofRemaining)).TakeText(joined, cancellation).TrimStart('\n');
+                    }
                 }
                 finally
                 {
@@ -214,14 +252,15 @@ public sealed partial class LiveDesktopSession
             AcademicMediaReads.Release();
         }
 
-        async Task PrepareImageAsync(string documentId, byte[] bytes)
+        async Task PrepareImageAsync(string documentId, byte[] bytes, AttachmentReadBudget budget)
         {
             if (maximumImageBytes <= 0) return;
             try
             {
                 var info = new AttachmentDocumentInfo(documentId, name, "jpg", 1, 0, true, string.Empty);
                 var image = await AttachmentImageReader.PrepareAsync(info, bytes, read).ConfigureAwait(false);
-                if (image.EncodedByteCount <= maximumImageBytes) visualImages.Add(image);
+                if (image.EncodedByteCount <= maximumImageBytes &&
+                    budget.TryTakeImage(AttachmentReadBudget.EstimateImage(image))) visualImages.Add(image);
                 else image.Dispose();
             }
             catch (Exception error) when (error is not OperationCanceledException) { }

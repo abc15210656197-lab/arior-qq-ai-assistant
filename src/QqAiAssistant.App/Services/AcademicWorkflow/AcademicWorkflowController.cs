@@ -11,7 +11,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private readonly LiveDesktopSession _session;
     private readonly ILocalAiClient _client;
     private readonly AcademicNoticeExtractor _extractor;
-    private readonly AcademicNoticeMaterialReader _materialReader = AcademicNoticeMaterialReader.Create();
+    private readonly AcademicNoticeMaterialReader _materialReader;
     private readonly Func<AcademicSource, Task> _showEvidence;
     private readonly Func<string?> _profileDisplayName;
     private readonly Func<string?>? _readWorkspaceMemory;
@@ -62,6 +62,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     {
         _session = session;
         _client = client;
+        _materialReader = AcademicNoticeMaterialReader.Create(session.CaptureAttachmentAiReadingOptions);
         _extractor = new(client, _materialReader, reviewSchedules: true);
         _showEvidence = showEvidence;
         _profileDisplayName = profileDisplayName ?? (() => null);

@@ -95,7 +95,7 @@ public sealed partial class LiveDesktopSession
     {
         var workspace = CreateChatAttachmentWorkspace(manager);
         var library = (FileLibraryService)FileLibrary;
-        return (ids, token) => library.PrepareImageAssetsAsync(workspace, ids, token);
+        return (ids, token) => library.PrepareImageAssetsAsync(workspace, ids, token, CaptureAttachmentAiReadingOptions().ReadGif);
     }
 
     private AttachmentWorkspace GetActiveChatAttachmentWorkspace(Guid generation)

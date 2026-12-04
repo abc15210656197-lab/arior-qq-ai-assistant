@@ -310,7 +310,7 @@ public sealed partial class FileLibraryService(EncryptedMessageArchive archive, 
         PrepareImageAssetsAsync(workspace, explicitlySelectedIds, token);
 
     internal async Task<IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset>> PrepareImageAssetsAsync(
-        AttachmentWorkspace authorizedWorkspace, IReadOnlyList<string> explicitlySelectedIds, CancellationToken token)
+        AttachmentWorkspace authorizedWorkspace, IReadOnlyList<string> explicitlySelectedIds, CancellationToken token, bool readGif = true)
     {
         if (explicitlySelectedIds.Count > AttachmentWorkspace.MaximumSelected ||
             explicitlySelectedIds.Distinct(StringComparer.Ordinal).Count() != explicitlySelectedIds.Count)
@@ -324,6 +324,8 @@ public sealed partial class FileLibraryService(EncryptedMessageArchive archive, 
                 var info = authorizedWorkspace.RequireInfo(id);
                 if (!AttachmentWorkspace.IsImageFormat(info.Format)) continue;
                 using var raw = OpenOriginal(id, token);
+                if (!readGif && (AttachmentReadBudget.IsGif(info.Format) || AttachmentImageReader.IsGifOriginal(raw)))
+                    throw new AttachmentReadException("gif_ignored", "按当前设置跳过了 GIF 图片。");
                 var image = await AttachmentImageReader.PrepareAsync(info, raw, token).ConfigureAwait(false);
                 selected.Add(image);
                 _ = authorizedWorkspace.RequireInfo(id);

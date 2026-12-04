@@ -20,10 +20,13 @@ internal sealed partial class CodexCliScopedMedia
     private Func<ProtectedReadMediaSpool>? _openStreamSpool;
     private ProtectedReadMediaSpool? _streamSpool;
     private bool _streamSupportsImages = true;
+    private string? _streamModelId;
     private HashSet<(string? GroupId, string MessageId, int Position)> _cachedCatalogFilePositions = [];
     private readonly HashSet<(string? GroupId, string MessageId, int Position)> _selectedImagePositions = [];
     private int _unmatchedCatalogItems;
     private readonly List<string> _streamFailedFileDescriptions = [];
+    private readonly List<string> _streamLimitedFiles = [];
+    private int _streamLimitedFileCount;
     internal CodexScopedMediaProgress StreamProgress { get; } = new();
 
     private sealed record CatalogItem(string? GroupId, string MessageId, DateTimeOffset Timestamp, int Position, string Id,
@@ -35,7 +38,7 @@ internal sealed partial class CodexCliScopedMedia
     internal static CodexCliScopedMedia CreateStreaming(Guid generation, HarnessImageMaterialSource? images,
         HarnessFileMaterialSource? files, IReadOnlyList<HarnessImageAsset> attachedImages,
         IReadOnlyList<AiEvidence> attachedEvidence, CancellationToken token,
-        bool supportsImages = true, IReadOnlySet<string>? cachedAttachmentIds = null)
+        bool supportsImages = true, IReadOnlySet<string>? cachedAttachmentIds = null, string? modelId = null)
     {
         if (generation == Guid.Empty || images is not null && images.ScopeGeneration != generation ||
             files is not null && files.ScopeGeneration != generation)
@@ -71,6 +74,7 @@ internal sealed partial class CodexCliScopedMedia
             _streamFileSource = files,
             _openStreamSpool = images?.OpenMediaSpool ?? files?.OpenMediaSpool,
             _streamSupportsImages = supportsImages,
+            _streamModelId = modelId,
             IndependentEvidence = readyEvidence.Where(item => item.FullReadAnchorMessageId is null).ToArray()
         };
         var selectedMarkers = attachedEvidence.Select((evidence, index) => (Evidence: evidence, Index: index))
@@ -214,11 +218,23 @@ internal sealed partial class CodexCliScopedMedia
         token.ThrowIfCancellationRequested();
         if (item.Image is { } image)
         {
+            if (prepared.FailureCode == "attachment_gif_disabled")
+            {
+                _ignoredGifs++;
+                StreamProgress.RecordOutcome(image: true, CodexMediaPreparationOutcome.Skipped);
+                yield break;
+            }
             var evidence = await PrepareStreamingImageAsync(image, prepared.Image, parent, token).ConfigureAwait(false);
             if (evidence is not null) yield return evidence;
         }
         else if (item.File is { } file)
         {
+            if (prepared.FailureCode == "attachment_gif_disabled")
+            {
+                _ignoredGifs++;
+                StreamProgress.RecordOutcome(image: false, CodexMediaPreparationOutcome.Skipped);
+                yield break;
+            }
             if (prepared.File is not { } lease) { RecordStreamFileFailure(file, prepared.FailureCode, hasContent: false); yield break; }
             await foreach (var evidence in PrepareStreamingFileAsync(file, lease, parent, item.SelectedMarker,
                 item.SupplementPageImages, token).ConfigureAwait(false))
@@ -261,6 +277,14 @@ internal sealed partial class CodexCliScopedMedia
         [EnumeratorCancellation] CancellationToken token)
     {
         var source = _streamFileSource!;
+        var budget = new AttachmentReadBudget(source.FileTokenLimit);
+        if (supplementPageImages)
+        {
+            foreach (var cached in _evidence.Where(item => item.FullReadAnchorMessageId == file.SourceMessageId &&
+                item.Metadata is { } metadata && metadata.GroupId == file.GroupId &&
+                metadata.Resources.FirstOrDefault()?.ElementPosition == file.ElementPosition))
+                _ = budget.TakeText(cached.Text, token);
+        }
 
         var local = selectedMarker?.LocalAttachment;
         var replacesStatus = file.IsExplicitAttachment || selectedMarker is not null;
@@ -269,40 +293,39 @@ internal sealed partial class CodexCliScopedMedia
                 ? (MessageId: selectedOrigin, Metadata: selectedMetadata) : null
             : StreamingOrigin(file.GroupId, file.SourceMessageId, file.SourceLabel, file.SentAtUtc,
                 file.DisplayName, "file", file.ElementPosition, parent);
-        var anyText = false;
+        // Cached text already covers this slot when the lease only supplements page images.
+        var anyText = supplementPageImages;
         var stagedContent = false;
         var totalUnits = 0;
         string? pageFailureCode = null;
         var start = 1;
-        while (true)
+        while (!budget.WasLimited)
         {
             token.ThrowIfCancellationRequested();
             var initial = await TryReadMaterialAsync(() => lease.ReadAsync(start, 0, ReadPageBytes, token)).ConfigureAwait(false);
             if (initial.Value is not { } unit) { RecordStreamFileFailure(file, initial.FailureCode, stagedContent); yield break; }
-            if (!supplementPageImages && !string.IsNullOrWhiteSpace(unit.Text)) StreamProgress.RecordFileTextChunk();
             totalUnits = unit.TotalUnits;
-            var text = new StringBuilder(unit.Text);
+            var text = new StringBuilder(TakeFileText(unit.Text));
             var last = unit;
-            while (last.NextOffset is { } offset)
+            while (!budget.WasLimited && last.NextOffset is { } offset)
             {
                 token.ThrowIfCancellationRequested();
                 var continuation = await TryReadMaterialAsync(() => lease.ReadAsync(unit.UnitNumber, offset, ReadPageBytes, token)).ConfigureAwait(false);
                 if (continuation.Value is not { } part) { RecordStreamFileFailure(file, continuation.FailureCode, stagedContent); yield break; }
-                if (!supplementPageImages && !string.IsNullOrWhiteSpace(part.Text)) StreamProgress.RecordFileTextChunk();
-                text.Append(part.Text);
+                text.Append(TakeFileText(part.Text));
                 last = part;
             }
             var combined = text.ToString();
             var hasText = !string.IsNullOrWhiteSpace(combined);
             var notice = unit.Notice.Trim();
             AiEvidence? pageImage = null;
-            if (unit.VisualPageNumber is { } page)
+            if (!budget.WasLimited && unit.VisualPageNumber is { } page)
             {
                 if (_streamSupportsImages && source.SupportsPageImages)
                 {
                     var visual = await PreparePdfPageAsync(page).ConfigureAwait(false);
                     pageImage = visual.Evidence;
-                    if (pageImage is null && !hasText && !supplementPageImages &&
+                    if (!budget.WasLimited && pageImage is null && !hasText && !supplementPageImages &&
                         visual.FailureCode is not ("source_changed" or "file_source_changed") &&
                         lease.ReadPdfPageTextFallback is { } recognize)
                     {
@@ -310,10 +333,9 @@ internal sealed partial class CodexCliScopedMedia
                             await recognize(page, token).ConfigureAwait(false) ?? "").ConfigureAwait(false);
                         if (!string.IsNullOrWhiteSpace(fallback.Value))
                         {
-                            combined = fallback.Value;
-                            hasText = true;
+                            combined = TakeFileText(fallback.Value);
+                            hasText = !string.IsNullOrWhiteSpace(combined);
                             notice = "本页画面未提供，以下为本机识别的文字。";
-                            StreamProgress.RecordFileTextChunk();
                         }
                     }
                     if (pageImage is null && !hasText) pageFailureCode ??= visual.FailureCode;
@@ -322,6 +344,8 @@ internal sealed partial class CodexCliScopedMedia
                     pageFailureCode ??= "file_page_image_unsupported";
             }
             anyText |= hasText;
+            if (budget.WasLimited)
+                notice = AttachmentReadBudget.LimitNotice(source.FileTokenLimit);
             if (unit.HasUnreadVisuals && pageImage is null && notice.Length == 0)
                 notice = "本段还有未提供的画面或嵌入内容。";
             if (!supplementPageImages && (hasText || !replacesStatus && notice.Length != 0 && pageImage is null))
@@ -348,7 +372,7 @@ internal sealed partial class CodexCliScopedMedia
         }
 
         // Older providers report logical units only. Native leases tag the exact original page while reading it.
-        if (lease.PdfPageCount is null && !anyText && _streamSupportsImages && source.SupportsPageImages &&
+        if (!budget.WasLimited && lease.PdfPageCount is null && !anyText && _streamSupportsImages && source.SupportsPageImages &&
             file.DisplayName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
         {
             for (var number = 1; number <= Math.Max(1, totalUnits); number++)
@@ -357,15 +381,29 @@ internal sealed partial class CodexCliScopedMedia
                 if (visual.Evidence is { } image)
                     yield return image;
                 else pageFailureCode ??= visual.FailureCode;
+                if (budget.WasLimited) break;
             }
         }
+        if (budget.WasLimited)
+        {
+            _streamLimitedFileCount++;
+            if (_streamLimitedFiles.Count < 8) _streamLimitedFiles.Add($"「{CleanLabel(file.DisplayName)}」");
+        }
         if (pageFailureCode is not null) RecordStreamFileFailure(file, pageFailureCode, stagedContent);
-        else if (replacesStatus && !stagedContent) RecordStreamFileFailure(file, "file_content_unavailable", hasContent: false);
+        else if (replacesStatus && !stagedContent && !budget.WasLimited) RecordStreamFileFailure(file, "file_content_unavailable", hasContent: false);
         else StreamProgress.RecordOutcome(image: false, stagedContent
             ? CodexMediaPreparationOutcome.Ready : CodexMediaPreparationOutcome.Skipped,
             countsAsNewAttachment: !supplementPageImages,
             sourceSlot: origin is { } sourceOrigin && sourceOrigin.Metadata.Resources.FirstOrDefault()?.ElementPosition is { } position
                 ? new(sourceOrigin.Metadata.GroupId, sourceOrigin.MessageId, position, IsImage: false) : null);
+
+        string TakeFileText(string value)
+        {
+            if (supplementPageImages) return string.Empty;
+            var accepted = budget.TakeText(value, token);
+            if (!string.IsNullOrWhiteSpace(accepted)) StreamProgress.RecordFileTextChunk();
+            return accepted;
+        }
 
         async Task<(AiEvidence? Evidence, string? FailureCode)> PreparePdfPageAsync(int number)
         {
@@ -373,6 +411,7 @@ internal sealed partial class CodexCliScopedMedia
             var visual = await TryReadMaterialAsync(() => lease.ReadPageImageAsync(number, token)).ConfigureAwait(false);
             using var captured = visual.Value;
             if (captured is null) return (null, visual.FailureCode ?? "file_read_failed");
+            if (!budget.TryTakeImage(AttachmentReadBudget.EstimateImage(captured, _streamModelId))) return (null, null);
             StreamProgress.RecordScannedPdfPage();
             var page = number.ToString(CultureInfo.InvariantCulture);
             var label = CleanLabel(file.SourceLabel + " · " + file.DisplayName + " · 第 " + page + " 页");

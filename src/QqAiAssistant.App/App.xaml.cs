@@ -396,6 +396,7 @@ public partial class App : Application
         var aiDefaults = await Task.Run(AiScopeDefaultPolicy.Load, cancellationToken);
         var clientPreferences = _clientPreferences = await Task.Run(ClientPreferences.Load, cancellationToken);
         _liveSession.SetQqRequestIntensity(clientPreferences.QqRequestIntensity);
+        _liveSession.ConfigureAttachmentAiReading(clientPreferences);
         var now = TimeProvider.System.GetUtcNow();
         var timeRange = new TimeRangeViewModel(now.AddYears(-10), now.AddYears(1), now.AddDays(-7), now.AddMinutes(1),
             allowSampleFallback: false);
@@ -452,6 +453,7 @@ public partial class App : Application
             () => clientPreferences.QuestionAfterMaterials);
         viewModel.FullReadQuoteHandling = new(clientPreferences.StopOnDuplicateFullReadQuotes, clientPreferences.SaveStopOnDuplicateFullReadQuotesAsync,
             () => clientPreferences.StopOnDuplicateFullReadQuotes);
+        viewModel.AttachmentAiReading = new(clientPreferences);
         viewModel.ConfigureWorkspaceMemory(memoryDocument.Read);
         var academicCodex = new BackgroundLocalAiClient(directCodex, WaitForAllChatQuestionsAsync);
         var academicQwen = new BackgroundLocalAiClient(_qwenClient, WaitForAllChatQuestionsAsync);

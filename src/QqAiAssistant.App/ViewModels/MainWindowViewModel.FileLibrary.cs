@@ -215,6 +215,12 @@ public sealed partial class MainWindowViewModel
     public Task AddSelectedFileLibraryToQuestionAsync()
     {
         if (!CanAddFileLibraryItem || SelectedFileLibraryItem is not { } selected) return Task.CompletedTask;
+        if (!CaptureAttachmentReadingOptions().ReadGif &&
+            (AttachmentReadBudget.IsGif(selected.Item.Format) || AttachmentReadBudget.IsGif(selected.Item.DisplayName)))
+        {
+            SetFileLibraryStatus("已按设置跳过 GIF。", true);
+            return Task.CompletedTask;
+        }
         var capturedHistoryVersion = _historyReadVersion;
         return RunFileLibraryOperationAsync("正在准备所选文件…", true, async (service, token) =>
         {

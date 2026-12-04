@@ -37,6 +37,7 @@ public sealed class HarnessImageMaterialSource
     public IReadOnlyList<HarnessImageMaterialDescriptor> Items { get; }
     public bool ListingIsComplete { get; }
     internal Func<ProtectedReadMediaSpool>? OpenMediaSpool { get; init; }
+    internal int IgnoredGifCount { get; init; }
     internal bool Contains(string id) => _byId.ContainsKey(id);
     internal Task<HarnessImageAsset> ReadAsync(string id, CancellationToken token) =>
         _byId.TryGetValue(id, out var item) ? _load(item, token) : throw new HarnessMaterialReadException("image_not_in_selected_scope");
@@ -51,6 +52,7 @@ public sealed record HarnessImageReadStatus(int CandidateImages, bool ListingIsC
     public int PreparedFilePages { get; init; }
     public int DeliveredFilePages { get; init; }
     public int FailedFilePages { get; init; }
+    internal int IgnoredGifs { get; init; }
     public string Summary => (CandidateImages == 0 && ListingIsComplete ? string.Empty :
         $"QQ 图片：已向模型发送 {DeliveredImages} 张；候选目录{(ListingIsComplete ? "共" : "当前列出")} {CandidateImages} 张。" +
         (!ListingIsComplete ? "目录达到保护上限，仍可能有更多图片；请缩小时间或会话范围。" : "") +
@@ -59,7 +61,8 @@ public sealed record HarnessImageReadStatus(int CandidateImages, bool ListingIsC
         (LimitReached ? "本题图片读取达到大小保护上限（5 MiB）；可缩小范围继续。" : "") +
         (!VisionSupported ? "当前模型未验证视觉输入，未下载或发送图片。" : "")) +
         (PreparedFilePages + FailedFilePages > 0 ? $"PDF 视觉页：已向模型发送 {DeliveredFilePages} 页；仅这些页的画面已提供，其他页未读。" +
-            (FailedFilePages > 0 ? $"{FailedFilePages} 页读取未完成。" : "") : "");
+            (FailedFilePages > 0 ? $"{FailedFilePages} 页读取未完成。" : "") : "") +
+        (IgnoredGifs > 0 ? $"按当前设置跳过了 {IgnoredGifs} 个 GIF。" : "");
 }
 
 internal sealed record HarnessScopedImageInjection(string ImageId, string SourceEvidenceId, int ElementPosition,
@@ -145,14 +148,16 @@ internal sealed class HarnessQuestionImageMaterials : IDisposable
                 var prepared = _source.Items.Where(item => _images.ContainsKey(item.Id)).ToArray();
                 return new(_source.Items.Count, _source.ListingIsComplete,
                     prepared.Length, _source.Items.Count(item => _delivered.Contains(item.Id)),
-                    _source.Items.Count(item => _failures.ContainsKey(item.Id)), _limited, _visionSupported,
+                    _source.Items.Count(item => _failures.TryGetValue(item.Id, out var code) && code != "attachment_gif_disabled"),
+                    _limited, _visionSupported,
                     _source.Items.Concat(_filePages.Values).Where(item => _delivered.Contains(item.Id))
                         .Select(item => item.SourceMessageId).ToFrozenSet(StringComparer.Ordinal))
                 {
                     PreparedAttachmentItems = prepared,
                     PreparedFilePages = _filePages.Keys.Count(_images.ContainsKey),
                     DeliveredFilePages = _filePages.Keys.Count(_delivered.Contains),
-                    FailedFilePages = _filePages.Keys.Count(_failures.ContainsKey)
+                    FailedFilePages = _filePages.Keys.Count(key => _failures.TryGetValue(key, out var code) && code != "file_token_limit"),
+                    IgnoredGifs = _source.IgnoredGifCount + _failures.Values.Count(code => code == "attachment_gif_disabled")
                 };
             }
         }

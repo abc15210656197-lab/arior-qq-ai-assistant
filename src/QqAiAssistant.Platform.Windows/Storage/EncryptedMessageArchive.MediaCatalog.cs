@@ -4,7 +4,10 @@ using QqAiAssistant.Search.Authorization;
 namespace QqAiAssistant.Platform.Windows.Storage;
 
 public sealed record ArchiveMediaElement(string MessageId, string GroupId, string GroupDisplayName,
-    DateTimeOffset SentAtUtc, int ElementPosition, string? FileText, string? DeclaredSize);
+    DateTimeOffset SentAtUtc, int ElementPosition, string? FileText, string? DeclaredSize)
+{
+    public string? ImageFileName { get; init; }
+}
 
 public sealed partial class EncryptedMessageArchive
 {
@@ -26,7 +29,10 @@ public sealed partial class EncryptedMessageArchive
                 if (element.Kind != kind) continue;
                 items.Add(new(message.MessageId, message.GroupId, message.GroupDisplayName, message.ServerTimestampUtc,
                     element.Position, kind == MessageElementKind.File ? element.Text : null,
-                    kind == MessageElementKind.File ? element.Attributes.GetValueOrDefault("size") : null));
+                    kind == MessageElementKind.File ? element.Attributes.GetValueOrDefault("size") : null)
+                {
+                    ImageFileName = kind == MessageElementKind.Image ? element.Attributes.GetValueOrDefault("file") : null
+                });
             }
         }).Items;
     }

@@ -328,6 +328,7 @@ public partial class App
             viewModel.ConfigureDisplayName(configuration.Preferences.DisplayName, _ => { });
             viewModel.QuestionPlacement = primary.QuestionPlacement;
             viewModel.FullReadQuoteHandling = primary.FullReadQuoteHandling;
+            viewModel.AttachmentAiReading = primary.AttachmentAiReading;
             viewModel.ConfigureWorkspaceMemory(configuration.MemoryDocument.Read);
             if (_academicWorkflow is { } workflow) viewModel.ConfigureChatAcademicContext(workflow);
             viewModel.ConfigureAiBudgetPreferences(primary.CaptureAiBudgetSettings().TokenLimit, save: null);

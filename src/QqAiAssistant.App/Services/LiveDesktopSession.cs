@@ -35,6 +35,12 @@ public sealed partial class LiveDesktopSession : IConversationDesktopSession, IA
     private Task _pipeTask = Task.CompletedTask;
     private volatile bool _realtimeReceiving;
     private volatile bool _disposed;
+    private ClientPreferences? _clientPreferences;
+
+    internal void ConfigureAttachmentAiReading(ClientPreferences preferences) => _clientPreferences = preferences;
+
+    internal AttachmentAiReadingOptions CaptureAttachmentAiReadingOptions() =>
+        _clientPreferences?.AttachmentAiReading ?? new();
 
     private LiveDesktopSession(EncryptedMessageArchive archive, VerifiedRuntimeLayout runtime, Action<Action> dispatch)
     {
