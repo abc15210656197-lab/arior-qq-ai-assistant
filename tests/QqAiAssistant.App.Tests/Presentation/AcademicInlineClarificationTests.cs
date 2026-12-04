@@ -14,6 +14,18 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed class AcademicInlineClarificationTests
 {
     [Theory]
+    [InlineData("你是否交了工业文明课程考试白卷？", "我交了工业文明课程考试白卷。", "我没有交工业文明课程考试白卷。", "我还不能确认是否交工业文明课程考试白卷。", "你交了工业文明课程考试白卷吗？")]
+    [InlineData("你是否提交了课程作业？", "我提交了课程作业。", "我未提交课程作业。", "我还不能确认是否提交课程作业。", "你提交了课程作业吗？")]
+    public void Submission_questions_offer_two_direct_choices(string prompt, string yes, string no, string uncertain, string simplified)
+    {
+        var row = new AcademicDrawer.ClarificationRow(Question(prompt, [no, uncertain, yes]));
+
+        Assert.Equal(simplified, row.InlineQuestion);
+        Assert.True(row.UsesShortInlineChoices);
+        Assert.Equal(new[] { new AcademicDrawer.InlineClarificationChoice("是", yes), new("不是", no) }, row.InlineChoices);
+    }
+
+    [Theory]
     [InlineData("请确认你是否是本期橄榄球课的参与者，选择一句写入记忆。", "我是本期橄榄球课的参与者。", "我不是本期橄榄球课的参与者。", "你是本期橄榄球课的参与者吗？")]
     [InlineData("请确认是否参加实践课。", "我参加实践课。", "我不参加实践课。", "你参加实践课吗？")]
     [InlineData("你是否已报名参访？", "我已报名参访。", "我尚未报名参访。", "你已报名参访吗？")]
@@ -36,6 +48,7 @@ public sealed class AcademicInlineClarificationTests
     [InlineData("你是否参加实践课？", "我参加艺术课。", "我不参加英语课。")]
     [InlineData("你是否参加实践课？", "我参加艺术课。", "我不参加艺术课。")]
     [InlineData("你是否负责活动？", "我负责活动现场。", "我只协助前期宣传。")]
+    [InlineData("你是否交了工业文明课程考试白卷？", "我交了工业文明课程考试白卷。", "我没有交物理课程考试白卷。")]
     public void Negative_questions_or_noncomplementary_options_keep_their_original_labels(string prompt, string first, string second)
     {
         var row = new AcademicDrawer.ClarificationRow(Question(prompt, [first, second]));
@@ -67,16 +80,21 @@ public sealed class AcademicInlineClarificationTests
 public sealed partial class GroupMemoryManagementRenderTests
 {
     [Theory]
-    [InlineData("是", "我是本期橄榄球课的参与者。", false, false)]
-    [InlineData("不是", "我不是本期橄榄球课的参与者。", true, true)]
+    [InlineData("是", "我是本期橄榄球课的参与者。", false, false, false)]
+    [InlineData("不是", "我不是本期橄榄球课的参与者。", true, true, false)]
+    [InlineData("是", "我交了《工业文明的社会问题》课程考试白卷。", false, false, true)]
     public void Inline_question_saves_through_the_real_drawer_and_reopens_from_storage(
-        string buttonLabel, string expectedAnswer, bool retry, bool withRegistration) => host.Run(() =>
+        string buttonLabel, string expectedAnswer, bool retry, bool withRegistration, bool exam) => host.Run(() =>
     {
-        const string title = "橄榄球课参与者须到场";
-        var question = AcademicInlineClarificationTests.Question("请确认你是否是本期橄榄球课的参与者，选择一句写入记忆。",
-            ["我不是本期橄榄球课的参与者。", "我还不能确认自己是否是本期橄榄球课的参与者。", "我是本期橄榄球课的参与者。"]);
+        var title = exam ? "工业文明课程期末考试" : "橄榄球课参与者须到场";
+        var question = exam
+            ? AcademicInlineClarificationTests.Question("请确认你是否交了《工业文明的社会问题》课程考试白卷，选择一句写入记忆。",
+                ["我交了《工业文明的社会问题》课程考试白卷。", "我没有交《工业文明的社会问题》课程考试白卷。",
+                    "我还不能确认自己是否交了《工业文明的社会问题》课程考试白卷。"])
+            : AcademicInlineClarificationTests.Question("请确认你是否是本期橄榄球课的参与者，选择一句写入记忆。",
+                ["我不是本期橄榄球课的参与者。", "我还不能确认自己是否是本期橄榄球课的参与者。", "我是本期橄榄球课的参与者。"]);
         // Existing questions can have no stored parent ID. The single visible notification owns this source.
-        var item = new AcademicItem("rugby", new(title, AcademicItemKind.Notice, question.Quote)
+        var item = new AcademicItem("activity", new(title, AcademicItemKind.Notice, question.Quote)
         {
             Details = question.Quote,
             Registration = withRegistration ? new("橄榄球本周活动") : null
@@ -119,7 +137,7 @@ public sealed partial class GroupMemoryManagementRenderTests
                         var inlineRow = Find<DockPanel>(inline, "InlineClarificationRow");
                         var prompt = Find<TextBlock>(inlineRow, "InlineQuestionText");
                         Assert.True(prompt.IsVisible);
-                        Assert.Equal("你是本期橄榄球课的参与者吗？", prompt.Text);
+                        Assert.Equal(exam ? "你交了《工业文明的社会问题》课程考试白卷吗？" : "你是本期橄榄球课的参与者吗？", prompt.Text);
                         var buttons = Descendants(inline).OfType<Button>().Where(button => button.IsVisible).ToArray();
                         Assert.Equal(new[] { "是", "不是" }, buttons.Select(AutomationProperties.GetName));
                         Assert.All(buttons, button =>

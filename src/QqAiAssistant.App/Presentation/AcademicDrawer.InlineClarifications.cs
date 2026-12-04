@@ -74,6 +74,8 @@ internal partial class AcademicDrawer
             ("参加", ["不参加", "没有参加", "没参加"]),
             ("参与", ["不参与", "没有参与"]),
             ("选修", ["不选修", "没有选修", "没选修", "未选修"]),
+            ("提交", ["没有提交", "没提交", "未提交", "尚未提交"]),
+            ("交", ["没有交", "没交", "未交", "尚未交"]),
             ("有", ["没有"]),
             ("已经", ["还没有", "尚未", "还未", "没有", "未"]),
             ("已", ["尚未", "还未", "未", "没有", "没"]),
@@ -143,6 +145,8 @@ internal partial class AcademicDrawer
                 {
                     if (!proposition.StartsWith(prefix, StringComparison.Ordinal) || proposition.Length == prefix.Length) continue;
                     var subject = proposition[prefix.Length..];
+                    if (prefix is "交" or "提交" && subject.StartsWith('了')) subject = subject[1..];
+                    if (subject.Length == 0) continue;
                     if (NegatedPredicates.Any(negation => subject.StartsWith(negation, StringComparison.Ordinal))) continue;
                     var opposite = definitive.FirstOrDefault(option => negatives.Any(negative => TrimAnswerEnd(option) == "我" + time + negative + subject));
                     if (opposite is null) continue;
@@ -185,6 +189,8 @@ internal partial class AcademicDrawer
             var (time, predicate) = SplitTimePhrase(text);
             if (predicate.StartsWith("已经", StringComparison.Ordinal)) predicate = predicate[2..];
             else if (predicate.StartsWith('已')) predicate = predicate[1..];
+            if (predicate.StartsWith("交了", StringComparison.Ordinal)) predicate = "交" + predicate[2..];
+            else if (predicate.StartsWith("提交了", StringComparison.Ordinal)) predicate = "提交" + predicate[3..];
             return time + predicate.TrimEnd('了');
         }
 
