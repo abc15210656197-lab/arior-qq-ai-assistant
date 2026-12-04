@@ -257,7 +257,7 @@ internal static class AcademicExtractionWire
     private static bool HasValidBackgroundGroups(AiRequest request, IReadOnlyList<AiEvidence> evidence)
     {
         // Keep older callers without background identities valid, but never accept a partly keyed batch.
-        if (evidence.All(item => item.AcademicBackgroundGroupId is null)) return true;
+        if (evidence.All(item => item.AcademicBackgroundGroupId is null)) return !request.IsAcademicMultiGroupExtraction;
         var notices = new Dictionary<string, string>(StringComparer.Ordinal);
         var aliasToBackground = new Dictionary<string, string>(StringComparer.Ordinal);
         var backgroundToAlias = new Dictionary<string, string>(StringComparer.Ordinal);
@@ -282,7 +282,11 @@ internal static class AcademicExtractionWire
             }
             else
             {
-                if (!request.IsAcademicCommunityExtraction && officialGroup is not null && key != officialGroup) return false;
+                if (request.IsAcademicMultiGroupExtraction)
+                {
+                    if (item.QqMessageSources is not [var source] || BackgroundGroupId(source.GroupId) != key) return false;
+                }
+                else if (!request.IsAcademicCommunityExtraction && officialGroup is not null && key != officialGroup) return false;
                 officialGroup ??= key;
                 if (!notices.TryAdd(item.MessageId, key)) return false;
             }
@@ -317,9 +321,21 @@ internal static class AcademicExtractionWire
         }
         else if (!request.IsAcademicCommunityExtraction)
         {
-            payload["group_name"] = request.AcademicGroupName;
-            if (!string.IsNullOrWhiteSpace(request.AcademicGroupCode))
-                payload["group_code"] = request.AcademicGroupCode;
+            var noticeGroups = request.Evidence.Where(row => row.AcademicContextFor is null && !row.AcademicTranscriptOnly &&
+                    row.QqMessageSources.Count == 1).Select(row => (row.MessageId, Source: row.QqMessageSources[0]));
+            if (request.IsAcademicMultiGroupExtraction)
+                payload["group_by_notice"] = noticeGroups.ToDictionary(row => row.MessageId, row => new
+                {
+                    group_name = CleanName(row.Source.GroupName, 256),
+                    group_code = ShortGroupCode(row.Source.GroupId),
+                    background_group_id = BackgroundGroupId(row.Source.GroupId)
+                }, StringComparer.Ordinal);
+            else
+            {
+                payload["group_name"] = request.AcademicGroupName;
+                if (!string.IsNullOrWhiteSpace(request.AcademicGroupCode))
+                    payload["group_code"] = request.AcademicGroupCode;
+            }
         }
 
         if (!string.IsNullOrWhiteSpace(request.DynamicContextMemory))
@@ -415,7 +431,8 @@ internal static class AcademicExtractionWire
         if (request.AcademicOpenFragments.Count != 0)
             payload["open_fragments"] = request.AcademicOpenFragments.Select(fragment => new
             {
-                id = fragment.Id, sent_at = fragment.SentAtLabel, quote = fragment.Quote, missing = fragment.Missing
+                id = fragment.Id, sent_at = fragment.SentAtLabel, quote = fragment.Quote, missing = fragment.Missing,
+                background_group_id = fragment.BackgroundGroupId
             });
 
         return JsonSerializer.Serialize(payload, options);

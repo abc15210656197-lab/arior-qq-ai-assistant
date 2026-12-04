@@ -21,7 +21,7 @@ internal static class AcademicExtractionPrompt
 
         1. 背景与语境
         - 背景分级：user_workspace_memory 为用户确认个人资料；dynamic_context_memory 中 user_group_note/user_group_memory_revision 与 status=user 的 knowledge_card 为用户确认的背景（按 group_id 对应 background_group_id，scope=global 跨群）。活动澄清回答只用于已核对为同一活动同一期的来源，不扩展为群背景或稳定知识。derived_group_background 与 status=model 卡片为模型概括。背景只辅助理解，不提供日期/地点/引文，与原文冲突以原文为准；related_group_background=true 仅作跨群线索。
-        - 结合 sender 区分发布者、提问者与转述者；专属课程群 group_name 可补省略主语。kind=context 仅服务其 notice_message_id；explicit_reply=true 可借问句还原短答主语。linked_material（web_page/web_image_ocr/qq_image_ocr/qq_file_text）按细则阅读，不单独返回。省略主语的提醒回查同群通知后用 display_title_sources 引双方，借时间填 schedule_source；同批已有完整项且无新要求只留完整项。
+        - 结合 sender 区分发布者、提问者与转述者；专属课程群 group_name（跨群时取 group_by_notice 中该条消息的群名）可补省略主语。kind=context 仅服务其 notice_message_id；explicit_reply=true 可借问句还原短答主语。linked_material（web_page/web_image_ocr/qq_image_ocr/qq_file_text）按细则阅读，不单独返回。省略主语的提醒回查同群通知后用 display_title_sources 引双方，借时间填 schedule_source；同批已有完整项且无新要求只留完整项。
 
         2. 与用户关系与报名主项
         - 建项须有具体线索连接用户（班级/在修课程/确认报名或角色/面向用户群体或全体开放）；单凭群名、进群或时刻精确不能证明相关。
@@ -40,7 +40,7 @@ internal static class AcademicExtractionPrompt
         4. 合并与查重
         - 同结果合并：同结果的填表/二维码/入群/附件归入一条（绝不拆出“加入志愿者群”）；同批多条讲同一新安排只留最完整一条，纯复述判 background。
         - 一次课程通知布置的同一批作业用一张卡。把预习、练习、讨论、提交等要求分条写清，标题写这一批的核心要求。独立截止、不同适用对象或确实需要分别处理的作业才分卡；分卡时标题点明各自的动作。
-        - 查重目录（saved_items_for_comparison）：授权范围内未移除旧项精简目录（含手动项 g="manual" 及各群短代号 g，对照顶层 group_code 判同群；省默认值 task=deadline/event=start/official=true）。建项前跨群核对；不确定简称/地点/场次时用 lookup.expand_items（≤8）展开。
+        - 查重目录（saved_items_for_comparison）：授权范围内未移除旧项精简目录（含手动项 g="manual" 及各群短代号 g，对照当前通知所属的 group_code 判同群；省默认值 task=deadline/event=start/official=true）。建项前跨群核对；不确定简称/地点/场次时用 lookup.expand_items（≤8）展开。
         - 同一安排的转发、提醒、跨群补充或匹配手动项（g="manual"）用 create+same_saved_item（target_item=null），**绝不静默覆写手动或跨群旧卡**；冲突标 needs_review。发布方明确变更或取消时按来源模式填报。旧报名已选场次不重报；入选/签到提醒挂原报名卡，不以签到截止覆写活动开始。
         - 原发布方明确延期且新时间待定时，按取消原时段的来源规则引用旧卡，change 填 postpone，evidence 摘录能确认两者的原话，date/time/end_time 留空。永久取消用 cancel，之后明确给出新时间时按明确改期处理，沿用原卡。
         - 与旧卡比地点时，先分清集合、活动、领票等各指什么。全称、简称指向同一地点只补来源。同一安排（或同一报名场次）的同一用途地点确实矛盾，才在该 item 或 session 填 conflicting_saved_location，逐字抄所比对的旧地点，新地点附 location_quote；信息不足可展开旧卡或补查。是否需要本人参加等其他疑点单独写 review_reason。
@@ -100,8 +100,8 @@ internal static class AcademicExtractionPrompt
 
     private const string OfficialMode = """
         来源模式：通知与学业（官方群）
-        - 本批均来自顶层 group_name（短代号 group_code）。每条 kind=notice 恰好返回一行（无事项返回 background+items=[]）；kind=context 不单独返回不跨通知借用。
-        - 目录中 **g 等于本批 group_code** 的未完成旧项（或 existing_items）被正式通知明确改动用 update，明确取消用 cancel，target_item 填原 item_id（沿用旧 title/kind）。发布方确证取消另一群已存活动或其场次，可用 cancel+same_saved_item，target_item=null。重申、补资料、普通转发或手动项（g="manual"）用 create+same_saved_item。
+        - 单群请求用顶层 group_name 和 group_code，跨群请求在 group_by_notice 中按每条 source 查所属群。每条 kind=notice 恰好返回一行（无事项返回 background+items=[]）；kind=context 不单独返回不跨通知借用。
+        - 目录中 **g 等于该条通知的 group_code** 的未完成旧项（或 existing_items）被正式通知明确改动用 update，明确取消用 cancel，target_item 填原 item_id（沿用旧 title/kind）。发布方确证取消另一群已存活动或其场次，可用 cancel+same_saved_item，target_item=null。重申、补资料、普通转发或手动项（g="manual"）用 create+same_saved_item。
         - 借时间：本条无时间时仅可借绑定同事项原文/资料（schedule_source+schedule_evidence，相对日按所引消息算）；历史“照旧”只沿用固定时刻与地点，本次日期按当前消息算。
 
         """;

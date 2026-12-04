@@ -2,6 +2,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text.Json;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
@@ -186,6 +187,101 @@ public sealed class AcademicWorkflowDispatcherTests
         {
             CryptographicOperations.ZeroMemory(key);
             foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(dbPath + suffix);
+        }
+    }
+
+    [Fact]
+    public void SameQuietCheckCombinesDueGroupsButLeavesLaterUnauthorizedAndRetryJobsSeparate()
+    {
+        const string account = "10001";
+        var now = DateTimeOffset.UtcNow;
+        var dbPath = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"academic-controller-shared-{Guid.NewGuid():N}.db");
+        var key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var archive = EncryptedMessageArchive.OpenForTests(dbPath, key);
+            archive.BindAccount(account);
+            var store = new AcademicWorkflowStore(archive, account);
+            var allGroups = new HashSet<string>(["g1", "g2", "g3", "g4"], StringComparer.Ordinal);
+            store.Enable(allGroups.ToArray(), now.AddHours(-1));
+            store.EnqueueBatch([new("first", "g1", "群一", now), new("second", "g2", "群二", now),
+                new("hidden", "g4", "群四", now)], receivedAtUtc: now);
+            store.EnqueueBatch([new("later", "g3", "群三", now.AddMinutes(4))], receivedAtUtc: now.AddMinutes(4));
+            var visible = new HashSet<string>(["g1", "g2", "g3"], StringComparer.Ordinal);
+
+            // A callback just before the shared deadline cannot send either group.
+            var prior = store.AdvanceOfficialQuietWindow(now.AddMinutes(10).AddTicks(-1), 20, visible, false);
+            Assert.Empty(prior.DueJobs);
+            var dueAt = now.AddMinutes(10);
+            var queue = store.AdvanceOfficialQuietWindow(dueAt, 20, visible, false);
+            Assert.Equal("g3", Assert.Single(queue.QuietGroups).GroupId);
+            Assert.Equal(new[] { "first", "second" }, queue.DueJobs.Select(job => job.QuietBatchId));
+
+            var again = store.AdvanceOfficialQuietWindow(dueAt, 20, visible, false);
+            var shared = AcademicWorkflowController.SelectOfficialDispatch(again.DueJobs, true, _ => true);
+            Assert.Equal(new[] { "first", "second" }, shared.Select(job => job.Source.MessageId));
+            Assert.Equal("first", Assert.Single(AcademicWorkflowController.SelectOfficialDispatch(again.DueJobs,
+                true, source => source.GroupId != "g2")).Source.MessageId);
+            // Authorization has to match for every member before one shared request may be sent.
+            Assert.Empty(store.BeginOfficialAttempts([shared[0], shared[1] with { AuthorizationVersion = 0 }], dueAt));
+
+            var started = store.BeginOfficialAttempts(shared, dueAt);
+            Assert.Equal(2, started.Length);
+            store.FinishOfficialAttempts(started, dueAt);
+            var afterDelay = dueAt.AddMinutes(30);
+            var recovered = store.AdvanceOfficialQuietWindow(afterDelay, 20, visible, false);
+            var retry = Assert.Single(AcademicWorkflowController.SelectOfficialDispatch(recovered.DueJobs, true, _ => true));
+            Assert.Equal("first", retry.Source.MessageId);
+            Assert.Equal(1, retry.Attempts);
+
+            store.Enable(["g1", "g3"], afterDelay);
+            Assert.Empty(store.BeginOfficialAttempts(recovered.DueJobs, afterDelay));
+            var allowedAfterRevocation = store.AdvanceOfficialQuietWindow(afterDelay, 20, visible, false);
+            Assert.All(allowedAfterRevocation.DueJobs, job => Assert.NotEqual("g2", job.Source.GroupId));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" }) File.Delete(dbPath + suffix);
+        }
+    }
+
+    [Fact]
+    public async Task CombinedOfficialRequestKeepsOriginalGroupsAndRejectsForeignEvidence()
+    {
+        var now = DateTimeOffset.UnixEpoch;
+        var first = new AcademicNotice(new("first", "g1", "物理课", now), "请补交实验报告。");
+        var second = new AcademicNotice(new("second", "g2", "数学课", now), "请补交微积分作业。");
+        var model = new CrossGroupModel();
+        var result = await new AcademicNoticeExtractor(model).ExtractAsync([first, second],
+            acceptPartialResults: true, useQueueForRepair: true, allowMultipleOfficialGroups: true);
+        Assert.Equal("请补交实验报告。", Assert.Single(result["first"]).Evidence);
+        Assert.True(AcademicExtractionResult.FailedNotices(result).ContainsKey("second"));
+        var request = Assert.Single(model.Requests);
+        Assert.True(AcademicExtractionWire.IsValid(request, request.Evidence, request.AcademicExistingItems));
+        var captured = AiRequestPolicy.ValidateAndCapture(request, _ => true, code => new LocalAiException(code, code));
+        using var content = JsonDocument.Parse(LocalAiRequestSizer.BuildUserContent(captured));
+        var groups = content.RootElement.GetProperty("group_by_notice");
+        Assert.Equal("物理课", groups.GetProperty("m1").GetProperty("group_name").GetString());
+        Assert.Equal("数学课", groups.GetProperty("m2").GetProperty("group_name").GetString());
+
+        var foreignContext = request.Evidence[1] with { MessageId = "m3", AcademicContextFor = "m1" };
+        Assert.False(AcademicExtractionWire.IsValid(request, [.. request.Evidence, foreignContext], request.AcademicExistingItems));
+    }
+
+    private sealed class CrossGroupModel : ILocalAiClient
+    {
+        public List<AiRequest> Requests { get; } = [];
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>([]);
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Requests.Add(request);
+            const string reply = """
+                [{"source":"m1","disposition":"actionable","items":[{"title":"实验报告","kind":"task","evidence":"请补交实验报告。","change":"create"}]},
+                 {"source":"m2","disposition":"actionable","items":[{"title":"实验报告","kind":"task","evidence":"请补交实验报告。","change":"create"}]}]
+                """;
+            return Task.FromResult(new AiCompletion(reply, AiCompletionStatus.Completed, "stop"));
         }
     }
 

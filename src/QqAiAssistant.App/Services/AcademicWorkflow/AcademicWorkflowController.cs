@@ -962,11 +962,19 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 return more;
             }
             var first = jobs[0];
-            // Retrying separately lets a malformed or unusually dense notice
-            // fail independently of the other notices in its original batch.
-            var batch = first.Attempts > 0 || first.ManualRetryGranted ? [first] : jobs.Where(job =>
-                job.Attempts == 0 && !job.ManualRetryGranted && job.Source.GroupId == first.Source.GroupId &&
-                job.IsPreview == first.IsPreview && job.QuietBatchId == first.QuietBatchId).ToArray();
+            IReadOnlyList<AcademicJob> batch;
+            lock (_gate)
+            {
+                var firstVerification = VerificationOptionsFor(first.Source);
+                var firstChecks = ReadingOptionsFor(first.Source).Checks ?? AcademicRuleChecks.From(learningSettings.Advanced);
+                batch = SelectOfficialDispatch(jobs, quietMinutes > 0, source =>
+                    firstVerification.VerifyWithProgram && !HasCustomInstructions(first.Source) && !HasCustomInstructions(source) &&
+                    VerificationOptionsFor(source) == firstVerification &&
+                    Equals(ReadingOptionsFor(source).Checks ?? AcademicRuleChecks.From(learningSettings.Advanced), firstChecks));
+            }
+
+            bool HasCustomInstructions(AcademicSource source) =>
+                _readingRulesByGroup.GetValueOrDefault(source.GroupId) is { Instructions.Length: > 0 };
             if (!first.IsPreview)
             {
                 lock (_gate)
@@ -1031,8 +1039,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted;
             string? dispatchedAccount = null;
             var batchStartedUtc = DateTimeOffset.UtcNow;
-            var batchGroupId = first.Source.GroupId;
-            var batchGroupName = first.Source.GroupName;
+            var batchGroupName = string.Join("、", notices.DistinctBy(notice => notice.Source.GroupId, StringComparer.Ordinal)
+                .Select(notice => notice.Source.GroupName));
             var triggerReason = first.ManualRetryGranted ? "手动重试一次" : first.Attempts > 0 ? "失败重试"
                 : selected.Any(job => job.ReplacesEarlierResults) ? "手动重跑批次"
                 : first.ManuallyFlushedQuietBatch ? "手动立即整理"
@@ -1049,11 +1057,13 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     supportsImages: selectedProvider is null || ApiConnection.SupportsImages);
                 // Commit the dispatched batch only. The first deferred notice reuses its locally prepared media.
                 selected.RemoveRange(notices.Count, selected.Count - notices.Count);
-                // Fragments left on earlier messages of this group, so a new message can complete one.
-                var openFragments = store.ReadOpenFragments(batchGroupId, DateTimeOffset.UtcNow);
-                if (openFragments.Count > 0)
-                    for (var index = 0; index < notices.Count; index++)
-                        notices[index] = notices[index] with { OpenFragments = openFragments };
+                // A notice can complete fragments left by earlier messages in its own group.
+                var fragmentTime = DateTimeOffset.UtcNow;
+                var fragmentsByGroup = notices.Select(notice => notice.Source.GroupId).Distinct(StringComparer.Ordinal)
+                    .ToDictionary(groupId => groupId, groupId => store.ReadOpenFragments(groupId, fragmentTime), StringComparer.Ordinal);
+                for (var index = 0; index < notices.Count; index++)
+                    if (fragmentsByGroup[notices[index].Source.GroupId] is { Count: > 0 } fragments)
+                        notices[index] = notices[index] with { OpenFragments = fragments };
                 var dynamicMemory = BuildNoticeMemory(store, notices);
                 var verification = VerificationOptionsFor(first.Source);
                 using var checks = UseChecksOf(model, first.Source);
@@ -1084,7 +1094,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     IReadOnlyList<AcademicNotice> part, bool acceptPartial) =>
                     model.Extractor.ExtractAsync(part, token, memory.Text, null, dynamicMemory,
                         model.ModelId, model.ReasoningEffort, acceptPartialResults: acceptPartial,
-                        verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi, useQueueForRepair: true);
+                        verifyWithProgram: verification.VerifyWithProgram, verifyWithAi: verification.VerifyWithAi,
+                        useQueueForRepair: true, allowMultipleOfficialGroups: true);
             }
             catch (OfficialDispatchDeferredException) { return false; }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -1100,15 +1111,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     var retryAt = error.RetryAtUtc ?? now + ModelOutagePause(++_modelOutageStreak);
                     store.FinishOfficialAttempts(selected, now, waitingForAccount ? null : retryAt, waitingForAccount: waitingForAccount);
                 }
-                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId,
-                    batchGroupName, model.ModelId, notices, error, triggerReason, model.ReasoningEffort);
+                RecordOfficialDispatchFailure(store, batchStartedUtc, model, notices, error, triggerReason);
                 SetNotice("服务暂未完成本批通知，已保存处理进度。", true);
                 return true;
             }
             catch (Exception error)
             {
                 if (error is LocalAiException) _modelPrepared = false;
-                RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, batchStartedUtc, batchGroupId, batchGroupName, model.ModelId, notices, error, triggerReason, model.ReasoningEffort);
+                RecordOfficialDispatchFailure(store, batchStartedUtc, model, notices, error, triggerReason);
                 lock (_gate)
                 {
                     token.ThrowIfCancellationRequested();
@@ -1270,6 +1280,41 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         return AcademicExtractionResult.CombineNoticeSegments(notice.Source.MessageId, segments);
     }
 
+    internal static IReadOnlyList<AcademicJob> SelectOfficialDispatch(IReadOnlyList<AcademicJob> dueJobs,
+        bool quietWindowEnabled, Func<AcademicSource, bool> compatible)
+    {
+        if (dueJobs.Count == 0) return [];
+        var first = dueJobs[0];
+        // An individual re-read should not delay other jobs or consume their attempts if it fails again.
+        if (first.Attempts > 0 || first.ManualRetryGranted) return [first];
+        var eligible = dueJobs.Where(job => job.Attempts == 0 && !job.ManualRetryGranted && job.IsPreview == first.IsPreview);
+        if (first.IsPreview || first.ManuallyFlushedQuietBatch || first.ReplacesEarlierResults ||
+            quietWindowEnabled && first.QuietBatchId is null)
+            return eligible.Where(job => job.Source.GroupId == first.Source.GroupId && job.QuietBatchId == first.QuietBatchId).ToArray();
+
+        // Use a single snapshot of due jobs. Never add a wait or take a second sealed window
+        // from any group ahead of its oldest due window.
+        var groupBatches = eligible.GroupBy(job => job.Source.GroupId, StringComparer.Ordinal)
+            .Where(group => group.Key == first.Source.GroupId || compatible(group.First().Source))
+            .ToDictionary(group => group.Key, group => group.First().QuietBatchId, StringComparer.Ordinal);
+        return eligible.Where(job => !job.ManuallyFlushedQuietBatch && !job.ReplacesEarlierResults &&
+            (!quietWindowEnabled || job.QuietBatchId is not null) &&
+            groupBatches.TryGetValue(job.Source.GroupId, out var batchId) && batchId == job.QuietBatchId).ToArray();
+    }
+
+    private void RecordOfficialDispatchFailure(AcademicWorkflowStore store, DateTimeOffset started,
+        AcademicSummaryModel model, IReadOnlyList<AcademicNotice> notices, Exception error, string triggerReason)
+    {
+        var groups = notices.GroupBy(notice => notice.Source.GroupId, StringComparer.Ordinal).ToArray();
+        for (var index = 0; index < groups.Length; index++)
+        {
+            var group = groups[index];
+            RecordBatchFailureSafe(store, AcademicProcessingRunMode.Official, started, group.Key,
+                group.First().Source.GroupName, model.ModelId, group.ToArray(), error, triggerReason,
+                model.ReasoningEffort, sharedRequest: groups.Length > 1, recordUsage: index == 0);
+        }
+    }
+
     private void Apply(AcademicWorkflowStore store,
         IReadOnlyList<(AcademicJob Job, IReadOnlyList<AcademicCandidate> Candidates)> results,
         IReadOnlyList<(AcademicJob Job, string? RetryFeedback)> failedAttempts, CancellationToken token,
@@ -1289,21 +1334,25 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (_disposed || !ReferenceEquals(store, _store)) return;
             summarizedAccount = _account;
             var now = DateTimeOffset.UtcNow;
-            AcademicProcessingRunRecord? run = null;
+            var runs = new List<AcademicProcessingRunRecord>();
             if (ledgerNotices.Count > 0)
             {
                 try
                 {
-                    var first = ledgerNotices[0].Source;
                     var ruleTexts = store.ReadManualRejectRules().ToDictionary(r => r.Id, r => r.Text, StringComparer.Ordinal);
-                    run = AcademicProcessingLedgerBuilder.BuildSucceeded(AcademicProcessingRunMode.Official,
-                        batchStartedUtc == default ? now : batchStartedUtc, now, first.GroupId, first.GroupName,
-                        modelId, ledgerNotices, extractionResult, ruleTexts, triggerReason, reasoningEffort);
+                    var groups = ledgerNotices.GroupBy(notice => notice.Source.GroupId, StringComparer.Ordinal).ToArray();
+                    foreach (var group in groups)
+                    {
+                        var run = AcademicProcessingLedgerBuilder.BuildSucceeded(AcademicProcessingRunMode.Official,
+                            batchStartedUtc == default ? now : batchStartedUtc, now, group.Key, group.First().Source.GroupName,
+                            modelId, group.ToArray(), extractionResult, ruleTexts, triggerReason, reasoningEffort);
+                        runs.Add(groups.Length == 1 ? run : ForSharedOfficialDispatch(run, recordUsage: runs.Count == 0));
+                    }
                 }
                 catch (Exception error) when (error is ArgumentException or InvalidOperationException or IOException) { }
             }
             store.ApplyOfficialBatch(results, now, modelItems, learningNotices,
-                new(failedAttempts, extractionResult, LearningGroups(store), run));
+                new(failedAttempts, extractionResult, LearningGroups(store), runs));
             SignalLearning();
         }
         // These notices have now been read by the model (or settled as outside the scope).
@@ -1337,16 +1386,36 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     public Task CloseFragmentAsync(string fragmentId) =>
         ChangeAsync(store => store.RecordUserChange("清掉存疑碎片", () => store.CloseFragments([fragmentId])));
 
+    private static AcademicProcessingRunRecord ForSharedOfficialDispatch(AcademicProcessingRunRecord run, bool recordUsage) =>
+        run with
+        {
+            RawModelOutput = null,
+            ContextSummary = null,
+            TokenUsage = recordUsage ? run.TokenUsage : null,
+            InputComposition = recordUsage ? run.InputComposition : null,
+            ReviewRequestCount = recordUsage ? run.ReviewRequestCount : 0,
+            LookupRounds = recordUsage ? run.LookupRounds : 0,
+            RepairRequested = recordUsage ? run.RepairRequested : 0,
+            RepairFixed = recordUsage ? run.RepairFixed : 0,
+            TriggerReason = run.TriggerReason + " · 同轮跨群合并"
+        };
+
     private void RecordBatchFailureSafe(AcademicWorkflowStore store, AcademicProcessingRunMode mode,
         DateTimeOffset startedAtUtc, string groupId, string groupName, string? modelId,
         IReadOnlyList<AcademicNotice> notices, Exception error,
-        string? triggerReason = null, string? reasoningEffort = null)
+        string? triggerReason = null, string? reasoningEffort = null, bool sharedRequest = false, bool recordUsage = true)
     {
         if (notices.Count == 0) return;
         try
         {
             var run = AcademicProcessingLedgerBuilder.BuildFailed(mode, startedAtUtc, DateTimeOffset.UtcNow,
                 groupId, groupName, modelId, notices, error, triggerReason, reasoningEffort);
+            if (sharedRequest)
+                run = ForSharedOfficialDispatch(run, recordUsage) with
+                {
+                    ErrorSummary = "跨群整理请求失败，原文仍按群保留。",
+                    Entries = run.Entries.Select(entry => entry with { DecisionReason = null }).ToArray()
+                };
             lock (_gate)
             {
                 if (ReferenceEquals(store, _store)) store.RecordProcessingRun(run);

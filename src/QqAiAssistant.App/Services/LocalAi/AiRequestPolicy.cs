@@ -172,6 +172,10 @@ internal static class AiRequestPolicy
             if (!request.IsAcademicExtraction || request.IsAcademicMemoryLearning) throw error("invalid_input");
             RequireText(extraRules, 16_000, error);
         }
+        if (request.IsAcademicMultiGroupExtraction && (!request.IsAcademicExtraction || request.IsAcademicCommunityExtraction ||
+            request.IsAcademicScheduleReview || request.IsAcademicMemoryLearning || request.AcademicGroupName is not null ||
+            request.AcademicGroupCode is not null))
+            throw error("invalid_input");
         if (request.AcademicGroupCode is not null && (!request.IsAcademicExtraction || request.IsAcademicMemoryLearning))
             throw error("invalid_input");
         if (request.IsAcademicScheduleReview && (!request.IsAcademicExtraction || request.IsAcademicCommunityExtraction ||
@@ -218,6 +222,7 @@ internal static class AiRequestPolicy
             AcademicOpenFragments = Array.AsReadOnly(CaptureOpenFragments(request, error)),
             AcademicImages = Array.AsReadOnly(academicImages),
             AcademicGroupName = request.AcademicGroupName,
+            IsAcademicMultiGroupExtraction = request.IsAcademicMultiGroupExtraction,
             AcademicGroupCode = request.AcademicGroupCode,
             AcademicBatchExtraRules = request.AcademicBatchExtraRules,
             WorkspaceMemory = isQuoteRepair ? null : WorkspaceMemoryPrompt.Capture(request.WorkspaceMemory, error),
@@ -241,7 +246,9 @@ internal static class AiRequestPolicy
             fragments.Any(fragment => fragment is null || string.IsNullOrWhiteSpace(fragment.Id) || fragment.Id.Length > 16 ||
                 string.IsNullOrWhiteSpace(fragment.SentAtLabel) || fragment.SentAtLabel.Length > 80 ||
                 string.IsNullOrWhiteSpace(fragment.Quote) || fragment.Quote.Length > 400 ||
-                string.IsNullOrWhiteSpace(fragment.Missing) || fragment.Missing.Length > 80) ||
+                string.IsNullOrWhiteSpace(fragment.Missing) || fragment.Missing.Length > 80 ||
+                fragment.BackgroundGroupId is { } group && !request.Evidence.Any(item =>
+                    item.AcademicContextFor is null && item.AcademicBackgroundGroupId == group)) ||
             fragments.Select(fragment => fragment.Id).Distinct(StringComparer.Ordinal).Count() != fragments.Length)
             throw error("invalid_input");
         return fragments;
@@ -261,7 +268,8 @@ internal static class AiRequestPolicy
         request.AcademicExistingItems is { Count: 0 } && request.AcademicSavedItemComparisons is { Count: 0 } &&
         request.AcademicExpandedSavedItems is { Count: 0 } && request.AcademicOpenFragments is { Count: 0 } &&
         request.AcademicImages is { Count: 0 } &&
-        request.AcademicGroupName is null && request.AcademicGroupCode is null && request.AcademicBatchExtraRules is null &&
+        request.AcademicGroupName is null && request.AcademicGroupCode is null && !request.IsAcademicMultiGroupExtraction &&
+        request.AcademicBatchExtraRules is null &&
         !request.IsChatRouting && !request.IsAcademicExtraction && !request.IsAcademicScheduleReview && !request.IsAcademicCommunityExtraction &&
         !request.IsAcademicChronologicalRead && !request.IsAcademicMemoryLearning && !request.IsAcademicGroupBackground && !request.IsMemoryEditing;
 

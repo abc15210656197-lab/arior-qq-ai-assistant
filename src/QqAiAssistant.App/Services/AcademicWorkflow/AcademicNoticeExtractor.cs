@@ -186,12 +186,12 @@ public sealed partial class AcademicNoticeExtractor
         IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken = default, string? workspaceMemory = null,
         string? workspaceFeedback = null, string? dynamicContextMemory = null,
         string? modelId = null, string? reasoningEffort = null, bool recheckExisting = false,
-        bool acceptPartialResults = false, bool verifyWithProgram = true, bool? verifyWithAi = null, bool useQueueForRepair = false) =>
+        bool acceptPartialResults = false, bool verifyWithProgram = true, bool? verifyWithAi = null, bool useQueueForRepair = false, bool allowMultipleOfficialGroups = false) =>
         RecordOutcomeAsync(DiagnosticOperation.AcademicExtraction, notices, () =>
             ExtractBatchAsync(notices, cancellationToken, workspaceMemory,
                 workspaceFeedback, dynamicContextMemory, modelId, reasoningEffort, recheckExisting,
                 acceptPartial: acceptPartialResults, verifyWithProgram: verifyWithProgram, useQueueForRepair: useQueueForRepair,
-                verifyWithAi: verifyWithAi ?? _reviewSchedules));
+                verifyWithAi: verifyWithAi ?? _reviewSchedules, allowMultipleOfficialGroups: allowMultipleOfficialGroups));
 
     // One diagnostic event per extraction: accepted, or the local rule that rejected it, with the number of
     // notices sent. A notice whose answer still fails after the repair re-read counts once under its rule, so
@@ -256,15 +256,18 @@ public sealed partial class AcademicNoticeExtractor
     private async Task<IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>>> ExtractBatchAsync(
         IReadOnlyList<AcademicNotice> notices, CancellationToken cancellationToken, string? workspaceMemory,
         string? workspaceFeedback, string? dynamicContextMemory, string? modelId, string? reasoningEffort, bool recheckExisting,
-        bool repairRound = false, bool acceptPartial = false, bool verifyWithProgram = true, bool verifyWithAi = false, bool useQueueForRepair = false)
+        bool repairRound = false, bool acceptPartial = false, bool verifyWithProgram = true, bool verifyWithAi = false, bool useQueueForRepair = false,
+        bool allowMultipleOfficialGroups = false)
     {
         ArgumentNullException.ThrowIfNull(notices);
         cancellationToken.ThrowIfCancellationRequested();
         if (notices.Count > MaximumBatchSize)
             throw new ArgumentException("Academic notice batches must be bounded and from one group.", nameof(notices));
         var anchorCharacters = notices.Sum(item => (long)item.Text.Length);
+        var multipleGroups = notices.Select(item => item.Source.GroupId).Distinct(StringComparer.Ordinal).Skip(1).Any();
         if (anchorCharacters > MaximumBatchCharacters ||
-            notices.Select(item => item.Source.GroupId).Distinct(StringComparer.Ordinal).Skip(1).Any() ||
+            multipleGroups && (!allowMultipleOfficialGroups || !useQueueForRepair || !verifyWithProgram ||
+                notices.Any(notice => notice.Source.IsCommunity)) ||
             notices.Any(notice => notice.Context?.Any(context => context.Source.GroupId != notice.Source.GroupId) == true))
             throw new ArgumentException("Academic notice batches must be bounded and from one group.", nameof(notices));
         var result = new AcademicExtractionResult();
@@ -283,6 +286,7 @@ public sealed partial class AcademicNoticeExtractor
             evidence.Add(BuildEvidence(alias, notice, AnchorRole(notice, "待提取原文")));
         }
         if (evidence.Count == 0) return result;
+        multipleGroups = byId.Values.Select(notice => notice.Source.GroupId).Distinct(StringComparer.Ordinal).Skip(1).Any();
         var remainingCharacters = MaximumBatchCharacters - anchorCharacters;
         var materials = WithAttachedMaterials(await ReadLinkedMaterialsAsync(byId.Values, cancellationToken).ConfigureAwait(false),
             byId.Values);
@@ -319,21 +323,26 @@ public sealed partial class AcademicNoticeExtractor
         var rejectRules = ReadManualRejectRuleIds(dynamicContextMemory);
         var academicImages = CollectAcademicImages(byId, contextByAnchor.Values.SelectMany(items => items));
         var fragments = OpenFragmentAliases(byId.Values);
-        var batchGroupId = byId.Values.First().Source.GroupId;
+        var firstSource = byId.Values.First().Source;
         var extraRules = BuildBatchExtraRules(byId.Values, evidence, academicImages, relevanceRules,
             dynamicContextMemory, hasOpenFragments: fragments.Count > 0, recheckExisting: recheckExisting);
+        if (multipleGroups)
+            extraRules = "本次有多个群。按 source 逐条处理，group_by_notice 标明每条原文所属群。" +
+                "只使用属于该条 source 的上下文、附件、事项和同群碎片。群背景按 background_group_id 匹配。" +
+                "其他群原文不能用于补全本群事项或作为其引文，已标记的跨群背景仅按原有规则参考。\n" + extraRules;
         var request = new AiRequest(modelId ?? LocalAiDefaults.PreferredModelId, Question, evidence)
         {
             IsAcademicExtraction = true,
-            // One batch is one group, so its name and stable catalog group code are stated once after the cache prefix.
-            AcademicGroupName = AcademicExtractionWire.CleanName(byId.Values.First().Source.GroupName, 256),
-            AcademicGroupCode = AcademicExtractionWire.ShortGroupCode(batchGroupId),
+            IsAcademicMultiGroupExtraction = multipleGroups,
+            AcademicGroupName = multipleGroups ? null : AcademicExtractionWire.CleanName(firstSource.GroupName, 256),
+            AcademicGroupCode = multipleGroups ? null : AcademicExtractionWire.ShortGroupCode(firstSource.GroupId),
             AcademicBatchExtraRules = extraRules,
             AcademicExistingItems = existingItems,
             AcademicSavedItemComparisons = AcademicExtractionWire.SelectSavedItemComparisons(byId.Values),
             AcademicExpandedSavedItems = AcademicExtractionWire.SelectExpandedSavedItems(byId),
             AcademicOpenFragments = fragments.Select(pair => new AiAcademicOpenFragment(pair.Key, SentAtLabel(pair.Value.Source),
-                pair.Value.Quote, pair.Value.Missing)).ToArray(),
+                pair.Value.Quote, pair.Value.Missing,
+                multipleGroups ? AcademicExtractionWire.BackgroundGroupId(pair.Value.Source.GroupId) : null)).ToArray(),
             AcademicImages = academicImages,
             WorkspaceMemory = memory,
             WorkspaceFeedback = WorkspaceMemoryPrompt.CaptureFeedback(workspaceFeedback, _ => InvalidMemory()),
@@ -397,6 +406,10 @@ public sealed partial class AcademicNoticeExtractor
                     manuallyRejected = row.Disposition == "background";
                 }
                 notice = await mediaProofs.ResolveAsync(notice, row.Source, row.Source, row.Items, cancellationToken).ConfigureAwait(false);
+                if (multipleGroups && row.Items.Any(item => item?.Evidence is { Length: > 0 } quote &&
+                    FindMainQuote(notice, quote) is null && byId.Values.Any(other =>
+                        other.Source.GroupId != notice.Source.GroupId && FindMainQuote(other, quote) is not null)))
+                    throw Rejected(DiagnosticFailure.ExtractionQuoteNotFound, completion.Answer);
                 var context = await mediaProofs.ResolveContextAsync(contextByAnchor.GetValueOrDefault(row.Source), row.Source,
                     row.Items, cancellationToken).ConfigureAwait(false);
                 var targets = targetsByAnchor.GetValueOrDefault(row.Source);
@@ -539,9 +552,8 @@ public sealed partial class AcademicNoticeExtractor
     {
         var batch = notices.ToArray();
         var inBatch = batch.Select(notice => notice.Source.MessageId).ToHashSet(StringComparer.Ordinal);
-        var group = batch.FirstOrDefault()?.Source.GroupId;
-        return batch.SelectMany(notice => notice.OpenFragments)
-            .Where(fragment => fragment.Source.GroupId == group && !inBatch.Contains(fragment.Source.MessageId))
+        return batch.SelectMany(notice => notice.OpenFragments.Where(fragment => fragment.Source.GroupId == notice.Source.GroupId))
+            .Where(fragment => !inBatch.Contains(fragment.Source.MessageId))
             .DistinctBy(fragment => fragment.Id, StringComparer.Ordinal)
             .OrderByDescending(fragment => fragment.Source.SentAtUtc)
             .Take(AiRequestPolicy.MaximumAcademicOpenFragments)
@@ -578,7 +590,8 @@ public sealed partial class AcademicNoticeExtractor
         }
         if (row.ResolvesFragments is { Length: > 0 } aliases && candidates.Count > 0)
         {
-            var resolved = aliases.Where(alias => alias is not null && fragments.ContainsKey(alias))
+            var resolved = aliases.Where(alias => alias is not null && fragments.TryGetValue(alias, out var open) &&
+                    open.Source.GroupId == notice.Source.GroupId)
                 .Select(alias => fragments[alias!].Id).Distinct(StringComparer.Ordinal).ToArray();
             if (resolved.Length > 0) result.ResolvedFragments[id] = resolved;
         }
@@ -802,9 +815,7 @@ public sealed partial class AcademicNoticeExtractor
             return ReadLayeredModel(item, ReadMaterialFollowUp(item, notice), notice, context, sourceAlias);
         if (item is null || !IsText(item.Title, 200) || !IsText(item.Evidence, 2400, multiline: true))
             throw Rejected(DiagnosticFailure.ExtractionItemText);
-        var sourceText = AcademicMediaText.WithoutVisualOnlyStatus(notice.Text);
-        var quote = sourceText is null ? null : AcademicQuoteGrounding.Find(sourceText, item.Evidence, 2400) ?? (notice.IsImageText
-            ? AcademicQuoteGrounding.FindInRecognizedText(sourceText, item.Evidence, 2400) : null);
+        var quote = FindMainQuote(notice, item.Evidence);
         if (!IsText(quote, 2400, multiline: true))
         {
             var proposal = ReadProposalForUnmatchedSourceQuote(item, notice);
@@ -1211,6 +1222,13 @@ public sealed partial class AcademicNoticeExtractor
     /// extracted title, dates, times and summary without strict verbatim-quote or regex rejections while preserving
     /// storage invariants and source-mode authority fences.
     /// </summary>
+    private static string? FindMainQuote(AcademicNotice notice, string quote)
+    {
+        var text = AcademicMediaText.WithoutVisualOnlyStatus(notice.Text);
+        return text is null ? null : AcademicQuoteGrounding.Find(text, quote, 2400) ??
+            (notice.IsImageText ? AcademicQuoteGrounding.FindInRecognizedText(text, quote, 2400) : null);
+    }
+
     private static AcademicCandidate? ParseUnverifiedCandidate(ReplyItem? item, AcademicNotice notice,
         IReadOnlyDictionary<string, AcademicNotice>? context, IReadOnlyDictionary<string, ExistingTarget>? targets,
         IReadOnlyDictionary<string, string> relevanceRules, bool communityOnly,

@@ -186,7 +186,9 @@ public sealed partial class AcademicNoticeExtractor
         }
         if (targets.Count == 0) return;
 
-        foreach (var chunk in ReviewChunks(targets))
+        // The independent review request describes one group and uses only that group's original evidence.
+        var chunks = targets.GroupBy(target => byId[target.MessageId].Source.GroupId, StringComparer.Ordinal).SelectMany(ReviewChunks);
+        foreach (var chunk in chunks)
         {
             cancellationToken.ThrowIfCancellationRequested();
             try
@@ -253,7 +255,7 @@ public sealed partial class AcademicNoticeExtractor
             material.Source.GroupId == notice.Source.GroupId).ToArray();
     }
 
-    internal static IEnumerable<List<ReviewTarget>> ReviewChunks(List<ReviewTarget> targets)
+    internal static IEnumerable<List<ReviewTarget>> ReviewChunks(IEnumerable<ReviewTarget> targets)
     {
         var chunk = new List<ReviewTarget>();
         var messages = new HashSet<string>(StringComparer.Ordinal);

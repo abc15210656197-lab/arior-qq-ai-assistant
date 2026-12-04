@@ -75,7 +75,8 @@ internal sealed record AiAcademicExistingItem(string NoticeMessageId, string Tar
 internal sealed record AiAcademicExpandedSavedItem(string NoticeMessageId, AcademicSavedItemDetail Item);
 
 /// <summary>An earlier message's verbatim fragment awaiting completion, under a request-local alias such as f1.</summary>
-internal sealed record AiAcademicOpenFragment(string Id, string SentAtLabel, string Quote, string Missing);
+internal sealed record AiAcademicOpenFragment(string Id, string SentAtLabel, string Quote, string Missing,
+    string? BackgroundGroupId = null);
 
 /// <summary>Display metadata. Compact framing may encode fields already present in the source label; resources are never serialized.</summary>
 public sealed record AiSourceMetadata(string GroupDisplayName, string SenderDisplayName,
@@ -210,6 +211,7 @@ public sealed record AiRequest(string ModelId, string Question, IReadOnlyList<Ai
     internal IReadOnlyList<QqAiAssistant.App.Services.Harness.HarnessImageAsset> AcademicImages { get; init; } = [];
     /// <summary>Name of the one group an official extraction batch comes from. Community batches name the group per message.</summary>
     internal string? AcademicGroupName { get; init; }
+    internal bool IsAcademicMultiGroupExtraction { get; init; }
     /// <summary>Stable short group tag of the current official/chronological batch, matching saved_items_for_comparison[].group.</summary>
     internal string? AcademicGroupCode { get; init; }
     /// <summary>Deterministic on-demand extraction rule modules appended after the stable prompt-cache prefix.</summary>

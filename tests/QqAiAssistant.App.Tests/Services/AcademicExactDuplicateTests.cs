@@ -247,7 +247,7 @@ public sealed class AcademicExactDuplicateTests
         var revision = fixture.Revision();
         var saved = fixture.Store.ApplyOfficialBatch([(attempts[accepted.MessageId], extraction[accepted.MessageId])], now,
             new Dictionary<string, IReadOnlyList<AcademicItem>>(), notices,
-            new([(attempts[failing.MessageId], "retry-one"), (attempts[nextFailure.MessageId], "retry-two")], extraction, group, run));
+            new([(attempts[failing.MessageId], "retry-one"), (attempts[nextFailure.MessageId], "retry-two")], extraction, group, [run]));
 
         Assert.Equal(accepted, Assert.Single(saved));
         Assert.Equal(revision + 1, fixture.Revision());
@@ -312,7 +312,7 @@ public sealed class AcademicExactDuplicateTests
         var job = Assert.Single(fixture.Store.GetDueJobs(now, 1));
         var revision = fixture.Revision();
         Assert.Equal(source, Assert.Single(fixture.Store.ApplyOfficialBatch([(job, extraction[source.MessageId])], now,
-            new Dictionary<string, IReadOnlyList<AcademicItem>>(), [new(source, InitialText)], new([], extraction, groups, null))));
+            new Dictionary<string, IReadOnlyList<AcademicItem>>(), [new(source, InitialText)], new([], extraction, groups, []))));
 
         Assert.Equal(revision + 1, fixture.Revision());
         var reopened = fixture.Reopen();

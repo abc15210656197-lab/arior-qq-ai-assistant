@@ -199,7 +199,7 @@ public sealed class AcademicRepeatedAnnouncementTests
             var run = AcademicProcessingLedgerBuilder.BuildSucceeded(AcademicProcessingRunMode.Official, now, now,
                 source.GroupId, source.GroupName, "test-model", notices, extraction);
             Assert.Equal(source, Assert.Single(Store.ApplyOfficialBatch([(job, candidates)], now,
-                new Dictionary<string, IReadOnlyList<AcademicItem>>(), notices, new([], extraction, Groups, run))));
+                new Dictionary<string, IReadOnlyList<AcademicItem>>(), notices, new([], extraction, Groups, [run]))));
         }
 
         internal void Record(AcademicSource source, IReadOnlyList<MessageElement> elements)

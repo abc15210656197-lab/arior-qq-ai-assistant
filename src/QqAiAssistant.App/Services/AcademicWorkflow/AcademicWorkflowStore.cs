@@ -470,7 +470,7 @@ public sealed partial class AcademicWorkflowStore
     internal sealed record OfficialBatchSave(
         IReadOnlyList<(AcademicJob Job, string? RetryFeedback)> FailedAttempts,
         IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> Extraction,
-        IReadOnlySet<string> LearningGroups, AcademicProcessingRunRecord? LedgerRun);
+        IReadOnlySet<string> LearningGroups, IReadOnlyList<AcademicProcessingRunRecord> LedgerRuns);
 
     internal IReadOnlyList<AcademicSource> ApplyOfficialBatch(
         IReadOnlyList<(AcademicJob Job, IReadOnlyList<AcademicCandidate> Candidates)> results, DateTimeOffset now,
@@ -504,7 +504,7 @@ public sealed partial class AcademicWorkflowStore
                     throw new ArgumentException("Too many academic candidates for one message.", nameof(results));
                 var repeatCount = 0;
                 var unverifiedFace = false;
-                Action<AcademicRepostProof>? recordRepost = save?.LedgerRun is null ? null : proof =>
+                Action<AcademicRepostProof>? recordRepost = save?.LedgerRuns.Count is null or 0 ? null : proof =>
                 {
                     repeatCount++;
                     unverifiedFace |= proof == AcademicRepostProof.SameTextWithUnverifiedFace;
@@ -576,7 +576,7 @@ public sealed partial class AcademicWorkflowStore
         IReadOnlyList<AcademicSource> accepted,
         IReadOnlyDictionary<string, (int Count, int Total, bool UnverifiedFace)> reposts, DateTimeOffset now)
     {
-        if (save.LedgerRun is { } run && ValidProcessingRun(run))
+        foreach (var run in save.LedgerRuns.Reverse().Where(ValidProcessingRun))
             state = state with { ProcessingLedger = BuildProcessingLedger(state, AcademicProcessingLedgerBuilder.WithCommittedReposts(run, reposts)) };
 
         if (accepted.Count == 0) return state;
