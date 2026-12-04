@@ -140,6 +140,25 @@ public sealed class LedgerOptimizationTests
             Assert.Equal(AcademicCardTone.LedgerFailed, stalledHalos[0].Tone);
             Assert.DoesNotContain(stalledHalos, h => h.Tone == AcademicCardTone.LedgerProcessing);
 
+            var retryFailed = Assert.IsType<Button>(drawer.FindName("LedgerHeroRetryFailedButton"));
+            Assert.Equal(Visibility.Collapsed, retryFailed.Visibility);
+            var failures = workflow with { Pending = 4, Failed = 4 };
+            source.Snapshot = new AcademicDrawerSnapshot(failures, [new("g1", "线代课程群")], "等待手动重试", false)
+            {
+                ProcessingLedger = [okRun, failedRun],
+                ProcessingLiveState = new AcademicProcessingLiveState(false, null, null, null, 4, [])
+            };
+            source.RaiseChanged();
+            Flush();
+            Drain(drawer.SnapshotRefreshTask);
+
+            Assert.True(retryFailed.IsVisible && retryFailed.IsEnabled);
+            Assert.Equal("重试失败通知", retryFailed.Content);
+            retryFailed.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent, retryFailed));
+            Flush();
+            Assert.Equal(1, source.TargetedRetries);
+            Assert.Equal(0, source.Refreshes);
+
             // Idle state keeps hero compact (no duplicate message list, since latest run is right below).
             source.Snapshot = new AcademicDrawerSnapshot(
                 workflow with { Pending = 0 }, [new("g1", "线代课程群")], "空闲", false)
@@ -162,6 +181,7 @@ public sealed class LedgerOptimizationTests
             Assert.Empty(heroSubtitle.Text);
             Assert.Equal(Visibility.Collapsed, heroMeta.Visibility);
             Assert.Equal(Visibility.Collapsed, heroSubtitle.Visibility);
+            Assert.Equal(Visibility.Collapsed, retryFailed.Visibility);
             Assert.Equal(2, ledgerList.Items.Count);
         }
         finally
@@ -380,6 +400,8 @@ public sealed class LedgerOptimizationTests
     {
         public event Action? Changed;
         internal AcademicDrawerSnapshot Snapshot { get; set; } = snapshot;
+        internal int TargetedRetries { get; private set; }
+        internal int Refreshes { get; private set; }
         internal void RaiseChanged() => Changed?.Invoke();
         public AcademicDrawerSnapshot GetSnapshot() => Snapshot;
         public Task EnableAsync(IReadOnlyList<string> groupIds) => Task.CompletedTask;
@@ -387,7 +409,16 @@ public sealed class LedgerOptimizationTests
         public Task SetPausedAsync(bool paused) => Task.CompletedTask;
         public Task ImportPreviewAsync() => Task.CompletedTask;
         public Task RetryAsync() => Task.CompletedTask;
-        public Task RefreshAsync() => Task.CompletedTask;
+        public Task RetryFailedNotificationsAsync()
+        {
+            TargetedRetries++;
+            return Task.CompletedTask;
+        }
+        public Task RefreshAsync()
+        {
+            Refreshes++;
+            return Task.CompletedTask;
+        }
         public Task RecheckItemAsync(string itemId) => Task.CompletedTask;
         public Task SaveAsync(AcademicDrawerDraft draft) => Task.CompletedTask;
         public Task SetCompletedAsync(string itemId, bool completed) => Task.CompletedTask;
