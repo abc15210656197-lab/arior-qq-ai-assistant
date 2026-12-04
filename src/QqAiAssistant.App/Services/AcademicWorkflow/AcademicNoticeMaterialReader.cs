@@ -8,10 +8,14 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
 /// <summary>Reads URLs present in an authorized notice using the public-only HTTP transport. The extracted
 /// poster text remains evidence linked to the notice, distinct from the archived QQ message.</summary>
-internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<byte[], CancellationToken, Task<string?>> readImageText)
+internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<byte[], CancellationToken, Task<string?>> readImageText,
+    TimeProvider? timeProvider = null)
 {
     private const int MaximumCharactersPerMaterial = 24_000;
     private const int MaximumConcurrentPageReads = 6;
+    private const int MaximumCachedEntries = 128;
+    private static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan ImageTimeout = TimeSpan.FromSeconds(22);
     private static readonly TimeSpan LinkedFollowUpWindow = TimeSpan.FromMinutes(2);
     private static readonly Regex TextLink = new("""https?://[^\s<>"'，。！？；、【】《》（）“”‘’]+""",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
@@ -26,6 +30,9 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
         @"(?<=[\p{IsCJKUnifiedIdeographs}０-９0-9]) +(?=[\p{IsCJKUnifiedIdeographs}０-９0-9])|(?<=[0-9]) +(?=[:：–—~-])|(?<=[:：–—~-]) +(?=[0-9])",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private readonly SemaphoreSlim _imageSlots = new(4);
+    private readonly TimeProvider _clock = timeProvider ?? TimeProvider.System;
+    private readonly RecentReads<PublicWebArticle> _articles = new(timeProvider ?? TimeProvider.System);
+    private readonly RecentReads<ImageText> _images = new(timeProvider ?? TimeProvider.System);
 
     internal static AcademicNoticeMaterialReader Create() =>
         new(PublicWebService.Shared, new WindowsAttachmentOcr().ReadImageLinesAsync);
@@ -136,7 +143,11 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
     private async Task<IReadOnlyList<Material>> ReadPageAsync(string url, CancellationToken token)
     {
         PublicWebArticle page;
-        try { page = await web.ReadNoticeArticleAsync(url, token).ConfigureAwait(false); }
+        try
+        {
+            page = await _articles.ReadAsync(url, web.ReadNoticeArticleAsync,
+                static article => !string.IsNullOrWhiteSpace(article.Text), token).ConfigureAwait(false);
+        }
         catch (PublicWebException error)
         {
             return [Unread(url, new Uri(url).IdnHost, image: false,
@@ -146,35 +157,48 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
         if (!string.IsNullOrWhiteSpace(page.Text)) results.Add(new(new(page.Url, Label(page.Title), false), Bound(page.Text), false));
         else if (page.ImageUrls.Count == 0) results.Add(Unread(page.Url, page.Title, image: false, "网页没有可读的正文或图片。"));
 
-        using var imagesDeadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        imagesDeadline.CancelAfter(TimeSpan.FromSeconds(22));
         var imageResults = await Task.WhenAll(page.ImageUrls.Take(PublicWebText.MaximumNoticeImages)
-            .Select(image => ReadImageAsync(image, page.Title, imagesDeadline.Token, token))).ConfigureAwait(false);
+            .Select(image => ReadImageAsync(image, page.Title, token))).ConfigureAwait(false);
+        token.ThrowIfCancellationRequested();
+        // A poster-only page can be reused once at least one image has yielded evidence.
+        // Its failed images are still retried independently on the next read.
+        if (string.IsNullOrWhiteSpace(page.Text) && imageResults.Any(image => !image.Unread)) _articles.Remember(url, page);
         results.AddRange(imageResults);
         if (page.ImageUrls.Count > PublicWebText.MaximumNoticeImages)
             results.Add(Unread(page.Url, page.Title, image: true, "网页还有未读取的图片。"));
         return results;
     }
 
-    private async Task<Material> ReadImageAsync(Uri image, string title, CancellationToken imageToken, CancellationToken requestToken)
+    private async Task<Material> ReadImageAsync(Uri image, string title, CancellationToken token)
     {
         try
         {
-            await _imageSlots.WaitAsync(imageToken).ConfigureAwait(false);
-            try
-            {
-                var (url, bytes) = await web.ReadNoticeImageAsync(image, imageToken).ConfigureAwait(false);
-                var text = await readImageText(bytes, imageToken).ConfigureAwait(false);
-                return string.IsNullOrWhiteSpace(text)
-                    ? Unread(url.AbsoluteUri, title, image: true, "未能从这张图片识别文字。")
-                    : new(new(url.AbsoluteUri, Label(title), true), Bound(OcrSpacing.Replace(text, "")), false);
-            }
-            finally { _imageSlots.Release(); }
+            // Cache text by normalized image URL and apply the current article's title on each read.
+            var recognized = await _images.ReadAsync(image.AbsoluteUri, ReadImageTextAsync,
+                static result => result.Text.Length > 0, token).ConfigureAwait(false);
+            return recognized.Text.Length == 0
+                ? Unread(recognized.Url, title, image: true, "未能从这张图片识别文字。")
+                : new(new(recognized.Url, Label(title), true), recognized.Text, false);
         }
         catch (Exception error) when (error is PublicWebException ||
-            error is OperationCanceledException && !requestToken.IsCancellationRequested)
+            error is OperationCanceledException && !token.IsCancellationRequested)
         {
             return Unread(image.AbsoluteUri, title, image: true, "网页图片未能读取。");
+        }
+
+        async Task<ImageText> ReadImageTextAsync(string _, CancellationToken requestToken)
+        {
+            await _imageSlots.WaitAsync(requestToken).ConfigureAwait(false);
+            try
+            {
+                using var timeout = new CancellationTokenSource(ImageTimeout, _clock);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(requestToken, timeout.Token);
+                var (url, bytes) = await web.ReadNoticeImageAsync(image, deadline.Token).ConfigureAwait(false);
+                var text = await readImageText(bytes, deadline.Token).ConfigureAwait(false);
+                deadline.Token.ThrowIfCancellationRequested();
+                return new(url.AbsoluteUri, string.IsNullOrWhiteSpace(text) ? "" : Bound(OcrSpacing.Replace(text, "")));
+            }
+            finally { _imageSlots.Release(); }
         }
     }
 
@@ -193,4 +217,59 @@ internal sealed class AcademicNoticeMaterialReader(PublicWebService web, Func<by
     }
 
     private sealed record Material(AcademicLinkedScheduleMaterial Source, string Text, bool Unread);
+    private sealed record ImageText(string Url, string Text);
+
+    private sealed class RecentReads<T>(TimeProvider clock) where T : class
+    {
+        private readonly Lock _gate = new();
+        private readonly Dictionary<string, (T Value, DateTimeOffset ExpiresAt)> _entries = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, TaskCompletionSource> _loading = new(StringComparer.Ordinal);
+
+        public async Task<T> ReadAsync(string url, Func<string, CancellationToken, Task<T>> read,
+            Predicate<T> cacheable, CancellationToken token)
+        {
+            TaskCompletionSource pending;
+            while (true)
+            {
+                token.ThrowIfCancellationRequested();
+                lock (_gate)
+                {
+                    if (_entries.TryGetValue(url, out var entry) && entry.ExpiresAt > clock.GetUtcNow()) return entry.Value;
+                    if (!_loading.TryGetValue(url, out pending!))
+                    {
+                        pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                        _loading.Add(url, pending);
+                        break;
+                    }
+                }
+                // The owner uses its own request token. Other readers can retry if it fails or is canceled.
+                await pending.Task.WaitAsync(token).ConfigureAwait(false);
+            }
+
+            try
+            {
+                var result = await read(url, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if (cacheable(result)) Remember(url, result);
+                return result;
+            }
+            finally
+            {
+                lock (_gate) _loading.Remove(url);
+                pending.SetResult();
+            }
+        }
+
+        public void Remember(string url, T result)
+        {
+            lock (_gate)
+            {
+                var now = clock.GetUtcNow();
+                if (_entries.TryGetValue(url, out var current) && current.ExpiresAt > now) return;
+                if (_entries.Count >= MaximumCachedEntries && !_entries.ContainsKey(url))
+                    _entries.Remove(_entries.MinBy(entry => entry.Value.ExpiresAt).Key);
+                _entries[url] = (result, now + CacheLifetime);
+            }
+        }
+    }
 }

@@ -88,9 +88,7 @@ internal sealed class PublicWebService(HttpClient? client = null) : IPublicWebSe
             if (bytes.AsSpan().IndexOf((byte)0) >= 0 && !PublicWebText.IsWideEncoding(bytes, type?.CharSet))
                 throw new PublicWebException("web_unsupported_content", "这个网址返回的内容无法按网页正文读取。");
             var page = PublicWebText.DecodePage(bytes, mediaType, type?.CharSet, current.IdnHost, includeImages ? current : null);
-            if (weChat && page.Text.Length <= 512 &&
-                page.Text.Contains("当前环境异常", StringComparison.Ordinal) &&
-                page.Text.Contains("完成验证后即可继续访问", StringComparison.Ordinal))
+            if (weChat && IsWeChatVerificationPage(page.Title, page.Text))
                 throw new PublicWebException("web_verification_required", "微信要求验证后才能读取这篇文章及图片。");
             return new(current.AbsoluteUri, page.Title, page.Text, page.ImageUrls);
         }
@@ -143,6 +141,12 @@ internal sealed class PublicWebService(HttpClient? client = null) : IPublicWebSe
 
     private static bool IsWeChatArticleHost(Uri? uri) =>
         string.Equals(uri?.IdnHost, "mp.weixin.qq.com", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsWeChatVerificationPage(string title, string text) =>
+        text.Contains("验证", StringComparison.Ordinal) &&
+        (title is "环境异常" or "当前环境异常" or "安全验证" || text.Length <= 512 &&
+            (text.Contains("当前环境异常", StringComparison.Ordinal) ||
+                text.Contains("完成验证后即可继续访问", StringComparison.Ordinal)));
 
     private async Task<IReadOnlyList<PublicWebResult>> SearchExaAsync(string query, CancellationToken token)
     {
