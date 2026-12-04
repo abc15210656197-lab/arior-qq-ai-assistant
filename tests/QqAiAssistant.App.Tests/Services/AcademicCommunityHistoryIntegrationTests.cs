@@ -339,6 +339,7 @@ public sealed class AcademicCommunityHistoryIntegrationTests
             var readAhead = (AcademicMediaReadAhead)ControllerField("_communityMediaReadAhead").GetValue(controller)!;
             var contextVersion = (long)ControllerField("_quietWindowRevision").GetValue(controller)!;
             readAhead.SetScopeVersion(contextVersion, scope.CommunityAuthorizationVersion);
+            readAhead.SetAttachmentReadingOptions(new AttachmentAiReadingOptions());
             var media = rows.Select(row => Assert.Single(AcademicNoticeContextSelector.MediaOf(row, CommunitySource(row)))).ToArray();
             var ids = rows.Select(row => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(row.MessageId)))).ToArray();
             var largeImage = new byte[3 * 1024 * 1024];

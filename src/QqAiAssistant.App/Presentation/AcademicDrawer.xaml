@@ -1240,7 +1240,7 @@
                   </StackPanel>
                 </Border>
               </DataTemplate>
-              <DataTemplate x:Key="ProposalReasonTemplate">
+              <ControlTemplate x:Key="ProposalReasonTemplate" TargetType="ContentControl">
                 <StackPanel>
                   <TextBlock p:LinkText.Text="{Binding Reason}" p:LinkText.LinkForeground="#8A602B"
                              TextWrapping="Wrap" FontSize="11" Foreground="#7D5218"/>
@@ -1254,7 +1254,7 @@
                             Visibility="{Binding CanOpenOriginal, Converter={StaticResource BooleanVisibility}}"/>
                   </StackPanel>
                 </StackPanel>
-              </DataTemplate>
+              </ControlTemplate>
 
               <DataTemplate x:Key="ChecklistItemTemplate">
                 <StackPanel>
@@ -1615,7 +1615,7 @@
                                           </Grid>
                                           <TextBlock Text="{Binding QuotedScheduleLine}" FontSize="11.5" FontWeight="SemiBold"
                                                      Foreground="#5E4622" TextWrapping="Wrap" Margin="0,3,0,0"/>
-                                          <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ProposalReasonTemplate}" Margin="0,3,0,0"/>
+                                          <ContentControl Template="{StaticResource ProposalReasonTemplate}" Margin="0,3,0,0"/>
                                         </StackPanel>
                                       </Border>
                                     </DataTemplate>
@@ -2002,7 +2002,7 @@
 
                               <Border Background="#FBF3E2" BorderBrush="#E7CF9D" BorderThickness="1" CornerRadius="6"
                                       Padding="8,5" Margin="-14,7,0,0">
-                                <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ProposalReasonTemplate}"/>
+                                <ContentControl Template="{StaticResource ProposalReasonTemplate}"/>
                               </Border>
                             </StackPanel>
                           </Grid>
@@ -2092,7 +2092,7 @@
                         <ColumnDefinition Width="Auto"/>
                       </Grid.ColumnDefinitions>
                       <Grid Grid.Column="0" VerticalAlignment="Center">
-                        <ContentControl Content="{Binding}" ContentTemplate="{StaticResource ProposalReasonTemplate}"/>
+                        <ContentControl Template="{StaticResource ProposalReasonTemplate}"/>
                       </Grid>
                       <Border Grid.Column="1" Width="1" Background="{StaticResource AcademicGoldLine}" Margin="8,6"/>
                       <StackPanel Grid.Column="2" MinWidth="104" VerticalAlignment="Center" HorizontalAlignment="Right">
