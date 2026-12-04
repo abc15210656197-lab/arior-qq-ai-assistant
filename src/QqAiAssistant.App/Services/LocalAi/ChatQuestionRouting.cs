@@ -210,7 +210,7 @@ internal static class ChatQuestionRouting
         """
         ^\s*(?:(?:能(?:不能)?|可以|可不可以|麻烦(?:你)?|请(?:你)?)\s*)?(?:帮我|给我|先)?\s*
         (?:总结|概括|汇总|梳理|归纳|盘点|通读|逐条阅读|全量阅读)(?:一下|下)?
-        (?:\s*(?:(?:全部|所有|重要|关键|主要|最新|近期|最近|今天|昨天|本周|这周|这几天|上周|所选|选定)的?\s*)?
+        (?:\s*(?:(?:全部|所有|重要|关键|主要|最新|近期|最近|今天|昨天|本周|这周|这几天|上周|(?:当前)?(?:所选|选定)|当前(?:选中|勾选))的?\s*)?
             (?:内容|信息|消息|通知|事项|要点|重点))?
         \s*(?:吧|呗|呢|呀|谢谢)?\s*$
         """,
@@ -246,6 +246,39 @@ internal static class ChatQuestionRouting
         """,
         RegexOptions.CultureInvariant | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
         TimeSpan.FromMilliseconds(100));
+
+    private static readonly Regex OtherRouteIntent = new(
+        """
+        (?:https?://|www\.|联网|上网|网络搜索|(?:网上|网页|网络|在线|百度|谷歌)(?:找|查|搜|检索)
+            |(?:搜索|检索|查(?:一下|阅)?)(?:官网|公开资料|网页)
+            |记住|(?:记|存|写|记录|保存|加|添加)(?:到|进|入|在)(?:我的|对话)?记忆|长期记忆|以后(?:注意|记得)
+            |导入|录入|登记|记一下|记下来|记录下来|提醒我
+            |(?:同步|加入|添加|加|排|放|写|存|整理|生成|记|改|修改|更新|挂载)(?:一下|到|在|进|入|成|为)?\s*
+                (?:我的)?(?:日程|待办|周历|日历|学业事项))
+        """,
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.IgnorePatternWhitespace | RegexOptions.NonBacktracking,
+        TimeSpan.FromMilliseconds(100));
+
+    internal static bool CanReadSelectedArchiveWithoutRouting(string question, bool hasOtherMaterials) =>
+        !question.Contains('《') && !PreviousAnswerOrPastedText.IsMatch(question) && !OtherRouteIntent.IsMatch(question) &&
+        (!hasOtherMaterials || MentionsArchive(question)) &&
+        (IsStandaloneSummary(question) || RequiresFullRead(question));
+
+    internal static IReadOnlyList<AiConversationTurn> CaptureRoutingConversationTurns(IEnumerable<AiConversationTurn> turns)
+    {
+        const int maximumTurns = 3;
+        const int maximumTurnUtf8Bytes = 4 * 1024;
+        var recent = turns.TakeLast(maximumTurns).ToArray();
+        var retained = new List<AiConversationTurn>(maximumTurns);
+        for (var index = recent.Length - 1; index >= 0; index--)
+        {
+            var turn = LocalAiRequestSizer.CaptureConversationTurns([recent[index]], maximumTurnUtf8Bytes);
+            if (turn.Count == 0) break;
+            retained.Add(turn[0]);
+        }
+        retained.Reverse();
+        return retained;
+    }
 
     internal static bool IsStandaloneSummary(string question)
     {

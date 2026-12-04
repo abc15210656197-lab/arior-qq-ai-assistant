@@ -21,6 +21,21 @@ public sealed partial class MainWindowViewModel
         private set => SetProperty(ref _aiLoadingDetail, value);
     }
 
+    private IReadOnlyList<AiConversationTurn> CaptureChatRouteContext(QueryScope? scope,
+        IReadOnlySet<string> selectedAttachments, bool qqImages, bool qqFiles, bool includePublicWebTurns,
+        IReadOnlySet<string> mediaGroups)
+    {
+        var eligible = scope is null
+            ? GetCurrentEligibleHistoryTurns()
+            : GetEligibleScopedHistoryTurns(scope, selectedAttachments, qqImages, qqFiles, includePublicWebTurns, mediaGroups);
+        var captured = ChatQuestionRouting.CaptureRoutingConversationTurns(
+            eligible.Select(turn => new AiConversationTurn(turn.Question, turn.Answer)));
+        if (scope is not null)
+            ConversationContextNotice = captured.Count == 0 ? "本次分流没有携带旧对话。" :
+                $"分流参考最近 {captured.Count} 轮合规对话，较长内容可能已缩短。";
+        return captured;
+    }
+
     private async Task<AiCompletion> CompleteChatRouteRequestAsync(ILocalAiClient client, AiRequest request,
         AiQuestionBudgetLedger? budget, Guid? generation, CancellationToken token,
         IProgress<AiStreamingProgress>? progress = null)

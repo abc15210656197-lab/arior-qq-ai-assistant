@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using System.Collections.ObjectModel;
-using System.Globalization;
 using System.IO;
 using System.Text;
 using QqAiAssistant.App.Presentation;
@@ -274,8 +273,7 @@ public sealed partial class MainWindowViewModel
         var localOnly = capabilitiesOnly || mediaReceiptOnly;
         var hasModelRouter = _enableAutomaticChatRouting && (_fullReadAiService is not null || _directCodexFullRead is not null);
         var mentionedTitlesForRouting = _mentionedAcademicItems.Select(chip => chip.Title).ToArray();
-        // When automatic model routing is active, only explicit quick-action buttons bypass the LLM router;
-        // keyword/regex import detection is kept solely as fallback when model routing is disabled.
+        // Explicit import detection supplies the fallback when model routing is disabled.
         var earlyAcademicImport = !localOnly && !hasModelRouter && _academicFeedback is not null &&
             RecognizesImportWording(_advancedOptions) &&
             ChatQuestionRouting.IsExplicitAcademicImportIntent(question, HasMentionedAcademicItems, HasAttachments, mentionedTitlesForRouting);
@@ -372,10 +370,7 @@ public sealed partial class MainWindowViewModel
         var baseFullReadService = fullReadService;
         var allowPublicWebRoute = onDemandPublicWeb && capturedAttachments.Length == 0 &&
             !explicitAcademicImport && !archiveAcademicImport;
-        // Pure LLM semantic routing: when automatic routing is enabled, every natural-language prompt
-        // (with or without selected chats, @ mentions, or attachments) goes through the lightweight router first;
-        // only explicit quick-action buttons (quickFullRead / ImportToAcademicCommand) bypass the router.
-        var autoRoute = !localOnly && !quickFullRead && _enableAutomaticChatRouting &&
+        var canAutoRoute = !localOnly && !quickFullRead && _enableAutomaticChatRouting &&
             fullReadService is not null &&
             (allowPublicWebRoute || !usesMedia || client is not IHarnessQuestionLifecycle || capturedAttachments.Length > 0);
         var capturedAttachmentWorkspace = _attachmentWorkspace;
@@ -392,7 +387,7 @@ public sealed partial class MainWindowViewModel
         CodexCliScopedMedia? scopedMedia = null;
         CodexCliMaterialSession? codexMaterials = null;
         IReadOnlyList<AiConversationTurn>? harnessConversation = null;
-        AiQuestionBudgetLedger? routingBudget = autoRoute || questionBudgetSettings is not null
+        AiQuestionBudgetLedger? routingBudget = canAutoRoute || questionBudgetSettings is not null
             ? new(questionBudgetSettings ?? new(), request => LocalAiRequestSizer.GetInputUtf8ByteUpperBound(request))
             : null;
         async Task CloseHarnessAsync()
@@ -424,6 +419,10 @@ public sealed partial class MainWindowViewModel
         try
         {
             var capturedScope = _chatScopeManager!.GetCurrent();
+            var autoRoute = canAutoRoute && !(capturedScope is not null &&
+                !explicitAcademicImport && !archiveAcademicImport &&
+                ChatQuestionRouting.CanReadSelectedArchiveWithoutRouting(question,
+                    hasOtherMaterials: capturedAttachments.Length > 0 || capturedMentionChips.Length > 0));
             if (streamingTextFiles.Length > 0 && (capturedScope is null || fullReadService is null || explicitAcademicImport))
                 throw new LocalAiException("attachment_requires_full_read",
                     "所选大文本须随群聊全量阅读逐段处理。请先确认群聊和时间范围，再使用全量总结。");
@@ -500,12 +499,8 @@ public sealed partial class MainWindowViewModel
             if (!unscopedAutoRoute) _chatScopeManager!.GetActive(generation);
             if (autoRoute)
             {
-                // The router answers "explain point 2" itself, so it gets the same history as any other request;
-                // two turns within 6 KiB left it without any long answer to explain.
-                var context = capturedScope is null
-                    ? GetCurrentChatConversationContext()
-                    : GetRoutingConversationContext(capturedScope.Scope, selectedAttachmentIds,
-                        mediaScope.QqImages, mediaScope.QqFiles, allowPublicWebRoute);
+                var context = CaptureChatRouteContext(capturedScope?.Scope, selectedAttachmentIds,
+                    mediaScope.QqImages, mediaScope.QqFiles, allowPublicWebRoute, mediaGroupIds);
                 var routeNotes = new List<string>();
                 if (capturedScope is null)
                     routeNotes.Add("【当前界面状态】左侧尚未勾选任何 QQ 会话。");
@@ -1067,11 +1062,9 @@ public sealed partial class MainWindowViewModel
                         plannedBatchCount: fullReadBatchCount,
                         stageTimingSummary: timingSummary));
                 }
-                if (useDirectCodex && full.RequestCount > 0)
-                {
-                    await RevealBufferedCodexAnswerAsync(answer, generation, token);
-                    AiStreamingText = string.Empty;
-                }
+                token.ThrowIfCancellationRequested();
+                _chatScopeManager!.GetActive(generation);
+                if (useDirectCodex && full.RequestCount > 0) AiStreamingText = string.Empty;
                 AiAnswer = answer;
                 AiEvidenceNotice = !hasReadEvidence && autoRoute
                     ? "模型已选择回答路径，本机核对后没有发送原文。"
@@ -1359,37 +1352,6 @@ public sealed partial class MainWindowViewModel
 
     private static LocalAiException MemoryReadFailure() => new("workspace_memory_unreadable",
         "记忆文档暂时无法读取。请在设置中检查文件内容和权限后重试，本题未发送给模型。");
-
-    private async Task RevealBufferedCodexAnswerAsync(string answer, Guid generation, CancellationToken token)
-    {
-        if (!System.Windows.SystemParameters.ClientAreaAnimation) return;
-        // Some CLI versions only send a completed message. Unfold the already validated text
-        // through the same Markdown preview without making another model request.
-        var count = Math.Min(answer.Length, Presentation.StreamingPreviewText.MaximumCharacters);
-        if (count > 0 && char.IsHighSurrogate(answer[count - 1])) count--;
-        var preview = Presentation.StreamingPreviewText.Format(answer[..count]);
-        var elements = StringInfo.ParseCombiningCharacters(preview);
-        var shown = preview.StartsWith(AiStreamingText, StringComparison.Ordinal) ? AiStreamingText.Length : 0;
-        var first = Array.BinarySearch(elements, shown);
-        if (first < 0) first = ~first;
-        var remaining = elements.Length - first;
-        if (remaining < 2 || shown > 0 && remaining < 12) return;
-
-        AiRuntimeStatus = "模型已返回，正在显示回答。";
-        SetAiStage("显示回答");
-        EnterAiLoadingStep("render", AiLoadingStepKind.Render, "正在呈现最终回答…", "已完成回答");
-        var steps = Math.Min(remaining, Math.Clamp(remaining / 45, 3, 12));
-        for (var step = 1; step <= steps; step++)
-        {
-            token.ThrowIfCancellationRequested();
-            _chatScopeManager!.GetActive(generation);
-            var next = first + remaining * step / steps;
-            var end = next == elements.Length ? preview.Length : elements[next];
-            AiStreamingText = Presentation.StreamingPreviewText.Format(preview[..end]);
-            await Task.Delay(52, token);
-        }
-        _chatScopeManager!.GetActive(generation);
-    }
 
     private void PreserveAiDraft(string question)
     {

@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
@@ -167,6 +168,99 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Equal(1, test.Store.FullReads);
         Assert.Equal(0, test.Store.BoundedReads);
         AssertNoQqOperations(test);
+    }
+
+    [Theory]
+    [InlineData("总结内容", false, false)]
+    [InlineData("梳理当前所选内容", false, false)]
+    [InlineData("总结所选时间内的通知，并附原文出处。", true, false)]
+    [InlineData("帮我总结一下今天群里发了什么", false, true)]
+    public async Task TypedSummaryReadsTheSelectedArchiveWithoutModelRouting(string question, bool publicWeb, bool harness)
+    {
+        using var test = new Fixture(harness: harness);
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.PublicWebEnabled = publicWeb;
+        test.ViewModel.AiQuestion = question;
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(CompletionFor(request)
+            with { Usage = new AiTokenUsage(80, 12, 92) });
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        var extraction = Assert.Single(test.Client.Requests);
+        Assert.False(extraction.IsChatRouting);
+        Assert.False(extraction.EnablePublicWeb);
+        Assert.NotEmpty(extraction.Evidence);
+        Assert.Equal(1, test.Store.FullReads);
+        Assert.Equal(1, Assert.Single(test.ViewModel.ChatTurns).ModelRequests);
+    }
+
+    [Theory]
+    [InlineData("这次怎么办？", false, true)]
+    [InlineData("总结所选时间内的通知，并加到日程。", false, true)]
+    [InlineData("总结一下群里的通知，并记住这里的报名规则。", false, true)]
+    [InlineData("总结群聊，再联网查一下学校官网。", true, true)]
+    [InlineData("总结一下《群聊规范》这份文档。", false, true)]
+    [InlineData("总结内容", false, false)]
+    public async Task ConcurrentIntentAndUnscopedSummaryStillUseModelRouting(string question, bool publicWeb, bool hasSelectedScope)
+    {
+        using var test = new Fixture(harness: false);
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.PublicWebEnabled = publicWeb;
+        if (!hasSelectedScope)
+            foreach (var group in test.ViewModel.Groups) group.IsSelected = false;
+        test.ViewModel.AiQuestion = question;
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(
+            new AiCompletion("""{"route":"direct","answer":"路由测试回答。"}""", AiCompletionStatus.Completed, "stop")
+            { Usage = new AiTokenUsage(40, 12, 52) });
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        var routing = Assert.Single(test.Client.Requests);
+        Assert.True(routing.IsChatRouting);
+        Assert.Equal(publicWeb, routing.AllowPublicWebRoute);
+        Assert.Empty(routing.Evidence);
+        Assert.Equal(0, test.Store.FullReads);
+    }
+
+    [Fact]
+    public async Task RoutingBoundsRecentTurnsWithoutTruncatingTheFullReadHistory()
+    {
+        using var test = new Fixture(harness: false);
+        await PrepareAsync(test);
+        test.ViewModel.ConfigureChatHistory(new BudgetHistoryStore());
+        await test.ViewModel.HistoryRefreshTask;
+        test.ViewModel.EnableAutomaticChatRouting();
+
+        const string longQuestion = "课程案例题要怎么解？";
+        var longAnswer = "第一步是核对条件。" + string.Concat(Enumerable.Repeat("合成例子🌸。", 1200));
+        var earlierQuestions = new[] { "什么是微积分？", "什么是平均值？", longQuestion, "怎样写演算过程？" };
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(
+            new AiCompletion(JsonSerializer.Serialize(new { route = "direct", answer = request.Question == longQuestion ? longAnswer : "合成旧回答" }),
+                AiCompletionStatus.Completed, "stop") { Usage = new AiTokenUsage(40, 12, 52) });
+        foreach (var question in earlierQuestions)
+        {
+            test.ViewModel.AiQuestion = question;
+            await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        }
+        test.Client.Requests.Clear();
+        test.Client.CompletionHandler = (request, _) => Task.FromResult((request.IsChatRouting
+            ? new AiCompletion("""{"route":"full"}""", AiCompletionStatus.Completed, "stop")
+            : CompletionFor(request)) with { Usage = new AiTokenUsage(80, 12, 92) });
+        test.ViewModel.AiQuestion = "群通知里的要求和之前的建议有冲突吗？";
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        var routing = Assert.Single(test.Client.Requests, request => request.IsChatRouting);
+        Assert.Equal(earlierQuestions[1..], routing.ConversationTurns.Select(turn => turn.Question));
+        var shortTurn = Assert.Single(routing.ConversationTurns, turn => turn.Question == longQuestion);
+        Assert.StartsWith("第一步是核对条件。", shortTurn.Answer, StringComparison.Ordinal);
+        Assert.EndsWith(LocalAiRequestSizer.ShortenedAnswerMarker, shortTurn.Answer, StringComparison.Ordinal);
+        Assert.InRange(new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+            .GetByteCount(shortTurn.Answer), 1, 4 * 1024);
+        var fullRead = Assert.Single(test.Client.Requests, request => request.FullReadResponse == FullReadResponseKind.Findings);
+        Assert.Equal(longAnswer, Assert.Single(fullRead.ConversationTurns, turn => turn.Question == longQuestion).Answer);
     }
 
     private static async Task RunQuickAsync(MainWindowViewModel model, RelayCommand command)

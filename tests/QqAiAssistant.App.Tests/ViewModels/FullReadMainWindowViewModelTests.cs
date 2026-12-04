@@ -63,12 +63,10 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.Equal(includeImages ? 0 : 1, direct.CompletionCalls);
         Assert.Equal(includeImages, test.RuntimeCalls > 0);
         var turn = Assert.Single(test.ViewModel.ChatTurns);
-        if (!includeImages && System.Windows.SystemParameters.ClientAreaAnimation)
+        if (!includeImages)
         {
             Assert.Contains(directAnswer, turn.Answer, StringComparison.Ordinal);
-            Assert.True(directPreviews.Count >= 2);
-            Assert.All(directPreviews, prefix => Assert.StartsWith(prefix, turn.Answer, StringComparison.Ordinal));
-            Assert.Equal(turn.Answer, directPreviews[^1]);
+            Assert.Empty(directPreviews);
         }
     }
 
