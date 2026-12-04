@@ -528,7 +528,7 @@ internal partial class ModelMonitorView : UserControl
         else if (planet == ModelPlanetKind.Memory)
         {
             if (_academicSource is null) return;
-            _ = StartGroupMemoryBuildAsync();
+            _ = StartGroupMemoryBuildAsync("模型监控拖动触发");
         }
         else if (planet == ModelPlanetKind.Chat)
         {
@@ -1393,7 +1393,7 @@ internal partial class ModelMonitorView : UserControl
                 _ = RunActionAsync(ServiceHoldNotice("已发起学业全面刷新"), () => _academicSource.RefreshAsync());
                 break;
             case "run-memory" when !IsDemoMode && _academicSource is not null:
-                _ = StartGroupMemoryBuildAsync();
+                _ = StartGroupMemoryBuildAsync("模型监控立即更新按钮");
                 break;
             case "pause-memory" when !IsDemoMode && _academicSource is not null:
                 _ = RunActionAsync("已请求暂停群聊记忆更新。", () => _academicSource.PauseGroupBackgroundsAsync());
@@ -1465,10 +1465,10 @@ internal partial class ModelMonitorView : UserControl
         if (building)
             _ = RunActionAsync("已请求暂停群聊记忆更新。", () => _academicSource.PauseGroupBackgroundsAsync());
         else
-            _ = StartGroupMemoryBuildAsync();
+            _ = StartGroupMemoryBuildAsync("模型监控立即更新按钮");
     }
 
-    private async Task StartGroupMemoryBuildAsync()
+    private async Task StartGroupMemoryBuildAsync(string triggerReason)
     {
         if (_academicSource is not { } source || _busy || _groupMemoryStarting || IsDemoMode) return;
         _groupMemoryStarting = true;
@@ -1477,6 +1477,7 @@ internal partial class ModelMonitorView : UserControl
         Task buildTask;
         try
         {
+            using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Memory, triggerReason);
             buildTask = source.BuildGroupBackgroundsAsync();
         }
         catch (Exception error)

@@ -413,7 +413,11 @@ internal partial class GroupMemoryManagementView : UserControl, IKnowledgeCardAc
         _starting = true;
         ActionStatus.Text = "";
         RefreshAvailability();
-        try { await action(source); }
+        try
+        {
+            using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Memory, "记忆管理");
+            await action(source);
+        }
         catch (OperationCanceledException) { /* Recorded batches remain resumable. */ }
         catch (InvalidOperationException error) { if (ReferenceEquals(source, _source)) ActionStatus.Text = error.Message; }
         catch (Exception) { if (ReferenceEquals(source, _source)) ActionStatus.Text = "本轮整理未完成，已有记忆和阅读进度已保留。"; }

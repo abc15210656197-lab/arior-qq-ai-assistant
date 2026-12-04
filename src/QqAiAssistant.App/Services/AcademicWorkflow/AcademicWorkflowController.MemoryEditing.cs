@@ -33,6 +33,7 @@ internal sealed partial class AcademicWorkflowController
             selection = CaptureProviderOverride() ?? _captureBackgroundModel?.Invoke() ??
                 AcademicGroupBackgroundModelSelection.InitialMemory(_client);
         }
+        using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Memory, "记忆管理 · AI 帮改");
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         var proposal = await MemoryEditService.ProposeAsync(selection.Client, selection.ModelId, selection.ReasoningEffort,
             target, text, instruction, linked.Token).ConfigureAwait(false);

@@ -60,6 +60,7 @@ public sealed record AcademicProcessingLiveState(
     IReadOnlyList<AcademicQuietWaitingGroup> QuietWaitingGroups)
 {
     public string? ArchiveStatus { get; init; }
+    public string? ActiveTriggerReason { get; init; }
     public IReadOnlyList<AcademicProcessingLiveMessage> ActiveMessages { get; init; } = [];
     public int ActiveMessageTotalCount { get; init; }
     public IReadOnlyList<AcademicProcessingLiveMessage> QuietWaitingMessages { get; init; } = [];

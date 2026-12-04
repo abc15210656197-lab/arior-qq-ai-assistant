@@ -44,7 +44,11 @@ internal partial class AcademicDrawer
         _groupBackgroundError = null;
         SetActionError(null);
         RefreshGroupBackgroundAvailability();
-        try { await _source.BuildGroupBackgroundsAsync(); }
+        try
+        {
+            using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Memory, "学业面板更新群聊背景");
+            await _source.BuildGroupBackgroundsAsync();
+        }
         catch (OperationCanceledException) { /* A pause preserves the source's recorded progress. */ }
         catch (InvalidOperationException error)
         {

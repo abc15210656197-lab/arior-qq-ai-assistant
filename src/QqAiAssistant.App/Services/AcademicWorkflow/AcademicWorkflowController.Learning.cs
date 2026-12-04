@@ -277,6 +277,7 @@ internal sealed partial class AcademicWorkflowController
         AcademicLearningBatch batch;
         CancellationTokenSource operation;
         AcademicGroupBackgroundModelSelection? selectedProvider;
+        string triggerReason;
         lock (_gate)
         {
             if (_disposed || _groupMemoryResetPending || _itemRecheckRun is not null || stop.IsCancellationRequested || DateTimeOffset.UtcNow < _learningRetryAfter ||
@@ -294,11 +295,18 @@ internal sealed partial class AcademicWorkflowController
             store = current;
             batch = pending;
             selectedProvider = CaptureProviderOverride();
+            var subject = batch.IsStandaloneReviewCorpus ? "审阅反馈学习" : "规则学习";
+            triggerReason = _learningForce ? $"手动触发{subject}"
+                : _learningFailures > 0 ? $"自动重试{subject}"
+                : snapshot.HasPendingStandaloneReplay && batch.IsStandaloneReviewCorpus ? "继续已登记的审阅反馈学习"
+                : _learningCycleActive ? $"继续本轮{subject}"
+                : $"定期{subject}";
             _learningCycleActive = true;
             _learningForce = false;
             operation = _learningRun = CancellationTokenSource.CreateLinkedTokenSource(stop);
             _learningStatus = batch.IsStandaloneReviewCorpus ? "正在整批归纳审阅反馈…" : "正在归纳与我无关规则…";
         }
+        using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Memory, triggerReason);
         Changed?.Invoke();
         LearningChanged?.Invoke();
         var token = operation.Token;

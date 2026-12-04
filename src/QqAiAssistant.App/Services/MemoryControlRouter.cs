@@ -147,7 +147,11 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         "arior_status" => new ControlPayload(Status(snapshot)),
         "arior_list_group_memories" => new ControlPayload(ListGroups(snapshot)),
         "arior_get_group_memory" => new ControlPayload(Group(snapshot, arguments["group_id"]!.GetValue<string>())),
-        "arior_retry_failed_recent_week" => Start(snapshot, tool, () => source.RetryFailedGroupMemoriesRecentWeekAsync(requestToken)),
+        "arior_retry_failed_recent_week" => Start(snapshot, tool, () =>
+        {
+            using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Memory, "Arior 控制接口");
+            return source.RetryFailedGroupMemoriesRecentWeekAsync(requestToken);
+        }),
         "arior_pause_memory" => Start(snapshot, tool, () => source.PauseGroupBackgroundsAsync(requestToken)),
         "arior_retry_group_backfill" => new ControlPayload(StartGroupBackfill(snapshot, arguments, requestToken)),
         "arior_list_backfill_issues" => new ControlPayload(ListBackfillIssues(snapshot)),
@@ -230,7 +234,7 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
     {
         if (snapshot.Workflow is not { Enabled: true, RequiresProviderAuthorization: false } || !IsVisibleAcademicItem(snapshot, itemId))
             return new() { ["accepted"] = false, ["reason"] = "item_unavailable" };
-        if (snapshot.IsRefreshing || snapshot.IsBuildingGroupBackgrounds)
+        if (snapshot.IsRefreshing)
             return new() { ["accepted"] = false, ["reason"] = "busy" };
         AcademicRecheckCommand job;
         lock (_jobGate)

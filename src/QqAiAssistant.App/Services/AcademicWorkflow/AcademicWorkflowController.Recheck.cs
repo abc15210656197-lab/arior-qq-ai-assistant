@@ -8,6 +8,7 @@ internal sealed partial class AcademicWorkflowController
     private CancellationTokenSource? _itemRecheckRun;
     private string? _recheckActiveGroup;
     private string? _recheckActiveStage;
+    private string? _recheckTriggerReason;
     private DateTimeOffset? _recheckActiveStartedUtc;
     private IReadOnlyList<AcademicProcessingLiveMessage> _recheckActiveMessages = [];
 
@@ -27,6 +28,9 @@ internal sealed partial class AcademicWorkflowController
         DateTimeOffset enabledAt;
         CancellationTokenSource operation;
         AcademicGroupBackgroundModelSelection? selectedProvider;
+        var triggerReason = afterParticipation ? "选择参加后回查原通知"
+            : singleItemWhenIdle ? "Arior 控制接口单条重核"
+            : "手动回查单条通知";
         lock (_gate)
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
@@ -56,11 +60,13 @@ internal sealed partial class AcademicWorkflowController
             }
             operation = _itemRecheckRun = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             _recheckActiveGroup = batch.Source.GroupName;
+            _recheckTriggerReason = triggerReason;
             _recheckActiveStage = afterParticipation ? "正在回查通知与附带网页，补全报名截止与活动时间…" : "正在回查这条通知、附带网页和同群的历史安排…";
             _recheckActiveStartedUtc = DateTimeOffset.UtcNow;
             _recheckActiveMessages = [];
             _notice = afterParticipation ? "已记下你的选择，正在读取通知和附带网页，补全报名截止与活动时间…" : "正在回查这条通知、附带网页和同群的历史安排…";
         }
+        using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Academic, triggerReason);
         Changed?.Invoke();
         var token = operation.Token;
         try
@@ -164,6 +170,7 @@ internal sealed partial class AcademicWorkflowController
                 {
                     _itemRecheckRun = null;
                     _recheckActiveGroup = _recheckActiveStage = null;
+                    _recheckTriggerReason = null;
                     _recheckActiveStartedUtc = null;
                     _recheckActiveMessages = [];
                 }

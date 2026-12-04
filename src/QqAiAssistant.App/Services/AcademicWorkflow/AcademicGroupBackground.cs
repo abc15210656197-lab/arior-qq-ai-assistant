@@ -28,6 +28,7 @@ public sealed record AcademicGroupBackgroundBatch(string Summary, string[] Quest
 
 internal sealed record AcademicGroupBackgroundActivity(int TotalGroups, string ModelId, string ReasoningEffort, long Started)
 {
+    internal string? TriggerReason { get; init; }
     internal IReadOnlyList<AcademicGroupBackgroundWork> ActiveGroups { get; init; } = [];
     internal IReadOnlySet<string> TargetGroupIds { get; init; } = new HashSet<string>(StringComparer.Ordinal);
     internal IReadOnlySet<string> CompletedGroupIds { get; init; } = new HashSet<string>(StringComparer.Ordinal);

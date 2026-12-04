@@ -10,7 +10,7 @@ internal sealed partial class AcademicWorkflowController
 
     private async Task<bool> ResummarizeAsync(AcademicWorkflowStore store, string account,
         Dictionary<string, string> allowed, AcademicWorkflowSnapshot snapshot, CancellationToken token, string? workspaceMemory,
-        AcademicGroupBackgroundModelSelection? selectedProvider)
+        AcademicGroupBackgroundModelSelection? selectedProvider, bool wasRefreshRequested)
     {
         HashSet<string> groups;
         lock (_gate)
@@ -52,6 +52,8 @@ internal sealed partial class AcademicWorkflowController
             token.ThrowIfCancellationRequested();
             SetNotice($"正在按新规则重新整理已提取事项，剩余 {batch.Pending:N0} 项。");
             var groupNames = string.Join("、", notices.Select(notice => notice.Source.GroupName).Distinct(StringComparer.Ordinal));
+            using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Academic,
+                wasRefreshRequested ? "全面刷新后重新整理已提取事项" : "继续重整已提取事项");
             SetBusy(true, groupNames, $"按新规则重新核对 · 本批 {notices.Count} 条原文 · 剩余 {batch.Pending:N0} 项",
                 DateTimeOffset.UtcNow);
             try

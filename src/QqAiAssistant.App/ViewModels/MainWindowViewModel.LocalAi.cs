@@ -173,7 +173,10 @@ public sealed partial class MainWindowViewModel
     {
         if (question) ClearLastAiFailure();
         if (question || review)
+        {
+            ActiveChatTriggerReason = ModelActivityHub.CurrentTriggerReason(ModelPlanetKind.Chat);
             Volatile.Write(ref _activeQuestion, new(TaskCreationOptions.RunContinuationsAsynchronously));
+        }
         ClearAiBudgetPreview();
         AiLoadingDetail = string.Empty;
         _aiOperation?.Dispose();
@@ -215,6 +218,7 @@ public sealed partial class MainWindowViewModel
             RefreshSearchAvailability();
         }
         Interlocked.Exchange(ref _activeQuestion, null)?.TrySetResult();
+        ActiveChatTriggerReason = null;
         AiPendingQuestion = string.Empty;
         ApplyAiProviderAfterOperation();
         RefreshLocalAiAvailability();
@@ -235,6 +239,7 @@ public sealed partial class MainWindowViewModel
     }
 
     internal bool HasActiveQuestion => Volatile.Read(ref _activeQuestion) is not null;
+    internal string? ActiveChatTriggerReason { get; private set; }
 
     internal void ReportCloseWhileAnswering() => SetWorkspaceNotice(
         HasActiveQuestion ? "当前对话仍在回答。可以等回答结束后再退出，也可以停止当前回答。" :
@@ -268,6 +273,9 @@ public sealed partial class MainWindowViewModel
         var fullReadAttempt = TakeRequestedFullReadRetry(question);
         var quickFullRead = string.Equals(Interlocked.Exchange(ref _fullReadQuestion, null), question, StringComparison.Ordinal) ||
             fullReadAttempt?.FromQuickAction == true;
+        using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Chat,
+            fullReadAttempt is not null ? "主对话 · 继续全量总结" :
+            quickFullRead ? "主对话 · 全量总结快捷操作" : "主对话 · 发送问题");
         var capabilitiesOnly = !HasAttachments && IsCapabilityQuestion(question);
         var mediaReceiptOnly = !HasAttachments && IsMediaReceiptQuestion(question);
         var localOnly = capabilitiesOnly || mediaReceiptOnly;
@@ -404,7 +412,8 @@ public sealed partial class MainWindowViewModel
         string? fullReadScopeSummary = null;
         var fullReadMessageCount = 0;
         var fullReadBatchCount = 0;
-        var fullReadTriggerReason = "对话全量总结";
+        var fullReadTriggerReason = fullReadAttempt is not null ? "主对话继续全量总结"
+            : quickFullRead ? "主对话全量总结快捷操作" : "对话全量总结";
         var fullReadRecorded = false;
         long routingMs = 0;
         var ranAutoRoute = false;
@@ -839,7 +848,9 @@ public sealed partial class MainWindowViewModel
             if (fullReadService is not null)
             {
                 fullReadStartedUtc = questionStartedUtc;
-                fullReadTriggerReason = autoRoute ? "对话自动转全量总结" : "对话全量总结";
+                if (autoRoute && fullReadAttempt is null) fullReadTriggerReason = "对话自动转全量总结";
+                using var fullReadMonitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Chat, fullReadTriggerReason);
+                ActiveChatTriggerReason = fullReadTriggerReason;
                 var activeScope = _chatScopeManager!.GetActive(generation).Scope;
                 var scopeGroupNames = Groups.Where(group => activeScope.GroupIds.Contains(group.GroupId))
                     .Select(group => group.DisplayName).Distinct(StringComparer.Ordinal).ToArray();

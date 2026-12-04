@@ -79,6 +79,7 @@ public partial class App
             workflow.Changed += OnChanged;
             // One invocation captures the nonhidden scope. The controller cancels on any scope or
             // account change; this hook never retries with a broader scope or changes MCP grants.
+            using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Memory, "启动参数");
             if (recentRetry) await workflow.RetryFailedGroupMemoriesRecentWeekAsync();
             else await workflow.InitializeGroupMemoriesAsync();
             Observe(token.IsCancellationRequested ? "cancelled" : "attempt_finished",

@@ -98,6 +98,7 @@ public sealed record ModelActivityCallSnapshot(
     public bool IsActive => Outcome == ModelCallOutcome.Running;
     public bool CanAbort => Outcome == ModelCallOutcome.Running;
     public IReadOnlyList<string> MessagePreviews { get; init; } = [];
+    public string? TriggerReason { get; init; }
 }
 
 public sealed record ModelActivitySnapshot(
@@ -246,7 +247,10 @@ public sealed partial class ModelActivityHub
             totalInputBytes,
             materials,
             messagePreviews,
-            linked);
+            linked)
+        {
+            TriggerReason = CurrentTriggerReason(planet)
+        };
 
         lock (_gate)
         {
@@ -1687,6 +1691,7 @@ public sealed partial class ModelActivityHub
         public long TotalInputBytes { get; set; } = totalInputBytes;
         public IReadOnlyList<ModelActivityMaterial> Materials { get; set; } = materials;
         public IReadOnlyList<string> MessagePreviews { get; } = messagePreviews;
+        public string? TriggerReason { get; init; }
         public CancellationTokenSource Cancellation { get; } = cancellation;
         public ModelCallOutcome Outcome { get; set; } = ModelCallOutcome.Running;
         public string Stage { get; set; } = callKind is TokenAuditCallKind.AcademicOfficialLookup or TokenAuditCallKind.AcademicCommunityLookup
@@ -1741,7 +1746,8 @@ public sealed partial class ModelActivityHub
             RetryAtUtc,
             Usage)
         {
-            MessagePreviews = MessagePreviews
+            MessagePreviews = MessagePreviews,
+            TriggerReason = TriggerReason
         };
     }
 

@@ -34,6 +34,7 @@ public sealed partial class MainWindowViewModel
         }
 
         var rejectDuplicateCitations = StopOnDuplicateFullReadQuotes;
+        using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Chat, "主对话 · 手动复核回答");
         IsAnswerReviewInProgress = true;
         var token = StartAiOperation(review: true);
         var reviewing = turn with { IsReviewing = true, ReviewFeedback = null };

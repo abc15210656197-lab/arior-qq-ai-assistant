@@ -40,6 +40,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private long _quietWindowRevision;
     private string? _activeRunGroupName;
     private string? _activeRunStage;
+    private string? _activeRunTriggerReason;
     private DateTimeOffset? _activeRunStartedUtc;
     private IReadOnlyList<AcademicProcessingLiveMessage> _activeRunMessages = [];
     private int _activeRunMessageTotalCount;
@@ -272,6 +273,10 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     QuietWaitingGroups: canScheduleQuietWindow ? _quietQueue.QuietGroups : [])
                 {
                     ArchiveStatus = archiveStatus,
+                    ActiveTriggerReason = _busy ? _activeRunTriggerReason
+                        : _communityRun is not null ? _communityTriggerReason
+                        : _itemRecheckRun is not null ? _recheckTriggerReason
+                        : null,
                     ActiveMessages = _busy ? _activeRunMessages
                         : _communityRun is not null ? _communityActiveMessages
                         : _itemRecheckRun is not null ? _recheckActiveMessages
@@ -937,7 +942,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     }
                 }
                 if (archiveRefreshPending) return true;
-                var more = !memory.Unavailable && await ResummarizeAsync(store, account, allowed, snapshot, token, memory.Text, selectedProvider);
+                var more = !memory.Unavailable && await ResummarizeAsync(store, account, allowed, snapshot, token,
+                    memory.Text, selectedProvider, wasRefreshRequested);
                 if (!more)
                 {
                     var notify = false;
@@ -1057,6 +1063,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 : wasRefreshRequested ? "全面刷新"
                 : quietMinutes > 0 ? "新消息静默封批"
                 : "新消息到达";
+            using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Academic, triggerReason);
             SetBusy(true, batchGroupName, $"准备本批 {notices.Count} 条通知的上下文和附件…", batchStartedUtc, notices);
             try
             {
@@ -1592,6 +1599,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             _busy = value;
             _activeRunGroupName = value ? groupName : null;
             _activeRunStage = value ? stage : null;
+            _activeRunTriggerReason = value ? ModelActivityHub.CurrentTriggerReason(ModelPlanetKind.Academic) : null;
             _activeRunStartedUtc = value ? startedAtUtc : null;
             if (!value)
             {

@@ -63,6 +63,13 @@ internal sealed partial class AcademicWorkflowController
             var selection = CaptureProviderOverride() ?? (initialize || retryRecentWeek
                 ? AcademicGroupBackgroundModelSelection.InitialMemory(_client)
                 : _captureBackgroundModel?.Invoke() ?? throw new InvalidOperationException("请先选择模型，再整理群背景。"));
+            var action = retryRecentWeek ? "失败群最近七天重试"
+                : rebuildFromScratch ? "群聊记忆重新建立"
+                : initialize ? "继续建立群聊记忆"
+                : groupId is not null ? "单群记忆更新"
+                : "群聊记忆增量更新";
+            var entry = ModelActivityHub.CurrentTriggerReason(ModelPlanetKind.Memory);
+            var triggerReason = entry is null ? action : $"{entry} · {action}";
             requestToken.ThrowIfCancellationRequested();
             // A fresh rebuild deletes generated learning state before the group reads start.
             _groupMemoryResetPending = rebuildFromScratch;
@@ -75,12 +82,13 @@ internal sealed partial class AcademicWorkflowController
                 : $"{selection.ModelId} / {selection.ReasoningEffort} · 正在检查 {groups.Length} 个群的新增归档…";
             _groupBackgroundActivity = new(groups.Length, selection.ModelId, selection.ReasoningEffort, Stopwatch.GetTimestamp())
             {
-                TargetGroupIds = groups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal)
+                TargetGroupIds = groups.Select(group => group.Id).ToHashSet(StringComparer.Ordinal),
+                TriggerReason = triggerReason
             };
             // Clicking this explicit full-archive action authorizes these visible groups for this run.
             // No MCP authorization, hidden group preference, or stored provider permission is modified.
             task = _groupBackgroundTask = Task.Run(() => BuildGroupBackgroundsCoreAsync(store, account, groups, operation, selection,
-                initialize, rebuildFromScratch, retryRecentWeek, parallelism));
+                initialize, rebuildFromScratch, retryRecentWeek, parallelism, triggerReason));
         }
         Changed?.Invoke();
         return task;
@@ -108,15 +116,11 @@ internal sealed partial class AcademicWorkflowController
 
     private async Task BuildGroupBackgroundsCoreAsync(AcademicWorkflowStore store, string account,
         AcademicDrawerGroup[] groups, CancellationTokenSource operation, AcademicGroupBackgroundModelSelection selection,
-        bool initialize, bool rebuildFromScratch, bool retryRecentWeek, int parallelism)
+        bool initialize, bool rebuildFromScratch, bool retryRecentWeek, int parallelism, string triggerReason)
     {
+        using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Memory, triggerReason);
         var token = operation.Token;
         var runStartedUtc = DateTimeOffset.UtcNow;
-        var triggerReason = retryRecentWeek ? "失败群最近七天重试"
-            : rebuildFromScratch ? "群聊记忆重新建立"
-            : initialize ? "群聊记忆首次建立"
-            : groups.Length == 1 ? "单群记忆更新"
-            : "群聊记忆增量更新";
         var summaryGate = new Lock();
         var groupDetails = new List<(string GroupId, string GroupName, string Detail, bool Failed, bool Unchanged)>();
         long totalReadMessages = 0;

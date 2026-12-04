@@ -303,7 +303,8 @@ internal partial class ModelMonitorDetails : UserControl
                 var elapsedSec = Math.Max(0, (int)Math.Floor((now - call.StartedAtUtc).TotalSeconds));
                 FocusSubtitleText.Text = $"{call.Title} · {call.Subtitle}";
                 FocusMetaText.Text = $"进行中 · 已耗时 {elapsedSec}s · {call.ModelId}"
-                    + (string.IsNullOrWhiteSpace(call.ReasoningEffort) ? "" : $" ({call.ReasoningEffort})");
+                    + (string.IsNullOrWhiteSpace(call.ReasoningEffort) ? "" : $" ({call.ReasoningEffort})")
+                    + FormatTriggerReason(call.TriggerReason);
                 FocusMetaText.Foreground = RailGoldBrush;
                 activeStageIndex = Math.Clamp(call.StageIndex, 0, stages.Length - 1);
             }
@@ -311,7 +312,8 @@ internal partial class ModelMonitorDetails : UserControl
             {
                 var durSec = history.FinishedAtUtc is { } fin ? Math.Max(0.1, (fin - history.StartedAtUtc).TotalSeconds) : 0;
                 FocusSubtitleText.Text = $"已结束 · {history.Title} · {history.Subtitle}";
-                FocusMetaText.Text = $"{OutcomeLabel(history.Outcome)} · {FormatBeijingStamp(history.StartedAtUtc, now, includeSeconds: true)} · 耗时 {durSec:0.0}s · {history.ModelId}";
+                FocusMetaText.Text = $"{OutcomeLabel(history.Outcome)} · {FormatBeijingStamp(history.StartedAtUtc, now, includeSeconds: true)} · 耗时 {durSec:0.0}s · {history.ModelId}"
+                    + FormatTriggerReason(history.TriggerReason);
                 FocusMetaText.Foreground = history.Outcome is ModelCallOutcome.Failed or ModelCallOutcome.RateLimited ? RailDangerBrush : RailMutedBrush;
                 activeStageIndex = history.Outcome == ModelCallOutcome.Succeeded ? stages.Length : -1;
             }
@@ -331,14 +333,16 @@ internal partial class ModelMonitorDetails : UserControl
             {
                 var elapsedSec = acadLive.ActiveStartedAtUtc is { } st ? Math.Max(0, (int)Math.Floor((now - st).TotalSeconds)) : 0;
                 FocusSubtitleText.Text = $"{acadLive.ActiveGroupName ?? "学业通知"} · 后台批次准备中";
-                FocusMetaText.Text = $"{acadLive.ActiveStage ?? "准备本批材料与附件"} · 已耗时 {elapsedSec}s · 待处理 {pendingCount} 条";
+                FocusMetaText.Text = $"{acadLive.ActiveStage ?? "准备本批材料与附件"} · 已耗时 {elapsedSec}s · 待处理 {pendingCount} 条"
+                    + FormatTriggerReason(acadLive.ActiveTriggerReason);
                 FocusMetaText.Foreground = RailGoldBrush;
                 activeStageIndex = 1;
             }
             else if (planet == ModelPlanetKind.Memory && isPreparing)
             {
                 FocusSubtitleText.Text = "正在更新群聊记忆";
-                FocusMetaText.Text = acad?.GroupBackgroundStatus ?? "正在准备本轮材料";
+                FocusMetaText.Text = (acad?.GroupBackgroundStatus ?? "正在准备本轮材料")
+                    + FormatTriggerReason(acad?.GroupBackgroundActivity?.TriggerReason);
                 FocusMetaText.Foreground = RailGoldBrush;
                 activeStageIndex = 1;
             }
@@ -346,7 +350,7 @@ internal partial class ModelMonitorDetails : UserControl
             {
                 FocusSubtitleText.Text = chatSub;
                 FocusMetaText.Text = _owner.InspectorWorkspace is { HasActiveQuestion: true } workspace
-                    ? workspace.AiElapsedText : string.Empty;
+                    ? workspace.AiElapsedText + FormatTriggerReason(workspace.ActiveChatTriggerReason) : string.Empty;
                 FocusMetaText.Foreground = RailGoldBrush;
                 StageTrailPanel.Visibility = Visibility.Collapsed;
             }
@@ -873,6 +877,9 @@ internal partial class ModelMonitorDetails : UserControl
         MaterialBackToPlanetButton.Tag = planet;
     }
 
+    private static string FormatTriggerReason(string? reason) =>
+        $"\n触发来源：{(string.IsNullOrWhiteSpace(reason) ? "未记录" : reason)}";
+
     private static string FormatHistorySubtitle(ModelActivityCallSnapshot call, DateTimeOffset now) =>
         $"已结束 · {PlanetDisplayName(call.Planet)} · {FormatBeijingStamp(call.StartedAtUtc, now, includeSeconds: true)}";
 
@@ -1106,7 +1113,7 @@ internal partial class ModelMonitorDetails : UserControl
             card.Frame.BorderBrush = isSelected ? RailGoldBrush : RailSiblingBorderBrush;
             card.Title.Text = $"第 {position} 路 · {call.Title}";
             card.Title.Foreground = isSelected ? RailGoldBrush : RailInkBrush;
-            card.Status.Text = $"{call.Stage} · {elapsed}s · {call.ModelId}";
+            card.Status.Text = $"{call.Stage} · {elapsed}s · {call.ModelId}" + FormatTriggerReason(call.TriggerReason);
             card.Status.ToolTip = card.Status.Text;
             card.Status.Foreground = isSelected ? RailInkBrush : RailMutedBrush;
             card.Abort.IsEnabled = !_owner.InspectorBusy;
@@ -1162,7 +1169,7 @@ internal partial class ModelMonitorDetails : UserControl
         var status = new TextBlock
         {
             FontSize = 10.5,
-            TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 3, 0, 0)
         };
         body.Children.Add(status);

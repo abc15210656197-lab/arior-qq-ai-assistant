@@ -18,6 +18,7 @@ internal sealed partial class AcademicWorkflowController
     private string? _communityStatus;
     private string? _communityActiveGroup;
     private string? _communityActiveStage;
+    private string? _communityTriggerReason;
     private DateTimeOffset? _communityActiveStartedUtc;
     private IReadOnlyList<AcademicProcessingLiveMessage> _communityActiveMessages = [];
     private int _communityActiveMessageTotalCount;
@@ -42,6 +43,7 @@ internal sealed partial class AcademicWorkflowController
         _communityFailures = 0;
         _communityStatus = null;
         _communityActiveGroup = _communityActiveStage = null;
+        _communityTriggerReason = null;
         _communityActiveStartedUtc = null;
         _communityActiveMessages = [];
         _communityActiveMessageTotalCount = 0;
@@ -84,6 +86,7 @@ internal sealed partial class AcademicWorkflowController
         long authorizationVersion;
         DateTimeOffset authorizedFrom;
         AcademicGroupBackgroundModelSelection? selectedProvider;
+        string triggerReason;
         lock (_gate)
         {
             if (_disposed || _communityRun is not null || _itemRecheckRun is not null ||
@@ -93,6 +96,8 @@ internal sealed partial class AcademicWorkflowController
             var available = _communityGroups.Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
             if (current.ReadDueCommunityAttempt(DateTimeOffset.UtcNow, available) is not { } due) return false;
             retry = due;
+            triggerReason = retry.ManualQueued ? "手动重试一次" :
+                retry.TotalAttempts == 0 ? "继续已登记消息" : "自动重试失败消息";
             var snapshot = current.Snapshot(includeTimetableItems: false);
             if (!snapshot.Enabled || snapshot.EnabledAtUtc is null || snapshot.RequiresProviderAuthorization ||
                 !snapshot.CommunityGroupIds.Contains(retry.Source.GroupId, StringComparer.Ordinal) ||
@@ -108,19 +113,20 @@ internal sealed partial class AcademicWorkflowController
             operation = _communityRun = CancellationTokenSource.CreateLinkedTokenSource(stop);
             _communityActiveGroup = group.Name;
             _communityActiveStage = "准备重新整理这条消息…";
+            _communityTriggerReason = triggerReason;
             _communityActiveStartedUtc = DateTimeOffset.UtcNow;
             _communityActiveMessages = [];
             _communityActiveMessageTotalCount = 1;
             _communityStatus = $"正在重新整理 {group.Name} 的指定批次…";
         }
 
+        using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Academic, triggerReason);
         var token = operation.Token;
         Changed?.Invoke();
         var batchStartedUtc = DateTimeOffset.UtcNow;
         var preparedBatch = new List<AcademicNotice>();
         AcademicCommunityAttempt[] previousAttempts = [];
         string? dispatchedAccount = null;
-        var triggerReason = retry.ManualQueued ? "手动重试一次" : retry.TotalAttempts == 0 ? "继续已登记消息" : "自动重试失败消息";
         AcademicSummaryModel? model = null;
         try
         {
@@ -308,6 +314,7 @@ internal sealed partial class AcademicWorkflowController
                     {
                         _communityRun = null;
                         _communityActiveGroup = _communityActiveStage = null;
+                        _communityTriggerReason = null;
                         _communityActiveStartedUtc = null;
                         _communityActiveMessages = [];
                         _communityActiveMessageTotalCount = 0;
@@ -336,7 +343,7 @@ internal sealed partial class AcademicWorkflowController
             DateTimeOffset contextStart;
             DateTimeOffset authorizedFrom;
             AcademicGroupBackgroundModelSelection? selectedProvider;
-            bool wasManualCommunityRefresh;
+            string communityTriggerReason;
             lock (_gate)
             {
                 if (_disposed || _itemRecheckRun is not null || stop.IsCancellationRequested || end < _communityRetryAfter ||
@@ -364,12 +371,13 @@ internal sealed partial class AcademicWorkflowController
                 _communityMediaReadAhead.SetScopeVersion(_quietWindowRevision, authorizationVersion);
                 if (!current.TryMarkCommunityStarted(authorizationVersion, cursor, end)) return false;
                 nextScheduledStart = end.AddMinutes(schedule.IntervalMinutes);
-                wasManualCommunityRefresh = _communityRefreshRequested;
+                communityTriggerReason = _communityRefreshRequested ? "手动触发定时整理" : "定时周期触发";
                 _communityRefreshRequested = false;
                 operation = _communityRun = CancellationTokenSource.CreateLinkedTokenSource(stop);
+                _communityTriggerReason = communityTriggerReason;
                 _communityStatus = "正在读取定时整理范围内的本机归档。";
             }
-            var communityTriggerReason = wasManualCommunityRefresh ? "手动触发定时整理" : "定时周期触发";
+            using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Academic, communityTriggerReason);
 
             var token = operation.Token;
             Changed?.Invoke();
@@ -606,6 +614,7 @@ internal sealed partial class AcademicWorkflowController
                     {
                         _communityRun = null;
                         _communityActiveGroup = _communityActiveStage = null;
+                        _communityTriggerReason = null;
                         _communityActiveStartedUtc = null;
                         _communityActiveMessages = [];
                         _communityActiveMessageTotalCount = 0;
