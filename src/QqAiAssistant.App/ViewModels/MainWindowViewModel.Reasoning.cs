@@ -27,6 +27,7 @@ public sealed partial class MainWindowViewModel
             if (!CanChangeAiReasoning || value is null) return;
             var allowed = AiReasoningOptions.FirstOrDefault(item => item.Value == value.Value);
             if (allowed is null || _selectedAiReasoningOption?.Value == allowed.Value) return;
+            ResetScopeAppendSession();
             SetProperty(ref _selectedAiReasoningOption, allowed);
             OnPropertyChanged(nameof(AiEffortLabel));
             var key = AiReasoningPreferences.SelectionKey(IsQwenProvider, SelectedAiModel!);
@@ -81,6 +82,7 @@ public sealed partial class MainWindowViewModel
             _aiReasoningOptions.FirstOrDefault();
         if (saved is not null && selected?.Value != saved)
             AiReasoningPreferenceStatus = "已保存的档位不适用于当前模型，暂用原有默认值；其他模型的选择保留。";
+        if (_selectedAiReasoningOption?.Value != selected?.Value) ResetScopeAppendForSettingsChange();
         _selectedAiReasoningOption = selected;
         foreach (var property in new[] { nameof(AiReasoningOptions), nameof(SelectedAiReasoningOption), nameof(CanChangeAiReasoning), nameof(AiReasoningToolTip), nameof(AiEffortLabel) })
             OnPropertyChanged(property);

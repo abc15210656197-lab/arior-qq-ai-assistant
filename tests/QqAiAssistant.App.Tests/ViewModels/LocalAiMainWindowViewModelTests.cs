@@ -1,3 +1,4 @@
+using System.Text.Json;
 using QqAiAssistant.App.Models;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.LocalAi;
@@ -37,6 +38,105 @@ public sealed class LocalAiMainWindowViewModelTests
         Assert.Empty(test.ViewModel.AiQuestion);
         Assert.False(test.ViewModel.HasRecoverableAiDraft);
         Assert.Equal("课程", Assert.Single(test.ViewModel.ChatTurns).Question);
+    }
+
+    [Fact]
+    public async Task FullReadFollowUpKeepsItsSessionAcrossDraftEditsAndMovingEndUntilContentChanges()
+    {
+        var clock = new TestTimeProvider(Start.AddHours(12));
+        using var test = new Fixture(fullRead: true, timeProvider: clock);
+        test.ViewModel.TimeRange.FollowNow = true;
+        await PrepareAsync(test);
+        test.Client.CompletionHandler = CompleteSingleBatch;
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        var originalScope = Assert.IsType<ActiveQueryScope>(test.Session.ScopeManager.GetCurrent());
+        var session = Assert.IsType<AiAppendSession>(Assert.Single(test.Client.Requests).AppendSession);
+        Assert.StartsWith("scope:", session.SessionKey, StringComparison.Ordinal);
+        Assert.True(session.HasPriorTurns);
+
+        test.ViewModel.AiQuestion = "教";
+        Assert.True(session.HasPriorTurns);
+        test.ViewModel.AiQuestion = "教室在哪里";
+        clock.Now = clock.Now.AddMinutes(1);
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        var refreshedScope = Assert.IsType<ActiveQueryScope>(test.Session.ScopeManager.GetCurrent());
+        Assert.NotEqual(originalScope.Generation, refreshedScope.Generation);
+        Assert.Equal(clock.Now, refreshedScope.Scope.EndUtcExclusive);
+        Assert.Same(session, test.Client.Requests[1].AppendSession);
+        Assert.Empty(test.ViewModel.AiQuestion);
+
+        // Same message count and identity, but the archive returned corrected visible text.
+        test.Store.Messages = [Message("default", "课程安排在另一间合成教室", Start.AddHours(1))];
+        test.ViewModel.AiQuestion = "更具体的地点";
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        var updated = Assert.IsType<AiAppendSession>(test.Client.Requests[2].AppendSession);
+        Assert.NotEqual(session.SessionKey, updated.SessionKey);
+        Assert.False(session.HasPriorTurns);
+        Assert.Equal(3, test.ViewModel.ChatTurns.Count);
+    }
+
+    [Theory]
+    [InlineData("group")]
+    [InlineData("time")]
+    [InlineData("follow-now")]
+    [InlineData("model")]
+    [InlineData("effort")]
+    [InlineData("provider")]
+    [InlineData("media")]
+    [InlineData("attachment")]
+    [InlineData("new-chat")]
+    public async Task ChangingScopeOrChatSettingsClosesThePreviousFullReadSession(string setting)
+    {
+        using var test = new Fixture(fullRead: true);
+        if (setting == "follow-now") test.ViewModel.TimeRange.FollowNow = true;
+        if (setting == "effort")
+            test.Client.ModelsHandler = _ => Task.FromResult<IReadOnlyList<AiModel>>([new(LocalAiDefaults.PreferredModelId)]);
+        if (setting == "provider")
+        {
+            var qwen = new FakeClient();
+            test.ViewModel.ConfigureQwenProvider(qwen, new FullReadAiService(qwen,
+                new FullReadPlanner(test.Session.ScopeManager, test.Store)), _ => Task.FromResult(false));
+        }
+        await PrepareAsync(test);
+        test.Client.CompletionHandler = CompleteSingleBatch;
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+        var session = Assert.IsType<AiAppendSession>(Assert.Single(test.Client.Requests).AppendSession);
+        Assert.True(session.HasPriorTurns);
+
+        switch (setting)
+        {
+            case "group": test.ViewModel.Groups[1].IsSelected = true; break;
+            case "time": test.ViewModel.TimeRange.SetRange(Start, Start.AddHours(12)); break;
+            case "follow-now": test.ViewModel.TimeRange.FollowNow = false; break;
+            case "model": test.ViewModel.SelectedAiModel = "synthetic-b"; break;
+            case "effort": test.ViewModel.SelectedAiReasoningOption =
+                test.ViewModel.AiReasoningOptions.First(option => option.Value != test.ViewModel.SelectedAiReasoningOption?.Value); break;
+            case "provider": test.ViewModel.ApplyGlobalAiProvider(MainWindowViewModel.QwenProvider, loadModels: false); break;
+            case "media": test.ViewModel.Groups[0].MediaMode = ConversationMediaMode.OnDemand; break;
+            case "attachment": Assert.True(test.ViewModel.AddPreparedAttachment(new("test-file", "合成附件", "docx",
+                UnitCount: 1, TextCharacters: 10, HasUnreadVisuals: false, Notice: string.Empty))); break;
+            case "new-chat": test.ViewModel.NewChatCommand.Execute(null); break;
+        }
+
+        Assert.False(session.HasPriorTurns);
+    }
+
+    private static Task<AiCompletion> CompleteSingleBatch(AiRequest request, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var source = Assert.Single(request.Evidence);
+        var session = Assert.IsType<AiAppendSession>(request.AppendSession);
+        var answer = JsonSerializer.Serialize(new
+        {
+            findings = new[] { new { text = source.Text, sources = new[] { new { message_id = source.MessageId, quote = source.Text } } } },
+            sections = Array.Empty<object>()
+        });
+        session.RecordCompletedTurn("合成系统提示", request.Question, answer, citations: null);
+        return Task.FromResult(new AiCompletion(answer, AiCompletionStatus.Completed, "stop")
+        {
+            Usage = new AiTokenUsage(100, 20, 120)
+        });
     }
 
     [Theory]
@@ -596,16 +696,18 @@ public sealed class LocalAiMainWindowViewModelTests
     private sealed class Fixture : IDisposable
     {
         public Fixture(bool autoAuthorize = true, IReadOnlyList<CanonicalMessage>? messages = null,
-            Func<CancellationToken, Task<bool>>? loginSubscription = null)
+            Func<CancellationToken, Task<bool>>? loginSubscription = null, bool fullRead = false,
+            TimeProvider? timeProvider = null)
         {
             Store = new SyntheticStore(messages ?? [Message("default", "课程安排在合成教室", Start.AddHours(1))]);
             ViewModel = new MainWindowViewModel(new LocalMessageQueryService(Store),
                 [new GroupOptionViewModel("10001", "合成甲群"), new GroupOptionViewModel("10002", "合成乙群")],
-                new TimeRangeViewModel(Start, Start.AddDays(1), TimeZoneInfo.Utc, allowSampleFallback: false),
+                new TimeRangeViewModel(Start, Start.AddDays(1), TimeZoneInfo.Utc, timeProvider, allowSampleFallback: false),
                 liveSession: Session, confirmAiScope: _ => true, autoAuthorizeSelectedScope: autoAuthorize,
                 aiClient: Client, aiEvidenceBuilder: new LocalAiEvidenceBuilder(Session.ScopeManager, Store),
                 ensureAiRuntime: _ => { RuntimeCalls++; return Task.CompletedTask; },
-                loginAiSubscription: token => { LoginCalls++; return loginSubscription?.Invoke(token) ?? Task.FromResult(false); });
+                loginAiSubscription: token => { LoginCalls++; return loginSubscription?.Invoke(token) ?? Task.FromResult(false); },
+                fullReadAiService: fullRead ? new FullReadAiService(Client, new FullReadPlanner(Session.ScopeManager, Store)) : null);
         }
 
         public FakeSession Session { get; } = new();
@@ -643,6 +745,7 @@ public sealed class LocalAiMainWindowViewModelTests
 
     private sealed class SyntheticStore(IReadOnlyList<CanonicalMessage> messages) : IBoundedMessageQueryStore
     {
+        public IReadOnlyList<CanonicalMessage> Messages { get; set; } = messages;
         public int BoundedReads { get; private set; }
         public int ScopedReads { get; private set; }
         public int UnscopedReads { get; private set; }
@@ -652,18 +755,24 @@ public sealed class LocalAiMainWindowViewModelTests
             BoundedReads++;
             LastScope = scope;
             // Return out-of-scope fixtures too, verifying defense-in-depth in the evidence builder.
-            return messages.Take(maximumResults).ToArray();
+            return Messages.Take(maximumResults).ToArray();
         }
         public IReadOnlyList<CanonicalMessage> SnapshotMessages(QueryScope scope)
         {
             ScopedReads++;
-            return messages;
+            return Messages;
         }
         public IReadOnlyList<CanonicalMessage> SnapshotMessages()
         {
             UnscopedReads++;
             throw new InvalidOperationException("An entire-archive read is forbidden in synthetic UI tests.");
         }
+    }
+
+    private sealed class TestTimeProvider(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private sealed class FakeSession : ILiveDesktopSession

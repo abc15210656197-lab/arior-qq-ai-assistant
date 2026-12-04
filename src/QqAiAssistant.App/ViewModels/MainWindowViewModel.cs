@@ -122,6 +122,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             group.PropertyChanged += OnGroupPropertyChanged;
         }
         TimeRange.RangeChanged += OnTimeRangeChanged;
+        TimeRange.PropertyChanged += OnScopeAppendTimeRangePropertyChanged;
+        PropertyChanged += OnScopeAppendQuestionStateChanged;
         InitializeLocalAi(aiClient, aiEvidenceBuilder, ensureAiRuntime, loginAiSubscription, fullReadAiService);
         InitializeChat(readArchiveSnapshot);
         SaveDisplayNameCommand = new RelayCommand(SaveDisplayName);
@@ -349,6 +351,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         }
         if (eventArgs.PropertyName == nameof(GroupOptionViewModel.MediaMode))
         {
+            if (group.IsSelected) ResetScopeAppendForSettingsChange();
             UpdateMediaAssociation(group);
             return;
         }
@@ -395,7 +398,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
     {
         RefreshWorkspaceStatus();
         ClearResults();
-        UpdateScopeForNextQuestion();
+        // An automatic end-time refresh still renews authorization. The planner checks for changed originals before reuse.
+        UpdateScopeForNextQuestion(preserveScopeAppendSession: _preparingQuestionRange);
         RefreshSearchAvailability();
         var rangeMessage = TimeRange.IsValid
             ? "时间范围已更改，请重新搜索；结束时刻本身不包含。"
@@ -577,6 +581,7 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         if (proposal.RequiresExplicitConsent && !useSavedConsent && !ConfirmScopeWithUser(scope))
         {
             _chatScopeManager!.Revoke();
+            ResetScopeAppendSession();
             AuthorizationStatus = "AI 授权已拒绝 · 不返回消息片段";
             OnPropertyChanged(nameof(AiStatus));
             return;
@@ -673,12 +678,13 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         catch (Exception)
         {
             _chatScopeManager!.Revoke();
+            ResetScopeAppendSession();
             AuthorizationStatus = "当前范围未能自动授权 · AI 保持撤销，请重新选择有效范围";
             OnPropertyChanged(nameof(AiStatus));
         }
     }
 
-    private void UpdateScopeForNextQuestion()
+    private void UpdateScopeForNextQuestion(bool preserveScopeAppendSession = false)
     {
         if (!IsLive) return;
         if (HasActiveQuestion)
@@ -687,17 +693,18 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             AuthorizationStatus = "本轮继续使用发送时的授权范围；新选择用于下一轮。";
             return;
         }
-        RevokeScope();
+        RevokeScope(preserveScopeAppendSession: preserveScopeAppendSession);
         ApplyAutomaticAuthorization();
     }
 
-    private void RevokeScope(bool preserveAnswer = false)
+    private void RevokeScope(bool preserveAnswer = false, bool preserveScopeAppendSession = false)
     {
         ClearFullReadRetry();
         _nextQuestionScopeChanged = false;
         InvalidateArchiveReadiness();
         if (!preserveAnswer) InvalidateLocalAiAnswer(clearHistory: true);
         _chatScopeManager?.Revoke();
+        if (!preserveScopeAppendSession) ResetScopeAppendSession();
         AuthorizationStatus = _autoAuthorizeSelectedScope
             ? "默认自动授权已开启 · 当前无有效授权范围，请选择群与有效时间"
             : "AI 未授权 · 本地搜索不会上传消息";
@@ -754,6 +761,8 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
         CancelInboxPageRead();
         foreach (var group in Groups) group.PropertyChanged -= OnGroupPropertyChanged;
         TimeRange.RangeChanged -= OnTimeRangeChanged;
+        TimeRange.PropertyChanged -= OnScopeAppendTimeRangePropertyChanged;
+        PropertyChanged -= OnScopeAppendQuestionStateChanged;
         _lifetime.Dispose();
     }
 

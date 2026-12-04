@@ -19,7 +19,8 @@ internal sealed class CodexCliAppServerPool
     private const int MaxSessionThreads = 4;
     private const string OrphanRegistryFileName = "codex-cache-threads.json";
     private static readonly TimeSpan BatchSessionTtl = TimeSpan.FromMinutes(5);
-    private static readonly TimeSpan IdleServerShutdownDelay = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan ScopeSessionTtl = TimeSpan.FromMinutes(10);
+    private static readonly TimeSpan IdleServerShutdownDelay = TimeSpan.FromMinutes(3);
     private static readonly TimeSpan SweepInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan RpcTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan TransportFailureCooldown = TimeSpan.FromMinutes(2);
@@ -30,7 +31,7 @@ internal sealed class CodexCliAppServerPool
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
     private readonly SemaphoreSlim _writeGate = new(1, 1);
     private readonly Lock _stateGate = new();
-    private readonly Dictionary<string, PooledSessionThread> _sessionThreads = new(StringComparer.Ordinal);
+    private readonly IdlePoolState _idle = new(Stopwatch.GetTimestamp());
     private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pendingRpcs = new();
     private readonly ConcurrentDictionary<string, TurnSession> _activeTurns = new(StringComparer.Ordinal);
     private readonly Timer _idleSweepTimer;
@@ -43,8 +44,6 @@ internal sealed class CodexCliAppServerPool
     private Task? _stdoutReaderTask;
     private Task? _stderrDrainTask;
     private long _nextRpcId;
-    private int _inFlightCount;
-    private long _lastActivityTimestamp = Stopwatch.GetTimestamp();
     private long _transportDisabledUntilTimestamp;
     private int _sweepRunning;
 
@@ -103,7 +102,7 @@ internal sealed class CodexCliAppServerPool
         if (IsTemporarilyDisabled)
             throw new AppServerTransportException("App-server pool is in transport cooldown.");
 
-        lock (_stateGate) _inFlightCount++;
+        StartOperation();
         try
         {
             await EnsureConnectedAsync(executablePath, workDirectory, cancellationToken).ConfigureAwait(false);
@@ -118,11 +117,7 @@ internal sealed class CodexCliAppServerPool
         }
         finally
         {
-            lock (_stateGate)
-            {
-                _inFlightCount--;
-                _lastActivityTimestamp = Stopwatch.GetTimestamp();
-            }
+            FinishOperation();
         }
     }
 
@@ -135,7 +130,7 @@ internal sealed class CodexCliAppServerPool
         var lane = new ThreadLaneKey(turn.ModelId, turn.DetailedAnswer, turn.Context.ConfiguredWindow);
         var outputSchema = turn.OutputSchema is { JsonObjectOnly: false } spec ? spec.ParseSchemaElement() : (JsonElement?)null;
         var threadId = turn.AppendSessionKey is { Length: > 0 } sessionKey && !string.IsNullOrEmpty(turn.ContinuationPrompt)
-            ? TryTakeSessionThread(sessionKey, lane) : null;
+            ? TryTakeSessionThread(sessionKey, lane, process) : null;
         var useContinuation = threadId is not null;
         threadId ??= await StartThreadAsync(workDirectory, lane, cancellationToken).ConfigureAwait(false);
 
@@ -146,7 +141,7 @@ internal sealed class CodexCliAppServerPool
         }
 
         string? turnId = null;
-        var keepThread = false;
+        var completed = false;
         var promptToSend = useContinuation ? turn.ContinuationPrompt! : turn.Prompt;
         void OnTurnWriteStarting()
         {
@@ -191,14 +186,7 @@ internal sealed class CodexCliAppServerPool
                 throw;
             }
 
-            if (!cancellationToken.IsCancellationRequested &&
-                turn.AppendSessionKey is { Length: > 0 } parkKey && turn.KeepSessionThreadAlive)
-            {
-                // Append-Only session: keep the live thread intact so QuoteRepair, EvidenceReview, or
-                // same-scope follow-ups append directly onto the cached prefix without re-sending evidence.
-                keepThread = ParkSessionThread(parkKey, lane, threadId, process);
-            }
-
+            completed = true;
             return completion;
         }
         catch (AppServerTransportException error)
@@ -210,34 +198,38 @@ internal sealed class CodexCliAppServerPool
         finally
         {
             _activeTurns.TryRemove(threadId, out _);
-            if (!keepThread)
-                await UnsubscribeThreadBestEffortAsync(threadId).ConfigureAwait(false);
+            // Publish a reusable thread only after its previous turn has left the active registry.
+            if (!completed || !turn.KeepSessionThreadAlive || turn.AppendSessionKey is not { Length: > 0 } parkKey ||
+                !ParkSessionThread(parkKey, lane, threadId, process, cancellationToken))
+                await UnsubscribeThreadBestEffortAsync(threadId, process).ConfigureAwait(false);
         }
     }
 
     internal async Task CloseSessionAsync(string? sessionKey)
     {
         if (string.IsNullOrWhiteSpace(sessionKey)) return;
-        string? threadId = null;
+        string? threadId;
+        Process? process;
         lock (_stateGate)
         {
-            if (_sessionThreads.Remove(sessionKey, out var entry))
-                threadId = entry.ThreadId;
+            threadId = _idle.RemoveSession(sessionKey);
+            process = _process;
         }
         if (threadId is not null)
-            await UnsubscribeThreadBestEffortAsync(threadId).ConfigureAwait(false);
+            await UnsubscribeThreadBestEffortAsync(threadId, process).ConfigureAwait(false);
     }
 
     internal async Task CloseAllSessionsAsync()
     {
         string[] toRelease;
+        Process? process;
         lock (_stateGate)
         {
-            toRelease = _sessionThreads.Values.Select(entry => entry.ThreadId).ToArray();
-            _sessionThreads.Clear();
+            toRelease = _idle.DrainSessions();
+            process = _process;
         }
         foreach (var threadId in toRelease)
-            await UnsubscribeThreadBestEffortAsync(threadId).ConfigureAwait(false);
+            await UnsubscribeThreadBestEffortAsync(threadId, process).ConfigureAwait(false);
     }
 
     internal async Task<string?> TryReadAccountStampAsync(string executablePath, string workDirectory, CancellationToken token)
@@ -245,6 +237,7 @@ internal sealed class CodexCliAppServerPool
         if (IsTemporarilyDisabled) return null;
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(token);
         timeout.CancelAfter(RpcTimeout);
+        StartOperation();
         try
         {
             await EnsureConnectedAsync(executablePath, workDirectory, timeout.Token).ConfigureAwait(false);
@@ -252,6 +245,7 @@ internal sealed class CodexCliAppServerPool
             return AccountStamp(result);
         }
         catch (Exception) when (!token.IsCancellationRequested) { return null; }
+        finally { FinishOperation(); }
     }
 
     internal static string? AccountStamp(JsonElement result)
@@ -269,6 +263,7 @@ internal sealed class CodexCliAppServerPool
         string workDirectory, CancellationToken cancellationToken)
     {
         if (IsTemporarilyDisabled) return null;
+        StartOperation();
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -286,6 +281,17 @@ internal sealed class CodexCliAppServerPool
         {
             return null;
         }
+        finally { FinishOperation(); }
+    }
+
+    private void StartOperation()
+    {
+        lock (_stateGate) _idle.StartOperation();
+    }
+
+    private void FinishOperation()
+    {
+        lock (_stateGate) _idle.FinishOperation(Stopwatch.GetTimestamp());
     }
 
     internal async Task ShutdownAsync()
@@ -490,72 +496,45 @@ internal sealed class CodexCliAppServerPool
         catch { }
     }
 
-    private async Task UnsubscribeThreadBestEffortAsync(string threadId)
+    private async Task UnsubscribeThreadBestEffortAsync(string threadId, Process? process)
     {
+        if (process is null) return;
         try
         {
-            if (_stdin is null) return;
             // Only the released thread becomes eligible for immediate unload on this private server.
             using var timeout = new CancellationTokenSource(CleanupRpcTimeout);
-            await SendRpcAsync("thread/unsubscribe", new { threadId }, timeout.Token).ConfigureAwait(false);
+            await SendRpcAsync("thread/unsubscribe", new { threadId }, timeout.Token, expectedProcess: process)
+                .ConfigureAwait(false);
         }
         catch { }
     }
 
-    private static bool IsExpiredBatchSession(string sessionKey, PooledSessionThread entry, long now) =>
-        sessionKey.StartsWith("batch:", StringComparison.Ordinal) &&
-        Stopwatch.GetElapsedTime(entry.LastUsedTimestamp, now) >= BatchSessionTtl;
-
-    private string? TryTakeSessionThread(string sessionKey, ThreadLaneKey lane)
+    private string? TryTakeSessionThread(string sessionKey, ThreadLaneKey lane, Process process)
     {
-        string? staleToRelease = null;
-        string? matched = null;
+        string? staleToRelease;
+        string? matched;
         lock (_stateGate)
         {
-            if (_sessionThreads.Remove(sessionKey, out var entry))
-            {
-                if (entry.Lane == lane && !IsExpiredBatchSession(sessionKey, entry, Stopwatch.GetTimestamp()))
-                    matched = entry.ThreadId;
-                else
-                    staleToRelease = entry.ThreadId;
-            }
+            if (!ReferenceEquals(_process, process)) return null;
+            matched = _idle.TakeSession(sessionKey, lane, Stopwatch.GetTimestamp(), out staleToRelease);
         }
         if (staleToRelease is not null)
-            _ = UnsubscribeThreadBestEffortAsync(staleToRelease);
+            _ = UnsubscribeThreadBestEffortAsync(staleToRelease, process);
         return matched;
     }
 
-    private bool ParkSessionThread(string sessionKey, ThreadLaneKey lane, string threadId, Process process)
+    private bool ParkSessionThread(string sessionKey, ThreadLaneKey lane, string threadId, Process process,
+        CancellationToken cancellationToken)
     {
-        var evicted = new List<string>();
-        var now = Stopwatch.GetTimestamp();
+        List<string> evicted;
         lock (_stateGate)
         {
-            if (!ReferenceEquals(_process, process) || _stdin is null) return false;
-            if (_sessionThreads.TryGetValue(sessionKey, out var previous) &&
-                !string.Equals(previous.ThreadId, threadId, StringComparison.Ordinal))
-                evicted.Add(previous.ThreadId);
-            _sessionThreads[sessionKey] = new PooledSessionThread(threadId, lane, now);
-            while (_sessionThreads.Count > MaxSessionThreads)
-            {
-                string? oldestKey = null;
-                long oldestTs = long.MaxValue;
-                foreach (var (key, entry) in _sessionThreads)
-                {
-                    if (key == sessionKey) continue;
-                    if (entry.LastUsedTimestamp < oldestTs)
-                    {
-                        oldestTs = entry.LastUsedTimestamp;
-                        oldestKey = key;
-                    }
-                }
-                if (oldestKey is null) break;
-                evicted.Add(_sessionThreads[oldestKey].ThreadId);
-                _sessionThreads.Remove(oldestKey);
-            }
+            if (cancellationToken.IsCancellationRequested || !ReferenceEquals(_process, process) || _stdin is null)
+                return false;
+            evicted = _idle.ParkSession(sessionKey, lane, threadId, Stopwatch.GetTimestamp());
         }
         foreach (var removedId in evicted)
-            _ = UnsubscribeThreadBestEffortAsync(removedId);
+            _ = UnsubscribeThreadBestEffortAsync(removedId, process);
         return true;
     }
 
@@ -564,23 +543,19 @@ internal sealed class CodexCliAppServerPool
         if (Interlocked.Exchange(ref _sweepRunning, 1) != 0) return;
         try
         {
-            var expired = new List<string>();
-            var shouldStopServer = false;
-            var now = Stopwatch.GetTimestamp();
+            List<string> expired;
+            bool shouldStopServer;
+            Process? process;
             lock (_stateGate)
             {
-                // Batch threads can briefly outlive the answer so a manual review can reuse
-                // the originals. Let that cache expire even when the button is never clicked.
-                foreach (var entry in _sessionThreads.Where(pair => IsExpiredBatchSession(pair.Key, pair.Value, now)).ToArray())
-                {
-                    _sessionThreads.Remove(entry.Key);
-                    expired.Add(entry.Value.ThreadId);
-                }
+                var now = Stopwatch.GetTimestamp();
+                expired = _idle.RemoveExpiredSessions(now);
                 shouldStopServer = ShouldStopIdleServer(now);
+                process = _process;
             }
 
             foreach (var staleId in expired)
-                await UnsubscribeThreadBestEffortAsync(staleId).ConfigureAwait(false);
+                await UnsubscribeThreadBestEffortAsync(staleId, process).ConfigureAwait(false);
 
             if (shouldStopServer)
             {
@@ -600,11 +575,10 @@ internal sealed class CodexCliAppServerPool
     }
 
     private bool ShouldStopIdleServer(long now) =>
-        _process is not null && _inFlightCount == 0 && _pendingRpcs.IsEmpty && _sessionThreads.Count == 0 &&
-        Stopwatch.GetElapsedTime(_lastActivityTimestamp, now) >= IdleServerShutdownDelay;
+        _process is not null && _pendingRpcs.IsEmpty && _idle.CanStopServer(now);
 
     private async Task<JsonElement> SendRpcAsync(string method, object parameters, CancellationToken cancellationToken,
-        Action? onWriteStarting = null)
+        Action? onWriteStarting = null, Process? expectedProcess = null)
     {
         var id = Interlocked.Increment(ref _nextRpcId);
         var pending = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -618,7 +592,7 @@ internal sealed class CodexCliAppServerPool
                 method,
                 @params = parameters
             });
-            await WriteLineAsync(payload, cancellationToken, onWriteStarting).ConfigureAwait(false);
+            await WriteLineAsync(payload, cancellationToken, onWriteStarting, expectedProcess).ConfigureAwait(false);
 
             using var registration = cancellationToken.Register(
                 static state => ((TaskCompletionSource<JsonElement>)state!).TrySetCanceled(), pending);
@@ -641,12 +615,19 @@ internal sealed class CodexCliAppServerPool
         return WriteLineAsync(payload, cancellationToken);
     }
 
-    private async Task WriteLineAsync(string jsonLine, CancellationToken cancellationToken, Action? onWriteStarting = null)
+    private async Task WriteLineAsync(string jsonLine, CancellationToken cancellationToken,
+        Action? onWriteStarting = null, Process? expectedProcess = null)
     {
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            var stdin = _stdin ?? throw new AppServerTransportException("Codex app-server stdin is not open.");
+            StreamWriter stdin;
+            lock (_stateGate)
+            {
+                if (expectedProcess is not null && !ReferenceEquals(_process, expectedProcess))
+                    throw new AppServerTransportException("Codex app-server process has changed.");
+                stdin = _stdin ?? throw new AppServerTransportException("Codex app-server stdin is not open.");
+            }
             cancellationToken.ThrowIfCancellationRequested();
             // A failed write or flush can already have delivered the request to app-server.
             onWriteStarting?.Invoke();
@@ -698,7 +679,7 @@ internal sealed class CodexCliAppServerPool
             {
                 if (ReferenceEquals(_process, process))
                 {
-                    _sessionThreads.Clear();
+                    _idle.ClearSessions();
                     _stdin = null;
                     _executablePath = null;
                     _workDirectory = null;
@@ -851,7 +832,7 @@ internal sealed class CodexCliAppServerPool
         StreamWriter? stdin;
         lock (_stateGate)
         {
-            _sessionThreads.Clear();
+            _idle.ClearSessions();
             process = _process;
             stdin = _stdin;
             _process = null;
@@ -990,9 +971,87 @@ internal sealed class CodexCliAppServerPool
             ? value.GetString()
             : null;
 
-    private readonly record struct ThreadLaneKey(string ModelId, bool DetailedAnswer, int? ConfiguredContextWindow);
+    internal readonly record struct ThreadLaneKey(string ModelId, bool DetailedAnswer, int? ConfiguredContextWindow);
 
-    private readonly record struct PooledSessionThread(string ThreadId, ThreadLaneKey Lane, long LastUsedTimestamp);
+    // All accesses from the pool hold _stateGate. Checked-out threads are never stored here.
+    internal sealed class IdlePoolState(long lastActivityTimestamp)
+    {
+        private readonly Dictionary<string, ParkedSession> _sessions = new(StringComparer.Ordinal);
+        private long _lastActivityTimestamp = lastActivityTimestamp;
+        private int _inFlightCount;
+
+        internal void StartOperation() => _inFlightCount++;
+
+        internal void FinishOperation(long now)
+        {
+            _inFlightCount--;
+            _lastActivityTimestamp = now;
+        }
+
+        internal bool CanStopServer(long now) => _inFlightCount == 0 && _sessions.Count == 0 &&
+            Stopwatch.GetElapsedTime(_lastActivityTimestamp, now) >= IdleServerShutdownDelay;
+
+        internal string? TakeSession(string key, ThreadLaneKey lane, long now, out string? staleThreadId)
+        {
+            staleThreadId = null;
+            if (!_sessions.Remove(key, out var session)) return null;
+            if (session.Lane == lane && !IsExpired(key, session, now)) return session.ThreadId;
+            staleThreadId = session.ThreadId;
+            return null;
+        }
+
+        internal List<string> ParkSession(string key, ThreadLaneKey lane, string threadId, long now)
+        {
+            var previous = RemoveSession(key);
+            var toRelease = RemoveExpiredSessions(now);
+            if (previous is not null && previous != threadId)
+                toRelease.Add(previous);
+            _sessions[key] = new ParkedSession(threadId, lane, now);
+            if (_sessions.Count > MaxSessionThreads)
+            {
+                // Keep the interactive scope warm when short-lived review batches fill the pool.
+                // When every peer is a scope, the existing capacity bound still applies.
+                var oldest = _sessions.Where(entry => entry.Key != key).MinBy(entry =>
+                    (IsScope(entry.Key), entry.Value.LastUsedTimestamp));
+                _sessions.Remove(oldest.Key);
+                toRelease.Add(oldest.Value.ThreadId);
+            }
+            return toRelease;
+        }
+
+        internal string? RemoveSession(string key) => _sessions.Remove(key, out var session) ? session.ThreadId : null;
+
+        internal string[] DrainSessions()
+        {
+            var threads = _sessions.Values.Select(entry => entry.ThreadId).ToArray();
+            ClearSessions();
+            return threads;
+        }
+
+        internal void ClearSessions() => _sessions.Clear();
+
+        internal List<string> RemoveExpiredSessions(long now)
+        {
+            var expiredThreads = new List<string>();
+            foreach (var entry in _sessions.Where(pair => IsExpired(pair.Key, pair.Value, now)).ToArray())
+            {
+                _sessions.Remove(entry.Key);
+                expiredThreads.Add(entry.Value.ThreadId);
+            }
+            return expiredThreads;
+        }
+
+        private static bool IsExpired(string key, ParkedSession session, long now)
+        {
+            var idle = Stopwatch.GetElapsedTime(session.LastUsedTimestamp, now);
+            return IsScope(key) ? idle >= ScopeSessionTtl :
+                key.StartsWith("batch:", StringComparison.Ordinal) && idle >= BatchSessionTtl;
+        }
+
+        private static bool IsScope(string key) => key.StartsWith("scope:", StringComparison.Ordinal);
+
+        private readonly record struct ParkedSession(string ThreadId, ThreadLaneKey Lane, long LastUsedTimestamp);
+    }
 
     internal sealed class AppServerTransportException(string message, Exception? inner = null)
         : Exception(message, inner)

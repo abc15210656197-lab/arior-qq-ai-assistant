@@ -61,6 +61,7 @@ public sealed partial class MainWindowViewModel
         if (_selectedAiModel is not null) _lastModelByProvider[_selectedAiProvider] = _selectedAiModel;
         _aiProviderSelectionVersion++;
         _aiModelCatalogCancellation?.Cancel();
+        ResetScopeAppendSession();
         if (_applicationAiProvider is null) InvalidateLocalAiAnswer(clearHistory: true);
         _selectedAiProvider = value;
         _localAiClient = IsQwenProvider ? _qwenClient : _codexClient;
@@ -180,6 +181,7 @@ public sealed partial class MainWindowViewModel
                 provider == QwenProvider && ApiConnection.Current?.Model is { } saved && AiModels.Contains(saved) ? saved :
                 provider == QwenProvider && AiModels.Contains(QwenAiDefaults.ModelId) ? QwenAiDefaults.ModelId :
                 AiModels.Contains(LocalAiDefaults.PreferredModelId) ? LocalAiDefaults.PreferredModelId : AiModels.First();
+            if (_selectedAiModel != selected) ResetScopeAppendForSettingsChange();
             _selectedAiModel = selected;
             OnPropertyChanged(nameof(SelectedAiModel));
             AiRuntimeStatus = AiModels.Contains(selected)
@@ -203,8 +205,10 @@ public sealed partial class MainWindowViewModel
         {
             if (!IsCurrent()) return;
             AiModels.Clear();
-            _selectedAiModel = provider == CodexProvider && previousModel == LocalAiDefaults.PreferredModelId
+            var selected = provider == CodexProvider && previousModel == LocalAiDefaults.PreferredModelId
                 ? LocalAiDefaults.PreferredModelId : null;
+            if (_selectedAiModel != selected) ResetScopeAppendForSettingsChange();
+            _selectedAiModel = selected;
             OnPropertyChanged(nameof(SelectedAiModel));
             AiRuntimeStatus = exception is LocalAiException or CliProxyRuntimeException ? exception.Message :
                 provider == QwenProvider ? "千问未能连接，请检查 API Key 或网络后重试。" : "Codex 未能连接，请确认已登录后重试。";
@@ -252,6 +256,7 @@ public sealed partial class MainWindowViewModel
             try
             {
                 if (!await _configureQwenKey(_lifetime.Token)) return;
+                if (IsQwenProvider) ResetScopeAppendForSettingsChange();
                 NotifyConnectionCards();
                 if (IsQwenProvider) await ConnectAiModelAsync();
             }

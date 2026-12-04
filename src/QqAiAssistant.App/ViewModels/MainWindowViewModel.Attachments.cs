@@ -157,6 +157,7 @@ public sealed partial class MainWindowViewModel
     {
         if (_attachmentWorkspace is IExplicitAttachmentGrantStore grants) grants.ClearLibrarySelections();
         _attachmentImportCancellation?.Cancel();
+        if (_attachedDocuments.Count > 0) ResetScopeAppendForSettingsChange();
         _attachedDocuments.Clear();
         AttachmentStatus = string.Empty;
         AttachmentsChanged();
@@ -234,6 +235,7 @@ public sealed partial class MainWindowViewModel
             return false;
         }
         var document = new AttachedDocumentViewModel(info, () => RemoveAttachedDocument(info.Id), () => !_disposed && !_aiBusy && !IsAttachmentBusy);
+        ResetScopeAppendForSettingsChange();
         _attachedDocuments.Add(document);
         if (AttachmentWorkspace.IsImageFormat(info.Format) && _fileLibraryService is { } library)
             _ = LoadAttachedImageThumbnailAsync(document, library);
@@ -258,6 +260,7 @@ public sealed partial class MainWindowViewModel
         if (_disposed || _aiBusy || IsAttachmentBusy) return;
         var item = _attachedDocuments.FirstOrDefault(value => value.Id == id);
         if (item is null) return;
+        ResetScopeAppendForSettingsChange();
         _attachedDocuments.Remove(item);
         if (_attachmentWorkspace is IExplicitAttachmentGrantStore grants) grants.RevokeLibrarySelection(id);
         AttachmentStatus = HasAttachments ? $"已选 {_attachedDocuments.Count} 个附件；随问题发送。" : string.Empty;

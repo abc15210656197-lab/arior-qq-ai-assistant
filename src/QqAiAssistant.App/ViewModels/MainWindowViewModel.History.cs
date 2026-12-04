@@ -286,6 +286,7 @@ public sealed partial class MainWindowViewModel
         _pendingHistoryTurn = null;
         _olderHistorySequence = null;
         ClearLastAiFailure();
+        ResetScopeAppendSession();
         InvalidateLocalAiAnswer();
         ChatTurns.Clear();
         IsHistoryVisible = false;
@@ -436,6 +437,7 @@ public sealed partial class MainWindowViewModel
             _olderHistorySequence = page.OlderSequence;
             ClearSelectedAttachments();
             ClearLastAiFailure();
+            ResetScopeAppendSession();
             InvalidateLocalAiAnswer();
             ChatTurns.Clear();
             foreach (var turn in page.Turns) ChatTurns.Add(ToViewModel(turn));

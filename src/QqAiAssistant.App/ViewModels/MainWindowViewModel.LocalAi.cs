@@ -95,6 +95,7 @@ public sealed partial class MainWindowViewModel
                     if (_selectedAiProvider == CodexProvider && AiModels.Contains(value))
                         _preferredCodexModel = value;
                 }
+                ResetScopeAppendSession();
                 InvalidateLocalAiAnswer(clearHistory: true);
                 RefreshLocalAiAvailability();
             }
@@ -335,6 +336,8 @@ public sealed partial class MainWindowViewModel
         var includeScopedImages = mediaGroupIds.Count > 0;
         var includeScopedFiles = includeScopedImages;
         var questionAfterMaterial = QuestionAfterMaterials;
+        var followNow = TimeRange.FollowNow;
+        var provider = SelectedAiProvider;
         var selectedAttachmentIds = capturedAttachments.Select(item => item.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var mediaScope = new ChatHistoryMediaScope(selectedAttachmentIds.ToArray(), includeScopedImages, includeScopedFiles)
         {
@@ -351,7 +354,7 @@ public sealed partial class MainWindowViewModel
         var useDirectCodex = isDirectCodexModel && (!usesMedia || _directCodexClient is CodexCliAiClient);
         var fullReadRetrySettings = useDirectCodex && _directCodexClient is CodexCliAiClient ? FullReadRetrySettings() : null;
         var retainedFullReadRetry = false;
-        // Consume the accepted draft before creating its token: the public setter invalidates old requests.
+        // Clear the previous answer before starting the captured question.
         AiQuestion = string.Empty;
         ClearMentionedAcademicItems();
         var detachedAttachments = DetachAttachmentsForSend();
@@ -967,20 +970,20 @@ public sealed partial class MainWindowViewModel
                     pendingProgress.Enqueue(update);
                     notifyProgress.Report(update);
                 });
-                var conversation = harnessConversation ?? GetConversationContext(_chatScopeManager!.GetActive(generation).Scope,
+                var questionScope = _chatScopeManager!.GetActive(generation).Scope;
+                var conversation = harnessConversation ?? GetConversationContext(questionScope,
                     selectedAttachmentIds, mediaScope.QqImages, mediaScope.QqFiles);
                 if (harnessQuestion is null) routingBudget?.SizeWith(directImageClient ?? client);
-                var appendScopePrefix = $"{generation:N}|{SelectedAiProvider}|{model}|{reasoningEffort ?? ""}|{questionAfterMaterial}|{string.Join(",", selectedAttachmentIds.Order(StringComparer.Ordinal))}";
                 AiAppendSession? AttachScopeSession(FullReadPlan preparedPlan, bool wholeRange, CancellationToken readToken)
                 {
+                    if (!wholeRange || usesMedia) return null;
+                    var scopeKey = CreateScopeAppendKey(preparedPlan, questionScope, followNow, provider, model,
+                        reasoningEffort, questionAfterMaterial, selectedAttachmentIds, readToken);
                     lock (_scopeAppendGate)
                     {
                         readToken.ThrowIfCancellationRequested();
                         preparedPlan.EnsureScopeStillActive();
-                        if (wholeRange && !usesMedia)
-                            return GetOrCreateScopeAppendSession($"{appendScopePrefix}|{preparedPlan.EvidenceUnitCount}");
-                        ResetScopeAppendSession();
-                        return null;
+                        return GetOrCreateScopeAppendSession(scopeKey);
                     }
                 }
                 FullReadAiResult full;
@@ -1424,7 +1427,6 @@ public sealed partial class MainWindowViewModel
     {
         ClearFullReadRetry();
         _aiOperation?.Cancel();
-        ResetScopeAppendSession();
         AiStreamingText = string.Empty;
         AiAnswer = string.Empty;
         AiCitations = string.Empty;
