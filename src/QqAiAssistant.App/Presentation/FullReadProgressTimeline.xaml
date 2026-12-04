@@ -64,7 +64,17 @@
           Text="{Binding FullReadStageText, Mode=OneWay}" IsActive="{Binding IsFullReadLocalActive}"
           Foreground="{StaticResource InkBrush}" FontSize="12"/>
       </TextBlock>
-      <TextBlock Grid.Column="1" Style="{StaticResource ProgressCaption}" Text="{Binding FullReadParsedAttachmentText}"/>
+      <TextBlock Grid.Column="1" Text="{Binding FullReadLocalDetailText}">
+        <TextBlock.Style>
+          <Style TargetType="TextBlock" BasedOn="{StaticResource ProgressCaption}">
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding FullReadLocalDetailText}" Value="">
+                <Setter Property="Visibility" Value="Collapsed"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </TextBlock.Style>
+      </TextBlock>
     </Grid>
     <Grid Grid.Row="1" Grid.ColumnSpan="3"
           Visibility="{Binding ShowFullReadReading, Converter={StaticResource BooleanVisibility}, FallbackValue=Collapsed}">

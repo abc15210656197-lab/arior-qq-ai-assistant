@@ -715,7 +715,14 @@ public sealed partial class MainWindowViewModel : ObservableObject, IDisposable
             AutoReceiveEnabled ? status.CollectorState : "○ 自动收件已关闭";
         if (!_startupOfflineSelected)
         {
-            if (status.HistoryProgress is not null) HistoryProgress = status.HistoryProgress;
+            if (status.HistoryProgress is { } history)
+            {
+                HistoryProgress = history;
+                if (ShowFullReadProgress && AiLocalPreparation == ChatLocalPreparation.CheckingArchive &&
+                    history.ConversationScopeKey is { } key &&
+                    _chatScopeManager?.GetCurrent()?.Scope.ConversationIds.Contains(key) == true)
+                    FullReadTimeline.ReportArchiveRead(history);
+            }
             StatusMessage = status.Message;
         }
         RefreshWorkspaceStatus();

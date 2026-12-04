@@ -2,6 +2,7 @@ using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Tests.Services;
 using QqAiAssistant.App.ViewModels;
 using QqAiAssistant.App.Services.LocalAi;
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -9,6 +10,41 @@ namespace QqAiAssistant.App.Tests.ViewModels;
 
 public sealed class FullReadTimelineTests
 {
+    [Fact]
+    public void LocalDetailUsesArchiveReceiptsAndOnlyShowsPositiveAttachmentCounts()
+    {
+        var timeline = new FullReadProgressTimeline();
+        var changes = new List<string?>();
+        timeline.PropertyChanged += (_, e) => changes.Add(e.PropertyName);
+        var oldTimestamp = Stopwatch.GetTimestamp() - 1;
+        timeline.SetLocalStage("发送前补查", AiLoadingStepKind.Sync);
+        timeline.ReportParsedAttachments(0);
+        Assert.Empty(timeline.FullReadLocalDetailText);
+        var archive = new DesktopHistoryProgress(DesktopHistoryPhase.Reading, Pages: 2)
+        {
+            HistoryRunId = Guid.NewGuid(),
+            ProgressTimestamp = Stopwatch.GetTimestamp()
+        };
+        timeline.ReportArchiveRead(archive);
+        timeline.ReportArchiveRead(archive with { IsQuestionPreflight = true, ProgressTimestamp = oldTimestamp });
+        Assert.Empty(timeline.FullReadLocalDetailText);
+        changes.Clear();
+        timeline.ReportArchiveRead(archive with { IsQuestionPreflight = true });
+        Assert.Equal("当前补查已读取 2 页", timeline.FullReadLocalDetailText);
+        Assert.Contains(nameof(timeline.FullReadLocalDetailText), changes);
+
+        timeline.SetLocalStage("准备阅读材料", AiLoadingStepKind.Plan);
+        Assert.Empty(timeline.FullReadLocalDetailText);
+        timeline.Apply(Update(FullReadProgressKind.BatchSent, 1));
+        Assert.Empty(timeline.FullReadLocalDetailText);
+        timeline.ReportParsedAttachments(3);
+        timeline.Apply(Update(FullReadProgressKind.ProducerCompleted));
+        timeline.End(ChatHistoryFullReadEnd.Completed);
+        Assert.Equal("已解析附件 3 个", timeline.FullReadLocalDetailText);
+        var restored = RoundTrip(ChatHistoryCodecTests.Turn() with { FullReadProgress = timeline.Capture() });
+        Assert.Equal("已解析附件 3 个", restored.FullReadLocalDetailText);
+    }
+
     [Fact]
     public void ReadingAppearsOnDispatchAndBranchesOnlyWhenASecondBatchExists()
     {

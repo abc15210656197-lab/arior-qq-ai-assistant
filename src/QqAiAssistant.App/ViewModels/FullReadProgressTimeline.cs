@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Diagnostics;
 using QqAiAssistant.App.Services;
 
 namespace QqAiAssistant.App.ViewModels;
@@ -9,6 +10,8 @@ public sealed class FullReadProgressTimeline : ObservableObject
     private readonly Dictionary<int, FullReadBatchProgressRow> _batchesByIndex = [];
     private string _localStage = "准备阅读材料";
     private AiLoadingStepKind _localStageKind = AiLoadingStepKind.Plan;
+    private long _localStageStartedAt;
+    private int _archivePages;
     private bool _producerCompleted;
     private int _parsedAttachments;
     private int _lastDispatchedBatch;
@@ -32,6 +35,9 @@ public sealed class FullReadProgressTimeline : ObservableObject
     public AiLoadingStepKind FullReadLocalStageKind => _localStageKind;
     public bool IsFullReadLocalActive => !_producerCompleted && _end is null;
     public string FullReadParsedAttachmentText => $"已解析附件 {_parsedAttachments:N0} 个";
+    public string FullReadLocalDetailText => IsFullReadLocalActive && _localStageKind == AiLoadingStepKind.Sync
+        ? _archivePages > 0 ? $"当前补查已读取 {_archivePages:N0} 页" : string.Empty
+        : _parsedAttachments > 0 ? FullReadParsedAttachmentText : string.Empty;
     public string FullReadSentBatchesText => _lastDispatchedBatch == 0
         ? "已发送 0 批"
         : $"已发送至第 {_lastDispatchedBatch:N0} 批";
@@ -77,14 +83,28 @@ public sealed class FullReadProgressTimeline : ObservableObject
     internal void SetLocalStage(string stage, AiLoadingStepKind kind)
     {
         if (!IsFullReadLocalActive) return;
+        if (_localStage == stage && _localStageKind == kind) return;
+        _localStageStartedAt = Stopwatch.GetTimestamp();
+        _archivePages = 0;
         SetProperty(ref _localStage, stage, nameof(FullReadStageText));
         SetProperty(ref _localStageKind, kind, nameof(FullReadLocalStageKind));
+        OnPropertyChanged(nameof(FullReadLocalDetailText));
+    }
+
+    internal void ReportArchiveRead(DesktopHistoryProgress progress)
+    {
+        if (!IsFullReadLocalActive || _localStageKind != AiLoadingStepKind.Sync ||
+            progress is not { Phase: DesktopHistoryPhase.Reading, IsQuestionPreflight: true } ||
+            progress.HistoryRunId == Guid.Empty || progress.ProgressTimestamp < _localStageStartedAt)
+            return;
+        SetProperty(ref _archivePages, progress.Pages, nameof(FullReadLocalDetailText));
     }
 
     internal void ReportParsedAttachments(int count)
     {
-        if (_end is null && count > _parsedAttachments)
-            SetProperty(ref _parsedAttachments, count, nameof(FullReadParsedAttachmentText));
+        if (_end is null && count > _parsedAttachments &&
+            SetProperty(ref _parsedAttachments, count, nameof(FullReadParsedAttachmentText)))
+            OnPropertyChanged(nameof(FullReadLocalDetailText));
     }
 
     internal void Apply(FullReadProgress update)
@@ -140,6 +160,7 @@ public sealed class FullReadProgressTimeline : ObservableObject
         if (!SetProperty(ref _producerCompleted, true, nameof(IsFullReadLocalActive))) return;
         SetProperty(ref _localStageKind, AiLoadingStepKind.Plan, nameof(FullReadLocalStageKind));
         OnPropertyChanged(nameof(FullReadStageText));
+        OnPropertyChanged(nameof(FullReadLocalDetailText));
         OnPropertyChanged(nameof(HasFullReadFinalBatchTotal));
         OnPropertyChanged(nameof(FullReadFinalBatchTotalText));
     }
@@ -167,6 +188,7 @@ public sealed class FullReadProgressTimeline : ObservableObject
         foreach (var row in _batches) row.End(end);
         OnPropertyChanged(nameof(FullReadStageText));
         OnPropertyChanged(nameof(IsFullReadLocalActive));
+        OnPropertyChanged(nameof(FullReadLocalDetailText));
         NotifyArrangementChanged();
     }
 
