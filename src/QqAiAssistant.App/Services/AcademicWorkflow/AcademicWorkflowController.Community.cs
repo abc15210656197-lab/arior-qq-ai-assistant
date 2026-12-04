@@ -86,7 +86,7 @@ internal sealed partial class AcademicWorkflowController
         AcademicGroupBackgroundModelSelection? selectedProvider;
         lock (_gate)
         {
-            if (_disposed || _communityRun is not null || _groupBackgroundRun is not null || _itemRecheckRun is not null ||
+            if (_disposed || _communityRun is not null || _itemRecheckRun is not null ||
                 stop.IsCancellationRequested || DateTimeOffset.UtcNow < _communityRetryAfter ||
                 _store is not { } current || _account is not { } active)
                 return false;
@@ -339,7 +339,7 @@ internal sealed partial class AcademicWorkflowController
             bool wasManualCommunityRefresh;
             lock (_gate)
             {
-                if (_disposed || _groupBackgroundRun is not null || _itemRecheckRun is not null || stop.IsCancellationRequested || end < _communityRetryAfter ||
+                if (_disposed || _itemRecheckRun is not null || stop.IsCancellationRequested || end < _communityRetryAfter ||
                     _store is not { } current || _account is not { } active) return false;
                 if (current.ReadAcademicServiceHoldUtc(end) is not null) return false;
                 var schedule = current.ReadCommunitySchedule(end);

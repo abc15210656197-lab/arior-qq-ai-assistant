@@ -31,7 +31,7 @@ internal sealed partial class AcademicWorkflowController
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (singleItemWhenIdle && (_running is not null || _communityRun is not null || _learningRun is not null ||
-                _groupBackgroundRun is not null || _itemRecheckRun is not null || _busy || _refreshRequested || _communityRefreshRequested))
+                _itemRecheckRun is not null || _busy || _refreshRequested || _communityRefreshRequested))
                 throw new AcademicRecheckBusyException();
             if (_itemRecheckRun is not null) throw new InvalidOperationException("正在核对另一条通知，请稍候。");
             if (_store is not { } current || _account is not { } active ||

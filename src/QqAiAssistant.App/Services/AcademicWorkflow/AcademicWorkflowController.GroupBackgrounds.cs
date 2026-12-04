@@ -14,6 +14,7 @@ internal sealed partial class AcademicWorkflowController
     private AcademicDrawerGroup[] _backgroundGroups = [];
     private CancellationTokenSource? _groupBackgroundRun;
     private Task? _groupBackgroundTask;
+    private bool _groupMemoryResetPending;
     private string? _groupBackgroundStatus;
     private AcademicGroupBackgroundActivity? _groupBackgroundActivity;
     private readonly Dictionary<string, AcademicGroupBackgroundFailure> _groupBackgroundFailures = new(StringComparer.Ordinal);
@@ -63,10 +64,9 @@ internal sealed partial class AcademicWorkflowController
                 ? AcademicGroupBackgroundModelSelection.InitialMemory(_client)
                 : _captureBackgroundModel?.Invoke() ?? throw new InvalidOperationException("请先选择模型，再整理群背景。"));
             requestToken.ThrowIfCancellationRequested();
-            _running?.Cancel();
-            _itemRecheckRun?.Cancel();
-            ResetCommunityRun();
-            ResetLearningRun();
+            // A fresh rebuild deletes generated learning state before the group reads start.
+            _groupMemoryResetPending = rebuildFromScratch;
+            if (rebuildFromScratch) ResetLearningRun();
             var operation = _groupBackgroundRun = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
             var parallelism = Math.Clamp(_groupMemoryParallelism(), 1, ClientPreferences.MaximumGroupMemoryParallelism);
             _groupBackgroundFailures.Clear();
@@ -137,7 +137,12 @@ internal sealed partial class AcademicWorkflowController
             lock (_gate)
             {
                 CheckBackgroundRun(store, account, groups[0].Id, operation);
-                if (rebuildFromScratch) store.ResetGeneratedMemoriesForFreshRead();
+                if (rebuildFromScratch)
+                {
+                    store.ResetGeneratedMemoriesForFreshRead();
+                    _groupMemoryResetPending = false;
+                    SignalLearning();
+                }
                 run = retryRecentWeek
                     ? store.BeginOrResumeRecentWeekMemoryRetry(groups.Select(group => group.Id).ToArray(), DateTimeOffset.UtcNow.AddTicks(1),
                         selection.Provider, selection.ModelId, selection.ReasoningEffort)
@@ -199,6 +204,7 @@ internal sealed partial class AcademicWorkflowController
                 if (ReferenceEquals(_groupBackgroundRun, operation))
                 {
                     _groupBackgroundRun = null;
+                    _groupMemoryResetPending = false;
                     FinishGroupBackgroundActivity();
                 }
                 operation.Dispose();

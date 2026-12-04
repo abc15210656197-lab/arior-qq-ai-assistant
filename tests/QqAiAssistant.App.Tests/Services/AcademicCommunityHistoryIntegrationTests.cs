@@ -673,6 +673,106 @@ public sealed class AcademicCommunityHistoryIntegrationTests
         Assert.Equal(cursor, store.Snapshot().CommunityThroughUtc);
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AcademicDispatchAndGroupMemoryStayIndependent(bool community, bool memoryStartsFirst)
+    {
+        const string account = "10001";
+        var now = DateTimeOffset.UtcNow;
+        using var fixture = new ArchiveFixture();
+        var archive = fixture.Open();
+        var officialGroup = new AcademicDrawerGroup("10003", "合成课程群");
+        var communityGroup = new AcademicDrawerGroup("10002", "合成社团群");
+        var memoryGroup = new AcademicDrawerGroup("10004", "合成记忆群");
+        var academicGroup = community ? communityGroup : officialGroup;
+        var academicMessage = Message("dispatch", "本周六晚上举办星空观测活动，请在周五前报名。", now.AddMinutes(-30), academicGroup.Id);
+        archive.Ingest([Envelope(academicMessage),
+            Envelope(Message("memory", "这是群聊记忆读取使用的合成材料。", now.AddMinutes(-20), memoryGroup.Id))]);
+
+        var store = new AcademicWorkflowStore(archive, account);
+        store.Enable([officialGroup.Id], now.AddHours(-1));
+        store.SeedPreview([], store.Snapshot(includeTimetableItems: false).AuthorizationVersion);
+        store.ConfirmPreview();
+        if (community)
+            store.SetCommunityScope([communityGroup.Id], now.AddHours(-1));
+        else
+            store.EnqueueBatch([new(academicMessage.MessageId, officialGroup.Id, officialGroup.Name,
+                academicMessage.ServerTimestampUtc)], receivedAtUtc: now.AddMinutes(-25));
+
+        var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+        typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+        var memoryModel = new DispatchGateModel();
+        var academicModel = new DispatchGateModel();
+        await using var controller = new AcademicWorkflowController(session, academicModel, _ => Task.CompletedTask,
+            captureBackgroundModel: () => AcademicGroupBackgroundModelSelection.Capture(false, "gpt-6.2-sol", "high",
+                memoryModel, memoryModel), readWorkspaceMemory: () => null, deferBackgroundWorkers: true);
+        controller.SetContext(account, [officialGroup], [communityGroup], [officialGroup, communityGroup, memoryGroup]);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        using var academicStop = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+        var process = typeof(AcademicWorkflowController).GetMethod(community ? "ProcessCommunityAsync" : "ProcessAsync",
+            BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        Task StartAcademic() => Assert.IsAssignableFrom<Task<bool>>(process.Invoke(controller, [academicStop.Token]));
+        Task StartMemory() => controller.BuildGroupBackgroundAsync(memoryGroup.Id);
+        Task memory;
+        Task academic;
+        if (memoryStartsFirst)
+        {
+            memory = StartMemory();
+            await memoryModel.Dispatched.Task.WaitAsync(timeout.Token);
+            academic = StartAcademic();
+        }
+        else
+        {
+            academic = StartAcademic();
+            await academicModel.Dispatched.Task.WaitAsync(timeout.Token);
+            memory = StartMemory();
+        }
+
+        var academicToken = await academicModel.Dispatched.Task.WaitAsync(timeout.Token);
+        var memoryToken = await memoryModel.Dispatched.Task.WaitAsync(timeout.Token);
+        Assert.False(academicToken.IsCancellationRequested);
+        Assert.False(memoryToken.IsCancellationRequested);
+        Assert.True(controller.GetScheduleSnapshot().IsBuildingGroupBackgrounds);
+
+        if (memoryStartsFirst)
+        {
+            await controller.PauseGroupBackgroundsAsync();
+            await memory.WaitAsync(timeout.Token);
+            Assert.False(academicToken.IsCancellationRequested);
+        }
+        else
+        {
+            await academicStop.CancelAsync();
+            try { await academic.WaitAsync(timeout.Token); }
+            catch (OperationCanceledException) when (academicStop.IsCancellationRequested && !timeout.IsCancellationRequested) { }
+            Assert.False(memoryToken.IsCancellationRequested);
+        }
+
+        await controller.PauseGroupBackgroundsAsync();
+        await academicStop.CancelAsync();
+        await memory.WaitAsync(timeout.Token);
+        try { await academic.WaitAsync(timeout.Token); }
+        catch (OperationCanceledException) when (academicStop.IsCancellationRequested && !timeout.IsCancellationRequested) { }
+    }
+
+    private sealed class DispatchGateModel : ILocalAiClient
+    {
+        internal TaskCompletionSource<CancellationToken> Dispatched { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>(CodexCliAiClient.SupportedModelIds.Select(id => new AiModel(id)).ToArray());
+
+        public async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            Dispatched.TrySetResult(cancellationToken);
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            throw new InvalidOperationException("The dispatched request must be cancelled by the test.");
+        }
+    }
     private static CanonicalMessage Message(string id, string text, DateTimeOffset at, string group = "10002",
         string? replyId = null, bool withImage = false)
     {

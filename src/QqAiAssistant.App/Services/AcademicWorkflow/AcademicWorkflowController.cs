@@ -836,7 +836,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         long quietWindowRevision;
         lock (_gate)
         {
-            if (_groupBackgroundRun is not null || _itemRecheckRun is not null || _store is not { } current || _account is not { } currentAccount ||
+            if (_itemRecheckRun is not null || _store is not { } current || _account is not { } currentAccount ||
                 current.Snapshot(includeTimetableItems: false) is not { Enabled: true, EnabledAtUtc: not null, RequiresProviderAuthorization: false } state)
                 return false;
             store = current;

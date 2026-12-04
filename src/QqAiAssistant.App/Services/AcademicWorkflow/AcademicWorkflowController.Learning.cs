@@ -279,7 +279,7 @@ internal sealed partial class AcademicWorkflowController
         AcademicGroupBackgroundModelSelection? selectedProvider;
         lock (_gate)
         {
-            if (_disposed || _groupBackgroundRun is not null || _itemRecheckRun is not null || stop.IsCancellationRequested || DateTimeOffset.UtcNow < _learningRetryAfter ||
+            if (_disposed || _groupMemoryResetPending || _itemRecheckRun is not null || stop.IsCancellationRequested || DateTimeOffset.UtcNow < _learningRetryAfter ||
                 _store is not { } current) return false;
             var groups = LearningGroups(current);
             var snapshot = current.ReadLearningSnapshot(groups);
