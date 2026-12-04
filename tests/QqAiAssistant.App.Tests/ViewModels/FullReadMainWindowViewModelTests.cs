@@ -819,10 +819,17 @@ public sealed partial class FullReadMainWindowViewModelTests
         test.ViewModel.ConfigureChatHistory(history);
         await test.ViewModel.HistoryRefreshTask;
         var dispatchedBatches = new List<string>();
+        var secondBatchStatus = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         test.ViewModel.PropertyChanged += (_, change) =>
         {
-            if (change.PropertyName == nameof(test.ViewModel.FullReadDispatchedBatchText))
-                dispatchedBatches.Add(test.ViewModel.FullReadDispatchedBatchText);
+            if (change.PropertyName != nameof(test.ViewModel.FullReadDispatchedBatchText)) return;
+            var batch = test.ViewModel.FullReadDispatchedBatchText;
+            dispatchedBatches.Add(batch);
+            // The inline test context can drain progress on a worker while this test resumes.
+            // Read the row synchronously inside the progress notification, before the next update.
+            if (batch == "已发送至第 2 批")
+                secondBatchStatus.TrySetResult(test.ViewModel.FullReadTimeline.FullReadBatchRows
+                    .SingleOrDefault(row => row.BatchIndex == 2)?.StatusText);
         };
         var requested = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
         var secondResponse = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -858,7 +865,7 @@ public sealed partial class FullReadMainWindowViewModelTests
             Assert.DoesNotContain(test.ViewModel.AiLoadingSteps, step => step.Key is "plan" or "read_parallel" or "media");
             Assert.Empty(test.ViewModel.ChatTurns);
             Assert.False(test.ViewModel.FullReadTimeline.ShowFullReadArrangement);
-            Assert.Equal("阅读中", Assert.Single(test.ViewModel.FullReadTimeline.FullReadBatchRows, row => row.BatchIndex == 2).StatusText);
+            Assert.Equal("阅读中", await secondBatchStatus.Task.WaitAsync(TimeSpan.FromSeconds(10)));
             secondResponse.SetResult(CompletionFor(secondRequest));
             await arrangementStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
             Assert.False(test.ViewModel.FullReadTimeline.IsFullReadLocalActive);
