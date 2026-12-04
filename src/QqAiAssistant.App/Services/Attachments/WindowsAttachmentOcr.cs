@@ -1,5 +1,4 @@
 using System.IO;
-using Windows.Data.Pdf;
 using Windows.Graphics.Imaging;
 using Windows.Media.Ocr;
 using Windows.Storage.Streams;
@@ -26,6 +25,7 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
     public const uint MaximumRenderDimension = 2048;
     private const int MaximumPdfPages = 10_000;
     private static readonly TimeSpan ImageOcrTimeout = TimeSpan.FromSeconds(5);
+    private static OcrEngine? _idleEngine;
 
     public Task<string?> ReadImageTextAsync(byte[] image, CancellationToken cancellationToken = default)
     {
@@ -43,12 +43,13 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var engine = OcrEngine.TryCreateFromUserProfileLanguages();
-                if (engine is null) return null;
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                 timeout.CancelAfter(ImageOcrTimeout);
-                using var input = new AttachmentReadStream(image).AsRandomAccessStream();
-                return await RecognizeAsync(input, engine, timeout.Token, preserveLines).ConfigureAwait(false);
+                return await WithEngineAsync(async engine =>
+                {
+                    using var input = new AttachmentReadStream(image).AsRandomAccessStream();
+                    return await RecognizeImageAsync(input, engine, timeout.Token, preserveLines).ConfigureAwait(false);
+                }).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
             catch (Exception) { return null; }
@@ -72,58 +73,64 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
         return Task.Run<IReadOnlyList<AttachmentOcrPage>>(async () =>
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (requested.Length == 0) return Array.Empty<AttachmentOcrPage>();
-            try
+            using var renderer = new AttachmentPdfPageReader.RenderSession(pdf, fullRead: true);
+            var results = new List<AttachmentOcrPage>(requested.Length);
+            foreach (var number in requested)
             {
-                var engine = OcrEngine.TryCreateFromUserProfileLanguages();
-                if (engine is null) return UnreadPages(requested);
-                using var input = new AttachmentReadStream(pdf).AsRandomAccessStream();
-                var document = await PdfDocument.LoadFromStreamAsync(input).AsTask(cancellationToken).ConfigureAwait(false);
-                cancellationToken.ThrowIfCancellationRequested();
-                var results = new List<AttachmentOcrPage>(requested.Length);
-                foreach (var number in requested)
-                {
-                    cancellationToken.ThrowIfCancellationRequested();
-                    if (number > document.PageCount)
-                    {
-                        results.Add(new(number, null));
-                        continue;
-                    }
-                    string? text = null;
-                    try
-                    {
-                        using var page = document.GetPage((uint)(number - 1));
-                        var size = page.Size;
-                        if (!double.IsFinite(size.Width) || !double.IsFinite(size.Height) || size.Width <= 0 || size.Height <= 0)
-                        {
-                            results.Add(new(number, null));
-                            continue;
-                        }
-                        var scale = MaximumRenderDimension / Math.Max(size.Width, size.Height);
-                        var width = (uint)Math.Clamp(Math.Round(size.Width * scale), 1, MaximumRenderDimension);
-                        var height = (uint)Math.Clamp(Math.Round(size.Height * scale), 1, MaximumRenderDimension);
-                        using var rendered = new InMemoryRandomAccessStream();
-                        await page.RenderToStreamAsync(rendered, new PdfPageRenderOptions
-                        {
-                            DestinationWidth = width,
-                            DestinationHeight = height
-                        }).AsTask(cancellationToken).ConfigureAwait(false);
-                        cancellationToken.ThrowIfCancellationRequested();
-                        rendered.Seek(0);
-                        text = await RecognizeAsync(rendered, engine, cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-                    catch (Exception) { /* Keep this page explicitly without OCR text and continue other pages. */ }
-                    results.Add(new(number, text));
-                }
-                return results.AsReadOnly();
+                var text = await ReadPdfPageTextAsync(renderer, number, cancellationToken).ConfigureAwait(false);
+                results.Add(new(number, text));
+                renderer.ReleasePage();
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }
-            catch (Exception) { return UnreadPages(requested); }
+            return results.AsReadOnly();
         }, cancellationToken);
     }
 
-    private static async Task<string?> RecognizeAsync(IRandomAccessStream stream, OcrEngine engine,
+    internal static async Task<string?> ReadPdfPageTextAsync(AttachmentPdfPageReader.RenderSession renderer, int page,
+        CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            return await WithEngineAsync(async engine =>
+            {
+                var bitmap = await renderer.GetBitmapAsync(page, token).ConfigureAwait(false);
+                var maximum = OcrEngine.MaxImageDimension;
+                if (maximum == 0) return null;
+                var largest = Math.Max(bitmap.PixelWidth, bitmap.PixelHeight);
+                if (largest <= maximum)
+                    return await RecognizeBitmapAsync(bitmap, engine, token, preserveLines: false).ConfigureAwait(false);
+
+                // On an engine with a smaller limit, scale the existing raster for OCR without rendering the PDF again.
+                var scale = maximum / (double)largest;
+                using var raster = new InMemoryRandomAccessStream();
+                var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, raster).AsTask(token).ConfigureAwait(false);
+                encoder.SetSoftwareBitmap(bitmap);
+                encoder.BitmapTransform.ScaledWidth = (uint)Math.Max(1, Math.Floor(bitmap.PixelWidth * scale));
+                encoder.BitmapTransform.ScaledHeight = (uint)Math.Max(1, Math.Floor(bitmap.PixelHeight * scale));
+                await encoder.FlushAsync().AsTask(token).ConfigureAwait(false);
+                raster.Seek(0);
+                var decoder = await BitmapDecoder.CreateAsync(raster).AsTask(token).ConfigureAwait(false);
+                using var resized = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied)
+                    .AsTask(token).ConfigureAwait(false);
+                return await RecognizeBitmapAsync(resized, engine, token, preserveLines: false).ConfigureAwait(false);
+            }).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+        catch (Exception) { return null; }
+    }
+
+    private static async Task<string?> WithEngineAsync(Func<OcrEngine, Task<string?>> read)
+    {
+        // At most one idle engine is retained. Concurrent jobs each get exclusive use of their engine.
+        var engine = Interlocked.Exchange(ref _idleEngine, null) ?? OcrEngine.TryCreateFromUserProfileLanguages();
+        if (engine is null) return null;
+        var text = await read(engine).ConfigureAwait(false);
+        // A failed or cancelled operation drops its rented engine so the next job can recreate it.
+        Interlocked.CompareExchange(ref _idleEngine, engine, null);
+        return text;
+    }
+
+    private static async Task<string?> RecognizeImageAsync(IRandomAccessStream stream, OcrEngine engine,
         CancellationToken cancellationToken, bool preserveLines = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -142,6 +149,12 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
         using var bitmap = await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8,
             BitmapAlphaMode.Premultiplied, transform, ExifOrientationMode.RespectExifOrientation,
             ColorManagementMode.DoNotColorManage).AsTask(cancellationToken).ConfigureAwait(false);
+        return await RecognizeBitmapAsync(bitmap, engine, cancellationToken, preserveLines).ConfigureAwait(false);
+    }
+
+    private static async Task<string?> RecognizeBitmapAsync(SoftwareBitmap bitmap, OcrEngine engine,
+        CancellationToken cancellationToken, bool preserveLines)
+    {
         cancellationToken.ThrowIfCancellationRequested();
         var result = await engine.RecognizeAsync(bitmap).AsTask(cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
@@ -172,8 +185,5 @@ public sealed class WindowsAttachmentOcr : IAttachmentOcr
     [System.Runtime.InteropServices.DllImport("kernel32.dll")]
     [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
     private static extern bool GlobalMemoryStatusEx(ref NativeMemoryStatus status);
-
-    private static IReadOnlyList<AttachmentOcrPage> UnreadPages(IEnumerable<int> pages) =>
-        Array.AsReadOnly(pages.Select(page => new AttachmentOcrPage(page, null)).ToArray());
 
 }

@@ -1,6 +1,5 @@
 using System.IO;
 using System.Security.Cryptography;
-using System.Text;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.Attachments;
 using QqAiAssistant.App.Services.Harness;
@@ -63,6 +62,8 @@ public sealed partial class LiveDesktopSession
 
         CancellationTokenSource? deadline = null;
         var read = token;
+        var visualImages = new List<HarnessImageAsset>();
+        var imagesTransferred = false;
         await AcademicMediaReads.WaitAsync(token).ConfigureAwait(false);
         try
         {
@@ -91,7 +92,6 @@ public sealed partial class LiveDesktopSession
                 var bytes = buffer.ToArray();
                 var docId = Convert.ToHexString(SHA256.HashData(bytes));
                 string? text;
-                var visualImages = new List<HarnessImageAsset>();
                 if (media.Kind == AcademicMediaKind.Image)
                 {
                     try
@@ -108,39 +108,29 @@ public sealed partial class LiveDesktopSession
                 }
                 else
                 {
-                    var parsed = await new LocalAttachmentParser().ParseAsync(new MemoryStream(bytes, writable: false), name, read).ConfigureAwait(false);
+                    var parser = new LocalAttachmentParser();
+                    using var content = new MemoryStream(bytes, writable: false);
+                    var isPdf = name.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase);
+                    AttachmentParseResult parsed;
+                    if (isPdf)
+                    {
+                        using var renderer = new AttachmentPdfPageReader.RenderSession(content);
+                        parsed = await parser.ParseAcademicPdfAsync(renderer, new(docId, name, "pdf", 1, 0, true, string.Empty),
+                            visualImages, AcademicNoticeMediaReader.MaximumBatchImageBytes, read).ConfigureAwait(false);
+                    }
+                    else parsed = await parser.ParseAsync(content, name, read).ConfigureAwait(false);
                     text = string.Join('\n', parsed.Units.Where(unit => !unit.IsStatusOnly && !string.IsNullOrWhiteSpace(unit.Text))
                         .Select(unit => unit.Text.Trim()));
-                    if (name.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) && (string.IsNullOrWhiteSpace(text) || parsed.HasUnreadVisuals))
-                    {
-                        var pdfInfo = new AttachmentDocumentInfo(docId, name, "pdf", Math.Max(1, parsed.Units.Count), text?.Length ?? 0, true, string.Empty);
-                        long renderedBytes = 0;
-                        for (var page = 1; page <= AttachmentPdfPageReader.MaximumPages; page++)
-                        {
-                            try
-                            {
-                                var pageId = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{docId}:page:{page}")));
-                                var visual = await AttachmentPdfPageReader.PrepareAsync(pdfInfo with { Id = pageId }, bytes, page, read).ConfigureAwait(false);
-                                var nextBytes = renderedBytes + visual.Image.EncodedBytes.Length;
-                                if (nextBytes > AcademicNoticeMediaReader.MaximumBatchImageBytes && visualImages.Count > 0)
-                                {
-                                    visual.Image.Dispose();
-                                    break;
-                                }
-                                renderedBytes = nextBytes;
-                                visualImages.Add(visual.Image);
-                                if (page >= visual.PageCount) break;
-                            }
-                            catch (Exception error) when (error is not OperationCanceledException) { break; }
-                        }
-                        if (string.IsNullOrWhiteSpace(text) && visualImages.Count > 0)
-                            text = $"[此 PDF 群文件（{name}）共提交 {visualImages.Count} 页页面画面给模型查看。]";
-                    }
+                    if (isPdf && string.IsNullOrWhiteSpace(text) && visualImages.Count > 0)
+                        text = $"[此 PDF 群文件（{name}）共提交 {visualImages.Count} 页页面画面给模型查看。]";
                 }
                 _ = CheckedScope();
                 if (string.IsNullOrWhiteSpace(text) && visualImages.Count == 0)
                     return AcademicMediaText.Failed(media.Kind == AcademicMediaKind.Image ? "未能从这张图片识别文字。" : "群文件中没有可读的文字。");
-                return new(string.IsNullOrWhiteSpace(text) ? null : Bound(text.Trim(), maximumCharacters), null, visualImages);
+                var result = new AcademicMediaText(string.IsNullOrWhiteSpace(text) ? null : Bound(text.Trim(), maximumCharacters), null,
+                    visualImages);
+                imagesTransferred = true;
+                return result;
             }
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested && !_lifetime.IsCancellationRequested)
@@ -154,6 +144,8 @@ public sealed partial class LiveDesktopSession
         }
         finally
         {
+            if (!imagesTransferred)
+                foreach (var image in visualImages) image.Dispose();
             deadline?.Dispose();
             AcademicMediaReads.Release();
         }

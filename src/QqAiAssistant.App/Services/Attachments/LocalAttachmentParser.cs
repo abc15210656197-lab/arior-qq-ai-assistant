@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Xml;
 using System.Xml.Linq;
+using QqAiAssistant.App.Services.Harness;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.DocumentLayoutAnalysis.TextExtractor;
 
@@ -117,21 +118,8 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
 
     private async Task ParsePdfAsync(Stream source, Output output, CancellationToken token)
     {
-        var pages = new List<(int Number, string Text, bool Visuals)>();
-        long pageTextBytes = 0;
         var start = source.Position;
-        using (var document = PdfDocument.Open(new AttachmentReadStream(source)))
-        {
-            if (document.NumberOfPages > _maximumUnits) throw Limit();
-            for (var number = 1; number <= document.NumberOfPages; number++)
-            {
-                token.ThrowIfCancellationRequested();
-                var (text, visuals) = ReadPdfPage(document, number);
-                pages.Add((number, text, visuals));
-                pageTextBytes = checked(pageTextBytes + Utf8.GetByteCount(text));
-                if (pageTextBytes > _maximumTextBytes) throw Limit();
-            }
-        }
+        var pages = ReadPdfTextPages(source, token);
         var scanned = pages.Where(page => string.IsNullOrWhiteSpace(page.Text)).Select(page => page.Number).ToArray();
         IReadOnlyList<AttachmentOcrPage> recognized = [];
         if (scanned.Length != 0)
@@ -151,20 +139,87 @@ public sealed partial class LocalAttachmentParser : ILocalAttachmentParser
             catch { /* Every unavailable scan remains explicitly unread below. */ }
         }
         token.ThrowIfCancellationRequested();
+        var recognizedByPage = recognized.ToLookup(item => item.Page);
         foreach (var page in pages)
-        {
-            if (!string.IsNullOrWhiteSpace(page.Text))
-            {
-                output.Add($"第 {page.Number} 页", page.Text, unreadVisuals: page.Visuals);
-                if (page.Visuals) output.Notice(OfficeVisualNotice);
-                continue;
-            }
-            var text = recognized.FirstOrDefault(item => item.Page == page.Number)?.Text;
-            output.Notice(OcrOnlyNotice);
-            if (string.IsNullOrWhiteSpace(text)) output.Notice($"第 {page.Number} 页未提取到文字，不能视为空白页或已读完。");
-            output.Add($"第 {page.Number} 页 · OCR", text ?? string.Empty, isOcr: true, unreadVisuals: true);
-        }
+            AddPdfPage(output, page, recognizedByPage[page.Number].FirstOrDefault()?.Text);
     }
+
+    internal Task<AttachmentParseResult> ParseAcademicPdfAsync(AttachmentPdfPageReader.RenderSession renderer, AttachmentDocumentInfo info,
+        List<HarnessImageAsset> images, long maximumImageBytes, CancellationToken token) =>
+        Task.Run(async () =>
+        {
+            var output = new Output(token, maximumTextBytes: _maximumTextBytes, maximumUnits: _maximumUnits);
+            var pages = ReadPdfTextPages(renderer.Original, token);
+            var includeVisuals = pages.Any(page => page.Visuals);
+            long imageBytes = 0;
+            foreach (var page in pages)
+            {
+                token.ThrowIfCancellationRequested();
+                var recognized = string.IsNullOrWhiteSpace(page.Text)
+                    ? await WindowsAttachmentOcr.ReadPdfPageTextAsync(renderer, page.Number, token).ConfigureAwait(false)
+                    : null;
+                AddPdfPage(output, page, recognized);
+                if (includeVisuals)
+                {
+                    try
+                    {
+                        var pageId = Convert.ToHexString(SHA256.HashData(Utf8.GetBytes($"{info.Id}:page:{page.Number}")));
+                        var visual = await renderer.PrepareAsync(info with { Id = pageId }, page.Number, token).ConfigureAwait(false);
+                        var totalBytes = imageBytes + visual.Image.EncodedByteCount;
+                        if (totalBytes > maximumImageBytes && images.Count > 0)
+                        {
+                            visual.Image.Dispose();
+                            includeVisuals = false;
+                        }
+                        else
+                        {
+                            images.Add(visual.Image);
+                            imageBytes = totalBytes;
+                        }
+                    }
+                    catch (Exception error) when (error is not OperationCanceledException)
+                    {
+                        // Keep earlier images and continue extracting OCR text for the rest of the document.
+                        includeVisuals = false;
+                    }
+                }
+                renderer.ReleasePage();
+            }
+            token.ThrowIfCancellationRequested();
+            return output.Result("pdf");
+        }, token);
+
+    private List<PdfTextPage> ReadPdfTextPages(Stream source, CancellationToken token)
+    {
+        var pages = new List<PdfTextPage>();
+        long pageTextBytes = 0;
+        using var document = PdfDocument.Open(new AttachmentReadStream(source));
+        if (document.NumberOfPages > _maximumUnits) throw Limit();
+        for (var number = 1; number <= document.NumberOfPages; number++)
+        {
+            token.ThrowIfCancellationRequested();
+            var (text, visuals) = ReadPdfPage(document, number);
+            pages.Add(new(number, text, visuals));
+            pageTextBytes = checked(pageTextBytes + Utf8.GetByteCount(text));
+            if (pageTextBytes > _maximumTextBytes) throw Limit();
+        }
+        return pages;
+    }
+
+    private static void AddPdfPage(Output output, PdfTextPage page, string? recognized)
+    {
+        if (!string.IsNullOrWhiteSpace(page.Text))
+        {
+            output.Add($"第 {page.Number} 页", page.Text, unreadVisuals: page.Visuals);
+            if (page.Visuals) output.Notice(OfficeVisualNotice);
+            return;
+        }
+        output.Notice(OcrOnlyNotice);
+        if (string.IsNullOrWhiteSpace(recognized)) output.Notice($"第 {page.Number} 页未提取到文字，不能视为空白页或已读完。");
+        output.Add($"第 {page.Number} 页 · OCR", recognized ?? string.Empty, isOcr: true, unreadVisuals: true);
+    }
+
+    private sealed record PdfTextPage(int Number, string Text, bool Visuals);
 
     private static (string Text, bool Visuals) ReadPdfPage(PdfDocument document, int number)
     {

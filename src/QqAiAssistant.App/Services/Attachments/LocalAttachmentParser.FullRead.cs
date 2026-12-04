@@ -12,7 +12,8 @@ public sealed partial class LocalAttachmentParser
         Path.GetExtension(displayName).ToLowerInvariant() is ".docx" or ".pptx" or ".xlsx" or ".pdf";
 
     internal static HarnessFileReadLease OpenFullReadDocument(Stream original, HarnessFileMaterialDescriptor file,
-        Action<CancellationToken> verify, Func<int, CancellationToken, Task<HarnessImageAsset>> readPageImage,
+        Action<CancellationToken> verify,
+        Func<AttachmentPdfPageReader.RenderSession, int, CancellationToken, Task<HarnessImageAsset>> readPageImage,
         CancellationToken lifetimeToken)
     {
         var format = Path.GetExtension(file.DisplayName).TrimStart('.').ToLowerInvariant();
@@ -24,18 +25,19 @@ public sealed partial class LocalAttachmentParser
     }
 
     private static HarnessFileReadLease OpenPdfFullRead(Stream original, HarnessFileMaterialDescriptor file,
-        Action<CancellationToken> verify, Func<int, CancellationToken, Task<HarnessImageAsset>> readPageImage)
+        Action<CancellationToken> verify,
+        Func<AttachmentPdfPageReader.RenderSession, int, CancellationToken, Task<HarnessImageAsset>> readPageImage)
     {
         PdfDocument document;
         try { document = PdfDocument.Open(new AttachmentReadStream(original)); }
         catch (Exception error) when (error is not OperationCanceledException) { throw Invalid(); }
-        var owner = new PdfFullReadOwner(original, document);
+        var renderer = new AttachmentPdfPageReader.RenderSession(original, fullRead: true);
+        var owner = new PdfFullReadOwner(original, document, renderer);
         var current = 0;
         var page = 0;
         var chunks = new Queue<AttachmentTextUnit>();
         var unit = default(AttachmentTextUnit);
         int? visualPage = null;
-        var ocr = new WindowsAttachmentOcr();
         var output = new Output(CancellationToken.None, (text, _) => chunks.Enqueue(text));
         var info = new AttachmentDocumentInfo(file.Id, file.DisplayName, "pdf", int.MaxValue, 0, false,
             string.Empty, file.SourceMessageId);
@@ -49,25 +51,21 @@ public sealed partial class LocalAttachmentParser
                 visualPage = null;
                 if (chunks.Count == 0)
                 {
-                    page++;
+                    renderer.ReleasePage();
+                    var nextPage = page + 1;
                     string text;
                     bool visuals;
-                    try { (text, visuals) = ReadPdfPage(document, page); }
+                    try { (text, visuals) = ReadPdfPage(document, nextPage); }
                     catch (Exception error) when (error is not OperationCanceledException) { throw Invalid(); }
                     var requiresOcr = string.IsNullOrWhiteSpace(text);
                     if (requiresOcr)
                     {
-                        visualPage = page;
-                        var position = original.Position;
-                        try
-                        {
-                            original.Position = 0;
-                            var recognized = await ocr.ReadPdfTextAsync(original, [page], token).ConfigureAwait(false);
-                            text = recognized.FirstOrDefault()?.Text ?? string.Empty;
-                        }
-                        finally { original.Position = position; }
+                        text = await WindowsAttachmentOcr.ReadPdfPageTextAsync(renderer, nextPage, token).ConfigureAwait(false)
+                            ?? string.Empty;
                     }
                     verify(token);
+                    page = nextPage;
+                    visualPage = requiresOcr ? page : null;
                     var locator = "第 " + page.ToString(CultureInfo.InvariantCulture) + " 页" + (requiresOcr ? " · OCR" : string.Empty);
                     output.Add(locator, text, isOcr: requiresOcr, unreadVisuals: visuals);
                 }
@@ -87,18 +85,26 @@ public sealed partial class LocalAttachmentParser
         {
             verify(token);
             if (number < 1 || number > document.NumberOfPages) throw new HarnessMaterialReadException("invalid_file_page");
-            var position = original.Position;
-            try { return await readPageImage(number, token).ConfigureAwait(false); }
-            finally { original.Position = position; }
+            try
+            {
+                var image = await readPageImage(renderer, number, token).ConfigureAwait(false);
+                try { verify(token); return image; }
+                catch { image.Dispose(); throw; }
+            }
+            finally { renderer.ReleasePage(); }
         }, owner) { PdfPageCount = document.NumberOfPages };
     }
 
-    private sealed class PdfFullReadOwner(Stream original, PdfDocument document) : IDisposable
+    private sealed class PdfFullReadOwner(Stream original, PdfDocument document, AttachmentPdfPageReader.RenderSession renderer) : IDisposable
     {
         public void Dispose()
         {
-            try { document.Dispose(); }
-            finally { original.Dispose(); }
+            try { renderer.Dispose(); }
+            finally
+            {
+                try { document.Dispose(); }
+                finally { original.Dispose(); }
+            }
         }
     }
 

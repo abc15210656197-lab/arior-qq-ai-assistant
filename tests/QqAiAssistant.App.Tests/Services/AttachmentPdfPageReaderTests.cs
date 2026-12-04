@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Media.Imaging;
 using QqAiAssistant.App.Services.Attachments;
+using QqAiAssistant.App.Services.Harness;
 using UglyToad.PdfPig.Content;
 using UglyToad.PdfPig.Core;
 using UglyToad.PdfPig.Fonts.Standard14Fonts;
@@ -10,7 +11,7 @@ using UglyToad.PdfPig.Writer;
 
 namespace QqAiAssistant.App.Tests.Services;
 
-/// <summary>Only synthetic, in-memory PDFs. No QQ, file paths, model requests, OCR, or Office processes.</summary>
+/// <summary>Only synthetic, in-memory PDFs, with no QQ, downloads, model requests, or Office processes.</summary>
 public sealed class AttachmentPdfPageReaderTests
 {
     private static readonly AttachmentDocumentInfo Info = new(new string('A', 64), "synthetic.pdf", "pdf", 2, 0, true, "");
@@ -55,6 +56,57 @@ public sealed class AttachmentPdfPageReaderTests
         var changed = await AttachmentPdfPageReader.PrepareAsync(Info with { Id = new string('B', 64) }, pdf, 1, default);
         using var changedImage = changed.Image;
         Assert.NotEqual(imageB.Id, changedImage.Id);
+    }
+
+    [Fact]
+    public async Task OcrAndVisualEncodingShareOnePageAndALaterReadRecoversFromAnInvalidPage()
+    {
+        using var original = new MemoryStream(CreatePdf(), writable: false);
+        using var renderer = new AttachmentPdfPageReader.RenderSession(original);
+        original.Position = 7;
+        var bitmap = await renderer.GetBitmapAsync(1, default);
+        Assert.Same(bitmap, await renderer.GetBitmapAsync(1, default));
+        var first = await renderer.PrepareAsync(Info, 1, default);
+        using var firstImage = first.Image;
+        Assert.Equal(1, renderer.PageRenderCount);
+        Assert.Equal(7, original.Position);
+
+        var invalid = await Assert.ThrowsAsync<AttachmentReadException>(() => renderer.PrepareAsync(Info, 3, default));
+        Assert.Equal("invalid_file_page", invalid.Code);
+        var second = await renderer.PrepareAsync(Info, 2, default);
+        using var secondImage = second.Image;
+        Assert.Equal(1, renderer.DocumentOpenCount);
+        Assert.Equal(2, renderer.PageRenderCount);
+        Assert.NotEqual(firstImage.Sha256, secondImage.Sha256);
+    }
+
+    [Fact]
+    public async Task AcademicPdfPreservesPhysicalPageOrderWithOneDocumentAndOneRenderPerPage()
+    {
+        var builder = new PdfDocumentBuilder();
+        var font = builder.AddStandard14Font(Standard14Font.Helvetica);
+        builder.AddPage(PageSize.A4).AddText("Synthetic embedded text", 30, new PdfPoint(40, 700), font);
+        builder.AddPage(PageSize.A4);
+        builder.AddPage(PageSize.A4);
+        using var original = new MemoryStream(builder.Build(), writable: false);
+        using var renderer = new AttachmentPdfPageReader.RenderSession(original);
+        var images = new List<HarnessImageAsset>();
+        try
+        {
+            var parsed = await new LocalAttachmentParser().ParseAcademicPdfAsync(renderer, Info, images, long.MaxValue, default);
+            Assert.Equal("Synthetic embedded text", parsed.Units[0].Text.Trim());
+            Assert.Equal(new[] { "第 1 页", "第 2 页 · OCR", "第 3 页 · OCR" }, parsed.Units.Select(unit => unit.Locator));
+            Assert.True(parsed.HasUnreadVisuals);
+            Assert.Equal(3, images.Count);
+            for (var number = 1; number <= images.Count; number++)
+                Assert.Contains($"{number} / 3", images[number - 1].Notice, StringComparison.Ordinal);
+            Assert.Equal(1, renderer.DocumentOpenCount);
+            Assert.Equal(3, renderer.PageRenderCount);
+        }
+        finally
+        {
+            foreach (var image in images) image.Dispose();
+        }
     }
 
     [Theory]

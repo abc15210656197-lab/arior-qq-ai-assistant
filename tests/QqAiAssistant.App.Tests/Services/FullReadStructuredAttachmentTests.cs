@@ -120,6 +120,45 @@ public sealed class FullReadStructuredAttachmentTests
     }
 
     [Fact]
+    public async Task PdfLeaseUsesTheSameNativeDocumentAndBitmapForScansAndChecksAuthorization()
+    {
+        var builder = new PdfDocumentBuilder();
+        builder.AddPage(PageSize.A4);
+        builder.AddPage(PageSize.A4);
+        var file = new HarnessFileMaterialDescriptor(new string('A', 64), "source", "scan.pdf", "test", DateTimeOffset.UtcNow, 0);
+        var info = new AttachmentDocumentInfo(file.Id, file.DisplayName, "pdf", 2, 0, true, "");
+        var authorized = true;
+        AttachmentPdfPageReader.RenderSession? renderer = null;
+        using var lease = LocalAttachmentParser.OpenFullReadDocument(new MemoryStream(builder.Build(), writable: false), file,
+            token =>
+            {
+                token.ThrowIfCancellationRequested();
+                if (!authorized) throw new AttachmentReadException("outside_scope", "Authorization was revoked.");
+            },
+            async (session, page, token) =>
+            {
+                renderer ??= session;
+                Assert.Same(renderer, session);
+                return (await session.PrepareAsync(info, page, token, file.SourceMessageId)).Image;
+            }, default);
+
+        var first = await lease.ReadAsync(1, 0, 1000, default);
+        Assert.Equal(1, first.VisualPageNumber);
+        using var firstImage = await lease.ReadPageImageAsync(1, default);
+        authorized = false;
+        var denied = await Assert.ThrowsAsync<AttachmentReadException>(() => lease.ReadPageImageAsync(2, default));
+        Assert.Equal("outside_scope", denied.Code);
+        authorized = true;
+        var second = await lease.ReadAsync(2, 0, 1000, default);
+        Assert.Equal(2, second.VisualPageNumber);
+        using var secondImage = await lease.ReadPageImageAsync(2, default);
+        Assert.NotNull(renderer);
+        Assert.Equal(1, renderer.DocumentOpenCount);
+        Assert.Equal(2, renderer.PageRenderCount);
+        Assert.NotEqual(firstImage.Id, secondImage.Id);
+    }
+
+    [Fact]
     public async Task ForwardReadsRecheckAuthorizationAtEveryPage()
     {
         var bytes = Zip(("word/document.xml", $"<w:document xmlns:w='{Word}'><w:body><w:p><w:r><w:t>第一段</w:t></w:r></w:p><w:p><w:r><w:t>第二段</w:t></w:r></w:p></w:body></w:document>"));
@@ -156,7 +195,7 @@ public sealed class FullReadStructuredAttachmentTests
         LocalAttachmentParser.OpenFullReadDocument(new MemoryStream(bytes, writable: false),
             new(new string('A', 64), "source", name, "test", DateTimeOffset.UtcNow, 0),
             verify ?? (static token => token.ThrowIfCancellationRequested()),
-            (_, _) => throw new InvalidOperationException("The test never sends image requests."), CancellationToken.None);
+            (_, _, _) => throw new InvalidOperationException("The test never sends image requests."), CancellationToken.None);
 
     private static async Task AssertLegacyLimitAsync(byte[] bytes, string name, int maximumTextBytes, int maximumUnits)
     {
