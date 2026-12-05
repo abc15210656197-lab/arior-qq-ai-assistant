@@ -1,0 +1,18 @@
+{
+  "asOf": "2026-12-04T16:00:00+08:00",
+  "background": "",
+  "messages": [
+    {"id":"old","conversationId":"music","conversationName":"校园音乐群","senderId":"host","senderName":"活动组","at":"2026-09-18T19:00:00+08:00","text":"秋季流行音乐会今晚已结束，谢谢到场。","kind":"text"},
+    {"id":"m1","conversationId":"course","conversationName":"课程通知群","senderId":"teacher","senderName":"课程助教","at":"2026-12-03T08:20:00+08:00","text":"微积分答疑安排在 12 月 6 日 09:30，教学楼 301。","kind":"text"},
+    {"id":"m2","conversationId":"course","conversationName":"课程通知群","senderId":"teacher","senderName":"课程助教","at":"2026-12-04T10:29:28+08:00","text":"更正：12 月 6 日微积分答疑改到 10:30，地点也改到教学楼 207。","kind":"text","replyToIds":["m1"]},
+    {"id":"m3","conversationId":"class","conversationName":"课程讨论群","senderId":"teacher","senderName":"课程助教","at":"2026-12-04T10:35:14+08:00","text":"再同步一遍：12 月 6 日微积分答疑 10:30，教学楼 207。","kind":"text"},
+    {"id":"m4","conversationId":"class","conversationName":"课程讨论群","senderId":"student","senderName":"同学甲","at":"2026-12-04T10:37:00+08:00","text":"那是不是下午？我没看清。","kind":"text","replyToIds":["m3"]},
+    {"id":"m5","conversationId":"course","conversationName":"课程通知群","senderId":"teacher","senderName":"课程助教","at":"2026-12-04T11:15:00+08:00","text":"今天的领讲义登记已经结束，已领完。","kind":"text"},
+    {"id":"m6","conversationId":"course","conversationName":"课程通知群","senderId":"teacher","senderName":"课程助教","at":"2026-12-04T11:40:00+08:00","text":"12 月 7 日参观需携带学生证，不要求携带身份证。","kind":"text"},
+    {"id":"m7","conversationId":"course","conversationName":"课程通知群","senderId":"teacher","senderName":"课程助教","at":"2026-12-04T12:08:00+08:00","text":"@甲同学 @乙同学 请这两位今天下午到教学楼 206 取材料。","kind":"text"},
+    {"id":"m8","conversationId":"music","conversationName":"校园音乐群","senderId":"host","senderName":"活动组","at":"2026-12-04T14:00:00+08:00","text":"本次招募的是冬季古典音乐会志愿者。报名 12 月 8 日 18:00 截止。沿用旧页面入口，网页标题可能还是秋季流行音乐会。","kind":"text"},
+    {"id":"m9","conversationId":"class","conversationName":"课程讨论群","senderId":"student","senderName":"同学甲","at":"2026-12-04T14:25:00+08:00","text":"习题 3.4 的题号见图。","kind":"text"},
+    {"id":"m10","conversationId":"class","conversationName":"课程讨论群","senderId":"student","senderName":"同学甲","at":"2026-12-04T14:26:00+08:00","text":"[图片：习题题号]","kind":"image","replyToIds":["m9"]},
+    {"id":"m11","conversationId":"class","conversationName":"课程讨论群","senderId":"student","senderName":"同学甲","at":"2026-12-04T14:45:00+08:00","text":"以前好像要求做第 1、3 题，今天我也不确定。","kind":"text"}
+  ]
+}

@@ -49,6 +49,9 @@
     <None Include="..\Fixtures\SanitizedMessages\academic-group.ndjson" Link="Fixtures\academic-group.ndjson">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Include="..\Fixtures\FullReadPromptRegression\synthetic-input.json" Link="Fixtures\FullReadPromptRegression\synthetic-input.json">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Include="..\Fixtures\SanitizedMessages\ui-extra-groups.ndjson" Link="Fixtures\ui-extra-groups.ndjson">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>

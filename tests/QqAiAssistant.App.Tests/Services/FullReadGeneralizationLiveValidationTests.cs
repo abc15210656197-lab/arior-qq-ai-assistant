@@ -40,6 +40,37 @@ public sealed class FullReadGeneralizationLiveValidationTests(ITestOutputHelper 
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
     };
 
+    [Fact]
+    public void PromptRegressionMaterialCanBePlannedOfflineWithEverySourceAndReply()
+    {
+        var inputPath = Path.Combine(AppContext.BaseDirectory, "Fixtures", "FullReadPromptRegression", "synthetic-input.json");
+        var fixture = JsonSerializer.Deserialize<SyntheticInput>(File.ReadAllBytes(inputPath), JsonOptions)
+            ?? throw new InvalidDataException("The prompt regression input must contain one JSON object.");
+        var material = CaptureMaterial(fixture);
+        var manager = new ActiveQueryScopeManager();
+        var scope = new QueryScope(material.Messages.Select(message => message.GroupId),
+            material.Messages.Min(message => message.ServerTimestampUtc), fixture.AsOf.AddTicks(1));
+        var proposal = manager.Propose(scope);
+        var active = manager.Apply(proposal, manager.Confirm(proposal));
+        var store = new SyntheticStore(material.Messages);
+        var planner = new FullReadPlanner(manager, store, timeProvider: new FixedTimeProvider(fixture.AsOf));
+
+        var plan = planner.Build(active.Generation, "总结", workspaceMemory: fixture.Background);
+
+        Assert.Equal(12, plan.MessageCount);
+        Assert.Equal(3, material.Messages.Select(message => message.GroupId).Distinct().Count());
+        var evidence = Assert.Single(plan.Batches).Evidence.ToDictionary(item => item.MessageId);
+        Assert.Equal(material.Mapping.Select(item => item.CanonicalId).Order(), evidence.Keys.Order());
+        foreach (var item in material.Mapping)
+        {
+            Assert.Equal(item.ConversationId, evidence[item.CanonicalId].Metadata?.GroupId);
+            Assert.Equal(item.ReplyToCanonicalIds, evidence[item.CanonicalId].ReplyToMessageIds);
+        }
+        Assert.Single(material.Mapping, item => item.Kind == "image");
+        Assert.Equal(1, store.ScopedReads);
+        Assert.Equal(0, store.UnscopedReads);
+    }
+
     [FullReadGeneralizationLiveValidationFact]
     public async Task IndependentSummaryAndOpenItemsCompleteStructurallyOnSyntheticMaterial()
     {
