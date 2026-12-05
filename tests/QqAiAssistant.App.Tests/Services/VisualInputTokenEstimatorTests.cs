@@ -8,6 +8,7 @@ namespace QqAiAssistant.App.Tests.Services;
 public sealed class VisualInputTokenEstimatorTests
 {
     private const string Terra = "gpt-6.1-terra";
+    private const string Luna = "gpt-6-luna";
 
     [Theory]
     [InlineData(1, 1, 66)]
@@ -23,6 +24,17 @@ public sealed class VisualInputTokenEstimatorTests
         Assert.Equal(expected, VisualInputTokenEstimator.ForCodex(image, Terra));
     }
 
+    [Theory]
+    [InlineData(512, 512, 474)]
+    [InlineData(2048, 512, 1511)]
+    [InlineData(2048, 2048, 5658)]
+    [InlineData(2049, 2048, 32768)]
+    public void LunaUsesTheFullPreparedImageGridWithHeadroom(int width, int height, long expected)
+    {
+        using var image = Image(1, width, height);
+        Assert.Equal(expected, VisualInputTokenEstimator.ForCodex(image, Luna));
+    }
+
     [Fact]
     public void UnknownModelMalformedImageAndCustomCostKeepTheirOriginalAllowance()
     {
@@ -33,32 +45,36 @@ public sealed class VisualInputTokenEstimatorTests
         Assert.Equal(32768, VisualInputTokenEstimator.ForCodex(image, "unknown-model"));
         Assert.Equal(32768, VisualInputTokenEstimator.ForCodex(malformed, Terra));
         Assert.Equal(71, VisualInputTokenEstimator.ForCodex(custom, Terra));
+        Assert.Equal(32768, VisualInputTokenEstimator.ForCodex(malformed, Luna));
+        Assert.Equal(71, VisualInputTokenEstimator.ForCodex(custom, Luna));
     }
 
-    [Fact]
-    public void PlannerWirePreflightAndUsageAuditUseTheSameVisualEstimate()
+    [Theory]
+    [InlineData(Terra, 664)]
+    [InlineData(Luna, 803)]
+    public void PlannerWirePreflightAndUsageAuditUseTheSameVisualEstimate(string model, long expectedTokens)
     {
         using var image = Image(1, 800, 640);
         var client = new CodexCliAiClient().WithFullReadImageLookup(_ => image);
-        var request = new AiRequest(Terra, "总结", [new(image.SourceEvidenceId, "图片"), new("other-source", "文字")])
+        var request = new AiRequest(model, "总结", [new(image.SourceEvidenceId, "图片"), new("other-source", "文字")])
         {
             FullReadResponse = FullReadResponseKind.Findings
         };
 
         var visualBudget = (ILocalAiVisualBudget)client;
-        Assert.True(visualBudget.TryGetVisualWeight(image.SourceEvidenceId, out var bytes, out var tokens, Terra));
+        Assert.True(visualBudget.TryGetVisualWeight(image.SourceEvidenceId, out var bytes, out var tokens, model));
         Assert.Equal(image.EncodedByteCount, bytes);
-        Assert.Equal(664, tokens);
-        Assert.False(visualBudget.TryGetVisualWeight("other-source", out _, out _, Terra));
+        Assert.Equal(expectedTokens, tokens);
+        Assert.False(visualBudget.TryGetVisualWeight("other-source", out _, out _, model));
         Assert.Same(image, Assert.Single(client.ImagesFor(request)));
 
         var prepared = CodexCliAiClient.Prepare(request, [image]);
         var wire = ((ILocalAiTokenBudget)client).GetWireInputUtf8Bytes(request);
-        var audit = TokenAuditEvents.Measure(request, wire, images: [image], directCodexModel: Terra);
+        var audit = TokenAuditEvents.Measure(request, wire, images: [image], directCodexModel: model);
         Assert.Equal(wire, prepared.InputBytes);
         Assert.Equal(wire + tokens, client.GetInputUtf8ByteUpperBound(request));
         Assert.Equal(tokens + RequestTokenEstimator.CodexCliBasePromptTokenReserve +
-            RequestTokenEstimator.EstimateFullReadSendTextTokens(prepared.Prompt, client.UsesCalibratedFullReadEstimate(Terra)),
+            RequestTokenEstimator.EstimateFullReadSendTextTokens(prepared.Prompt, client.UsesCalibratedFullReadEstimate(model)),
             client.GetInputTokenUpperBound(request));
         Assert.Equal(tokens, audit.ImagesTokenUpperBound);
         Assert.Equal(bytes, audit.ImagesEncodedBytes);

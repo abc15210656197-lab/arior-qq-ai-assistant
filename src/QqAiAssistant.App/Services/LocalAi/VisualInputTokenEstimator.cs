@@ -6,12 +6,15 @@ namespace QqAiAssistant.App.Services.LocalAi;
 
 internal static class VisualInputTokenEstimator
 {
-    private const string TerraModelId = "gpt-6.1-terra";
-    private const int CodexImageFramingReserve = 64;
-
     internal static long ForCodex(HarnessImageAsset image, string? modelId)
     {
-        if (modelId != TerraModelId || image.MimeType != "image/jpeg" ||
+        var (patchCostPercent, framingReserve) = modelId switch
+        {
+            "gpt-6.1-terra" => (120, 64),
+            "gpt-6-luna" => (135, 128),
+            _ => (0, 0)
+        };
+        if (patchCostPercent == 0 || image.MimeType != "image/jpeg" ||
             image.InputTokenUpperBound != AttachmentImageReader.InputTokenUpperBound)
             return image.InputTokenUpperBound;
 
@@ -24,11 +27,10 @@ internal static class VisualInputTokenEstimator
         if (width > AttachmentImageReader.MaximumDimension || height > AttachmentImageReader.MaximumDimension)
             return image.InputTokenUpperBound;
 
-        // The published 32 px grid and 1.2 multiplier for the earlier Terra model
-        // also fit sampled Terra turn usage with room for Codex image framing.
         // Count the entire prepared JPEG grid without assuming any later resize.
+        // Luna's multiplier includes headroom over direct Codex measurements on synthetic JPEGs.
         var patches = (long)((width + 31) / 32) * ((height + 31) / 32);
-        return (6 * patches + 4) / 5 + CodexImageFramingReserve;
+        return (patchCostPercent * patches + 99) / 100 + framingReserve;
     }
 
     internal static bool TryReadJpegDimensions(ReadOnlySpan<byte> jpeg, out int width, out int height)

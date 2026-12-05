@@ -125,6 +125,58 @@ public sealed class FullReadOptimizationTests
     }
 
     [Fact]
+    public void LunaDoesNotSplitAGroupOnlyBecauseImagesUsedTheFixedFallback()
+    {
+        const string group = "group-with-photos";
+        var scopes = new ActiveQueryScopeManager();
+        var proposal = scopes.Propose(new QueryScope([group], Start, Start.AddDays(1)));
+        var scope = scopes.Apply(proposal, scopes.Confirm(proposal));
+        var text = string.Concat(Enumerable.Repeat("本次活动需要在指定时间携带纸质材料到校办理。", 40));
+        var messages = Enumerable.Range(0, 178)
+            .Select(index => Message(group, $"m{index}", text, Start.AddSeconds(index))).ToArray();
+        var images = Enumerable.Range(0, 18).Select(index =>
+        {
+            var id = index.ToString("X64", CultureInfo.InvariantCulture);
+            return new HarnessImageAsset(id, $"attachment_{id}_1", "image/jpeg", new byte[128],
+                QqAiAssistant.App.Services.Attachments.AttachmentImageReader.InputTokenUpperBound)
+            {
+                PixelWidth = 2048,
+                PixelHeight = 2048
+            };
+        }).ToArray();
+        try
+        {
+            var attachments = images.Select((image, index) =>
+                new AiEvidence(image.SourceEvidenceId, "[图片]", $"图片 {index + 1}")
+                {
+                    FullReadAnchorMessageId = messages[index * 9].MessageId
+                }).ToArray();
+            var client = new CodexCliAiClient().WithImages(images);
+            var planner = new FullReadPlanner(scopes, new FullStore(messages), stableMaterialPacking: true)
+                .WithVisualBudget(client);
+            var wideBudget = new WidePlanningBudget();
+            var fallback = planner.WithTokenBudget(wideBudget, "uncalibrated-model")
+                .Build(scope.Generation, "总结", attachmentEvidence: attachments);
+            var calibrated = planner.WithTokenBudget(wideBudget, "gpt-6-luna")
+                .Build(scope.Generation, "总结", attachmentEvidence: attachments);
+
+            Assert.True(fallback.Batches.Count > 1);
+            Assert.True(fallback.Batches[0].CutReason.HasFlag(FullReadCutReason.InputTokens));
+            var batch = Assert.Single(calibrated.Batches);
+            Assert.Equal(messages.Select(message => message.MessageId),
+                batch.Evidence.Where(evidence => evidence.FullReadAnchorMessageId is null)
+                    .Select(evidence => evidence.MessageId));
+            Assert.Equal(attachments.Select(attachment => attachment.MessageId),
+                batch.Evidence.Where(evidence => evidence.FullReadAnchorMessageId is not null)
+                    .Select(evidence => evidence.MessageId));
+        }
+        finally
+        {
+            foreach (var image in images) image.Dispose();
+        }
+    }
+
+    [Fact]
     public void CodexUsesTheModelsEffectiveBudgetAndSplitsSafelyPastCeiling()
     {
         var manager = new ActiveQueryScopeManager();
