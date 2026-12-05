@@ -54,11 +54,16 @@ public static partial class FullReadFindings
     /// </summary>
     public static FullReadFindingBatch Parse(string json, IReadOnlyList<AiEvidence> evidence,
         IReadOnlySet<string> readMedia, ref int nextId, bool rejectDuplicateCitations = false) =>
-        ParseCore(json, evidence, readMedia, ref nextId, rejectDuplicateCitations: rejectDuplicateCitations);
+        ParseCore(json, evidence, readMedia, ref nextId, out _, rejectDuplicateCitations: rejectDuplicateCitations);
+
+    // Initial extraction can retain independently grounded rows after a citation or row fails.
+    internal static FullReadFindingBatch ParseExtraction(string json, IReadOnlyList<AiEvidence> evidence,
+        IReadOnlySet<string> readMedia, ref int nextId, out int omittedFindings) =>
+        ParseCore(json, evidence, readMedia, ref nextId, out omittedFindings, tolerateInvalidRows: true);
 
     private static FullReadFindingBatch ParseCore(string json, IReadOnlyList<AiEvidence> evidence,
-        IReadOnlySet<string> readMedia, ref int nextId, bool allowOnlyOverlapQuotes = false,
-        IReadOnlySet<int>? incompleteRepairs = null, bool rejectDuplicateCitations = false)
+        IReadOnlySet<string> readMedia, ref int nextId, out int omittedFindings, bool tolerateInvalidRows = false,
+        bool rejectDuplicateCitations = false)
     {
         ArgumentNullException.ThrowIfNull(evidence);
         ArgumentNullException.ThrowIfNull(readMedia);
@@ -68,29 +73,35 @@ public static partial class FullReadFindings
             () => InvalidFindings(FindingsFailure.Schema));
         var rows = ReadArray(root["findings"], () => InvalidFindings(FindingsFailure.Schema));
         var fragments = QuoteFragments(evidence);
-        var responsibilities = allowOnlyOverlapQuotes ? null : ResponsibilitySources(evidence);
-        var batchMedia = responsibilities is null ? readMedia : ResponsibilityMedia(readMedia, responsibilities);
+        var responsibilities = ResponsibilitySources(evidence);
+        var batchMedia = ResponsibilityMedia(readMedia, responsibilities);
         var findings = new List<FullReadFinding>(rows.GetArrayLength());
         var idsByRow = new string?[rows.GetArrayLength()];
         var allocatedId = nextId;
         var findingIndex = 0;
+        omittedFindings = 0;
         foreach (var row in rows.EnumerateArray())
         {
             findingIndex++;
-            var incompleteRepair = incompleteRepairs?.Contains(findingIndex) == true;
-            var (text, sourceRows) = ReadFindingRow(row, findingIndex, allowEmptySources: incompleteRepair);
-            var sources = ReadFindingSources(sourceRows, text, findingIndex, fragments, batchMedia,
-                rejectDuplicateCitations);
-            if (responsibilities is not null && !HasResponsibilitySource(sources, responsibilities))
+            string text;
+            IReadOnlyList<FullReadFindingSource> sources;
+            bool omittedQuotes;
+            try
             {
-                // An unsuccessful repair can remove this finding’s only responsibility citation.
-                // Keep the other grounded findings and their original section ordering.
-                if (incompleteRepair) continue;
-                throw InvalidFindings(FindingsFailure.OverlapOnly, findingIndex);
+                (text, var sourceRows) = ReadFindingRow(row, findingIndex);
+                (sources, omittedQuotes) = ReadFindingSources(sourceRows, findingIndex, fragments, batchMedia,
+                    rejectDuplicateCitations, tolerateInvalidRows);
+                if (!HasResponsibilitySource(sources, responsibilities))
+                    throw InvalidFindings(FindingsFailure.OverlapOnly, findingIndex);
+            }
+            catch (LocalAiException exception) when (tolerateInvalidRows && exception.Code == "full_read_invalid_findings")
+            {
+                omittedFindings++;
+                continue;
             }
             if (allocatedId == int.MaxValue) throw InvalidFindings(FindingsFailure.IdAllocation, findingIndex);
             var id = "f" + (++allocatedId).ToString("D6", CultureInfo.InvariantCulture);
-            findings.Add(new(id, text, sources) { HasUnverifiedQuotes = incompleteRepair });
+            findings.Add(new(id, text, sources) { HasUnverifiedQuotes = omittedQuotes });
             idsByRow[findingIndex - 1] = id;
         }
         IReadOnlyList<FullReadFindingSection> proposed = [];
@@ -134,7 +145,7 @@ public static partial class FullReadFindings
             ? responsibilities[source.MessageId].Any(item => item.Text.Contains(quote, StringComparison.Ordinal))
             : responsibilities.Contains(source.MessageId));
 
-    private static (string Text, JsonElement Sources) ReadFindingRow(JsonElement row, int findingIndex, bool allowEmptySources = false)
+    private static (string Text, JsonElement Sources) ReadFindingRow(JsonElement row, int findingIndex)
     {
         var fields = ReadObject(row, ["text", "sources"], ["text", "sources"],
             () => InvalidFindings(FindingsFailure.Schema, findingIndex));
@@ -142,59 +153,66 @@ public static partial class FullReadFindings
         if (text.Contains("[message_id:", StringComparison.OrdinalIgnoreCase))
             throw InvalidFindings(FindingsFailure.EmbeddedCitation, findingIndex);
         var sources = ReadArray(fields["sources"], () => InvalidFindings(FindingsFailure.Schema, findingIndex));
-        if (!allowEmptySources && sources.GetArrayLength() == 0) throw InvalidFindings(FindingsFailure.EmptySources, findingIndex);
+        if (sources.GetArrayLength() == 0) throw InvalidFindings(FindingsFailure.EmptySources, findingIndex);
         return (text, sources);
     }
 
-    private static IReadOnlyList<FullReadFindingSource> ReadFindingSources(JsonElement sourceRows, string text,
+    private static (IReadOnlyList<FullReadFindingSource> Sources, bool OmittedQuotes) ReadFindingSources(JsonElement sourceRows,
         int findingIndex, IReadOnlyDictionary<string, string[]> fragments, IReadOnlySet<string> readMedia,
-        bool rejectDuplicateCitations, List<FullReadQuoteRepairTarget>? repairTargets = null)
+        bool rejectDuplicateCitations, bool omitInvalidSources)
     {
         var sources = new List<FullReadFindingSource>(sourceRows.GetArrayLength());
         var sourceIndex = 0;
+        var omittedQuotes = false;
         foreach (var sourceRow in sourceRows.EnumerateArray())
         {
             sourceIndex++;
-            var sourceFields = ReadObject(sourceRow, ["message_id", "quote"], ["message_id", "quote"],
-                () => InvalidFindings(FindingsFailure.Schema, findingIndex, sourceIndex));
-            var messageId = ReadFindingText(sourceFields["message_id"], multiline: false,
-                FindingsFailure.EmptySourceId, findingIndex, sourceIndex);
-            if (messageId.IndexOfAny(['[', ']']) >= 0)
-                throw InvalidFindings(FindingsFailure.SourceIdFormat, findingIndex, sourceIndex);
-            if (!fragments.ContainsKey(messageId) && !readMedia.Contains(messageId))
-                throw InvalidFindings(FindingsFailure.UnknownSource, findingIndex, sourceIndex);
-            string? quote;
-            if (sourceFields["quote"].ValueKind == JsonValueKind.Null)
+            FullReadFindingSource source;
+            try
             {
-                // A delivered image/file can be supported by the tool result rather than a text
-                // quotation. A placeholder or a merely offered attachment is not delivered media.
-                if (!readMedia.Contains(messageId))
-                    throw InvalidFindings(FindingsFailure.UnreadMedia, findingIndex, sourceIndex);
-                quote = null;
+                source = ReadFindingSource(sourceRow, findingIndex, sourceIndex, fragments, readMedia);
             }
-            else
+            catch (LocalAiException exception) when (omitInvalidSources && exception.Code == "full_read_invalid_findings")
             {
-                var proposedQuote = ReadFindingText(sourceFields["quote"], multiline: true,
-                    FindingsFailure.EmptyQuote, findingIndex, sourceIndex);
-                quote = fragments.TryGetValue(messageId, out var parts) ? FindOriginalQuote(parts, proposedQuote) : null;
-                if (quote is null)
-                {
-                    if (repairTargets is null || parts is null)
-                        throw InvalidFindings(FindingsFailure.QuoteMismatch, findingIndex, sourceIndex);
-                    repairTargets.Add(new(FormattableString.Invariant($"r{findingIndex}s{sourceIndex}"),
-                        findingIndex, sourceIndex, messageId, text, proposedQuote));
-                    // Collect untrusted repair context only. An invalid quote is never returned
-                    // as a validated source, and this mode never constructs accepted findings.
-                    continue;
-                }
+                omittedQuotes = true;
+                continue;
             }
-            var source = new FullReadFindingSource(messageId, quote);
             if (!sources.Contains(source))
                 sources.Add(source);
             else if (rejectDuplicateCitations)
                 throw InvalidFindings(FindingsFailure.DuplicateCitation, findingIndex, sourceIndex);
         }
-        return sources;
+        return (sources, omittedQuotes);
+    }
+
+    private static FullReadFindingSource ReadFindingSource(JsonElement sourceRow, int findingIndex, int sourceIndex,
+        IReadOnlyDictionary<string, string[]> fragments, IReadOnlySet<string> readMedia)
+    {
+        var sourceFields = ReadObject(sourceRow, ["message_id", "quote"], ["message_id", "quote"],
+            () => InvalidFindings(FindingsFailure.Schema, findingIndex, sourceIndex));
+        var messageId = ReadFindingText(sourceFields["message_id"], multiline: false,
+            FindingsFailure.EmptySourceId, findingIndex, sourceIndex);
+        if (messageId.IndexOfAny(['[', ']']) >= 0)
+            throw InvalidFindings(FindingsFailure.SourceIdFormat, findingIndex, sourceIndex);
+        var deliveredMedia = readMedia.Contains(messageId);
+        if (!fragments.TryGetValue(messageId, out var parts) && !deliveredMedia)
+            throw InvalidFindings(FindingsFailure.UnknownSource, findingIndex, sourceIndex);
+
+        var quoteValue = sourceFields["quote"];
+        if (quoteValue.ValueKind == JsonValueKind.Null)
+        {
+            // Only media actually delivered to this batch may use a null quote.
+            if (!deliveredMedia)
+                throw InvalidFindings(FindingsFailure.UnreadMedia, findingIndex, sourceIndex);
+            return new(messageId, null);
+        }
+
+        var proposedQuote = ReadFindingText(quoteValue, multiline: true, FindingsFailure.EmptyQuote,
+            findingIndex, sourceIndex);
+        var quote = parts is null ? null : FindOriginalQuote(parts, proposedQuote);
+        if (quote is null)
+            throw InvalidFindings(FindingsFailure.QuoteMismatch, findingIndex, sourceIndex);
+        return new(messageId, quote);
     }
 
     private static string? FindOriginalQuote(string[] fragments, string quote)
@@ -259,7 +277,7 @@ public static partial class FullReadFindings
         var suffix = string.Concat(finding.Sources.Select(source => source.MessageId)
             .Distinct(StringComparer.Ordinal).Select(id => " [message_id:" + id + "]"));
         var result = new StringBuilder();
-        if (finding.HasUnverifiedQuotes) result.Append("**待核对 · 部分引文未核实**\n");
+        if (finding.HasUnverifiedQuotes) result.Append("**部分引文未能对应原文**\n");
         var text = finding.Text;
         var start = 0;
         while (start < text.Length)

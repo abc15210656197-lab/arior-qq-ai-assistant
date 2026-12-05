@@ -327,7 +327,6 @@ public partial class App
                 configuration.Preferences.ChatAcademicImportModel, save: null);
             viewModel.ConfigureDisplayName(configuration.Preferences.DisplayName, _ => { });
             viewModel.QuestionPlacement = primary.QuestionPlacement;
-            viewModel.FullReadQuoteHandling = primary.FullReadQuoteHandling;
             viewModel.AttachmentAiReading = primary.AttachmentAiReading;
             viewModel.ConfigureWorkspaceMemory(configuration.MemoryDocument.Read);
             if (_academicWorkflow is { } workflow) viewModel.ConfigureChatAcademicContext(workflow);

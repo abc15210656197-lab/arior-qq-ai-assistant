@@ -16,11 +16,12 @@ public sealed class FullReadFormattingCitationTests
         AiEvidence[] evidence = [new("source", "另一段独立文字。"), new("source", original)];
         var nextId = 0;
 
-        var finding = Assert.Single(FullReadFindings.Parse(reply, evidence, NoMedia, ref nextId).Findings);
+        var finding = Assert.Single(FullReadFindings.ParseExtraction(reply, evidence, NoMedia, ref nextId, out var omitted).Findings);
 
         Assert.Equal("地点已公布", finding.Text);
         Assert.Equal(original, Assert.Single(finding.Sources).Quote);
-        Assert.Null(FullReadFindings.PrepareQuoteRepair(reply, evidence, NoMedia));
+        Assert.Equal(0, omitted);
+        Assert.False(finding.HasUnverifiedQuotes);
     }
 
     [Theory]
@@ -35,7 +36,8 @@ public sealed class FullReadFormattingCitationTests
         var reply = Reply(quote);
 
         Assert.Throws<LocalAiException>(() => FullReadFindings.Parse(reply, evidence, NoMedia, ref nextId));
-        Assert.NotNull(FullReadFindings.PrepareQuoteRepair(reply, evidence, NoMedia));
+        Assert.Empty(FullReadFindings.ParseExtraction(reply, evidence, NoMedia, ref nextId, out var omitted).Findings);
+        Assert.Equal(1, omitted);
         Assert.Equal(0, nextId);
     }
 

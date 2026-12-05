@@ -56,15 +56,15 @@ public sealed class FullReadRetryTests
     }
 
     [Theory]
-    [InlineData("full_read_timeout", false)]
-    [InlineData("full_read_invalid_findings", true)]
+    [InlineData("full_read_timeout")]
+    [InlineData("full_read_invalid_findings")]
     public async Task StreamingRetryAttemptsAnUnconfirmedSiblingAndRejectsAChangedEarlierBatch(
-        string failureCode, bool rejectDuplicateCitations)
+        string failureCode)
     {
         var (generation, planner, store) = TestArchive();
         using var retry = new FullReadAiService.RetryCheckpoint(generation, AskedAt);
         var client = new CodexCliAiClient();
-        await AddConfirmedBatchesAsync(planner, client, retry, includeSecond: false, rejectDuplicateCitations);
+        await AddConfirmedBatchesAsync(planner, client, retry, includeSecond: false);
         Assert.True(retry.RetainForRetry());
         Assert.True(retry.TryBeginRetry(generation));
         var connecting = new List<int>();
@@ -77,7 +77,7 @@ public sealed class FullReadRetryTests
 
         var failure = await Assert.ThrowsAsync<AiQuestionBudgetException>(() =>
             service.AnswerStreamingAsync(generation, TestModel, TestQuestion, progress, CancellationToken.None,
-                budgetSettings: TestBudget, reasoningEffort: "medium", retry: retry, rejectDuplicateCitations: rejectDuplicateCitations));
+                budgetSettings: TestBudget, reasoningEffort: "medium", retry: retry));
         Assert.Equal(failureCode, failure.Code);
         Assert.Equal(2, Assert.Single(connecting));
 
@@ -87,7 +87,7 @@ public sealed class FullReadRetryTests
         Assert.True(retry.TryBeginRetry(generation));
         await Assert.ThrowsAsync<AiQuestionBudgetException>(() =>
             service.AnswerStreamingAsync(generation, TestModel, TestQuestion, progress, CancellationToken.None,
-                budgetSettings: TestBudget, reasoningEffort: "medium", retry: retry, rejectDuplicateCitations: rejectDuplicateCitations));
+                budgetSettings: TestBudget, reasoningEffort: "medium", retry: retry));
         Assert.Equal(1, Assert.Single(connecting));
     }
 
@@ -100,7 +100,7 @@ public sealed class FullReadRetryTests
         var firstDraft = new FullReadFindingBatch([new("f1", "来周三开会", [new("msg1", "周三开会")])], []);
         var secondDraft = new FullReadFindingBatch([new("f1", "老师发来图片", [new("img1", null)])], []);
         string[] delivered = ["img1"];
-        retry.Save("first", firstDraft, 0, []);
+        retry.Save("first", firstDraft, []);
         Assert.Null(retry.Find("first"));
         Assert.True(retry.RetainForRetry());
         Assert.False(retry.TryBeginRetry(Guid.NewGuid()));
@@ -110,14 +110,13 @@ public sealed class FullReadRetryTests
         Assert.Equal(saidAt, retry.QuestionTime);
         Assert.Same(firstDraft, retry.Find("first")!.Draft);
         Assert.Null(retry.Find("failed"));
-        retry.Save("second", secondDraft, 1, delivered);
+        retry.Save("second", secondDraft, delivered);
         delivered[0] = "different";
         Assert.Null(retry.Find("second"));
         Assert.True(retry.RetainForRetry());
         Assert.True(retry.TryBeginRetry(generation));
         var saved = Assert.IsType<FullReadAiService.ConfirmedRead>(retry.Find("second"));
         Assert.Same(secondDraft, saved.Draft);
-        Assert.Equal(1, saved.CorrectedQuotes);
         Assert.Equal("img1", Assert.Single(saved.DeliveredVisualSources));
 
         retry.Dispose();
@@ -132,8 +131,8 @@ public sealed class FullReadRetryTests
         using var retry = new FullReadAiService.RetryCheckpoint(generation, DateTimeOffset.UtcNow);
         var small = new FullReadFindingBatch([], []);
         var large = new FullReadFindingBatch([new("f1", new string('字', 2_000_000), [new("msg1", "字")])], []);
-        retry.Save("first", small, 0, []);
-        retry.Save("large", large, 0, []);
+        retry.Save("first", small, []);
+        retry.Save("large", large, []);
 
         Assert.True(retry.RetainForRetry());
         Assert.True(retry.TryBeginRetry(generation));
@@ -168,8 +167,6 @@ public sealed class FullReadRetryTests
         Assert.NotEqual(key, Identity(request with { ReasoningEffort = "high" }, original));
         Assert.NotEqual(key, Identity(request with { MaximumOutputTokens = 4096 }, original));
         Assert.NotEqual(key, Identity(request, original, new(5000)));
-        Assert.NotEqual(key, FullReadAiService.ComputeRetryIdentity(request, null, [original], CancellationToken.None,
-            rejectDuplicateCitations: true));
         Assert.NotEqual(key, Identity(request with { Evidence = [message with { Text = "周四开会" }, image] }, original));
         Assert.NotEqual(key, Identity(request with { Evidence = [message, image with { FullReadAnchorMessageId = "msg2" }] }, original));
 
@@ -194,7 +191,7 @@ public sealed class FullReadRetryTests
     }
 
     private static async Task AddConfirmedBatchesAsync(FullReadPlanner planner, CodexCliAiClient client,
-        FullReadAiService.RetryCheckpoint retry, bool includeSecond, bool rejectDuplicateCitations = false)
+        FullReadAiService.RetryCheckpoint retry, bool includeSecond)
     {
         var plan = await planner.WithTokenBudget(client, TestModel).BuildStreamingAsync(retry.ScopeGeneration, TestQuestion,
             (_, _) => AsyncEnumerable.Empty<AiEvidence>(), AddBatch, questionTime: AskedAt);
@@ -221,8 +218,8 @@ public sealed class FullReadRetryTests
                     { text = "周三开会", sources = new[] { new { message_id = source.MessageId, quote = "周三开会" } } } } })
                 : """{"findings":[]}""";
             var number = 0;
-            var draft = FullReadFindings.Parse(reply, batch.Evidence, new HashSet<string>(), ref number, rejectDuplicateCitations);
-            retry.Save(FullReadAiService.ComputeRetryIdentity(request, TestBudget, [], token, rejectDuplicateCitations), draft, 0, []);
+            var draft = FullReadFindings.Parse(reply, batch.Evidence, new HashSet<string>(), ref number);
+            retry.Save(FullReadAiService.ComputeRetryIdentity(request, TestBudget, [], token), draft, []);
             return ValueTask.CompletedTask;
         }
     }

@@ -666,22 +666,24 @@ public sealed class FullReadAiServiceTests
     [InlineData("invented")]
     [InlineData(" full_read_summary_000001")]
     [InlineData("full_read_summary_000001")]
-    public async Task InventedSourceIdRejectsTheEntireBatch(string sourceId)
+    public async Task InventedSourceIdProducesAnExplicitLocalOmission(string sourceId)
     {
         var fixture = Create([Message("one", "课程")]);
         var client = new RecordingClient(_ => Findings(new FindingSpec("结论。", [(sourceId, "课程")])));
         var progress = new List<FullReadProgress>();
 
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add)));
+        var result = await new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add));
 
-        Assert.Equal("full_read_invalid_findings", error.Code);
+        Assert.Empty(result.SourceEvidence);
+        Assert.Contains("缺少可确认的原文依据", result.Completion.Answer);
+        Assert.DoesNotContain("结论。", result.Completion.Answer);
         Assert.Single(client.Requests);
-        Assert.DoesNotContain(progress, item => item.Stage == "complete");
+        Assert.Contains(progress, item => item.Stage == "complete");
     }
 
     [Fact]
-    public async Task ASourceLessFindingRejectsTheBatchEvenWhenAnotherFindingHasAnOriginalCitation()
+    public async Task ASourceLessFindingIsOmittedWhileTheSourcedFindingAndUsageArePreserved()
     {
         var notice = Message("one", "周五开放");
         var fixture = Create([notice]);
@@ -690,16 +692,16 @@ public sealed class FullReadAiServiceTests
             Finding("周五开放。", notice)) with { Usage = usage });
 
         var progress = new List<FullReadProgress>();
-        var error = await Assert.ThrowsAsync<AiQuestionBudgetException>(() =>
-            new FullReadAiService(client, fixture.Planner).AnswerAsync(
+        var result = await new FullReadAiService(client, fixture.Planner).AnswerAsync(
             fixture.Active.Generation, Model, "总结",
-            new InlineProgress(progress.Add), budgetSettings: new AiQuestionBudgetSettings()));
+            new InlineProgress(progress.Add), budgetSettings: new AiQuestionBudgetSettings());
 
-        Assert.Equal("full_read_invalid_findings", error.Code);
-        Assert.Equal(1, error.BudgetStatus.StartedRequests);
-        Assert.Equal(usage, error.BudgetStatus.ActualUsage);
+        Assert.Equal(1, result.BudgetStatus!.StartedRequests);
+        Assert.Equal(usage, result.BudgetStatus.ActualUsage);
+        Assert.Contains("周五开放", result.Completion.Answer);
+        Assert.DoesNotContain("可能需预约", result.Completion.Answer);
         Assert.True(FullReadReviewTestReply.IsExtraction(Assert.Single(client.Requests)));
-        Assert.DoesNotContain(progress, item => item.Stage == "complete");
+        Assert.Contains(progress, item => item.Stage == "complete");
     }
 
     [Fact]
@@ -738,10 +740,11 @@ public sealed class FullReadAiServiceTests
         var client = new RecordingClient(_ => Findings(new FindingSpec("缺少原文", []),
             new FindingSpec("不在范围内的来源", [("outside-scope", "周五开放")])));
 
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结"));
+        var result = await new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结");
 
-        Assert.Equal("full_read_invalid_findings", error.Code);
+        Assert.Empty(result.SourceEvidence);
+        Assert.Contains("有 2 项缺少可确认的出处或格式无效", result.Notice);
         Assert.Single(client.Requests);
     }
 
@@ -751,11 +754,12 @@ public sealed class FullReadAiServiceTests
         var fixture = Create([Message("one", "课程")]);
         var client = new RecordingClient(request => Findings(Finding("[message_id:invented]", OwnedEvidence(request).First())));
 
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结"));
+        var result = await new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结");
 
         // The model never said "nothing found"; presenting that as a complete read would be a fabricated conclusion.
-        Assert.Equal("full_read_invalid_findings", error.Code);
+        Assert.Contains("缺少可确认的原文依据", result.Completion.Answer);
+        Assert.DoesNotContain("invented", result.Completion.Answer);
         Assert.Single(client.Requests);
     }
 
@@ -777,17 +781,25 @@ public sealed class FullReadAiServiceTests
     {
         var messages = Enumerable.Range(0, 30).Select(index => Message(index.ToString(), new string('a', 1800), index)).ToArray();
         var fixture = Create(messages, 26_000);
-        var client = new RecordingClient(_ => Findings(Finding("发现。", messages[^1])));
+        var first = true;
+        var client = new RecordingClient(request =>
+        {
+            if (request.FullReadResponse != FullReadResponseKind.Findings) return ForRequest(request);
+            if (!first) return Findings();
+            first = false;
+            return Findings(Finding("发现。", messages[^1]));
+        });
         var progress = new List<FullReadProgress>();
 
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add)));
+        var result = await new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add));
 
         // A source in the full selection is still unavailable until its own batch is actually read.
-        var firstBatch = Assert.Single(client.Requests);
+        var firstBatch = client.Requests[0];
         Assert.DoesNotContain(firstBatch.Evidence, item => item.MessageId == messages[^1].MessageId);
-        Assert.Equal("full_read_invalid_findings", error.Code);
-        Assert.DoesNotContain(progress, item => item.Stage == "complete");
+        Assert.Empty(result.SourceEvidence);
+        Assert.Contains("缺少可确认的原文依据", result.Completion.Answer);
+        Assert.Contains(progress, item => item.Stage == "complete");
     }
 
     [Fact]
@@ -1666,75 +1678,16 @@ public sealed class FullReadAiServiceTests
     [Theory]
     [InlineData("citation_unknown")]
     [InlineData("citation_format_invalid")]
-    public async Task TransientCitationRejectionRetriesThatSingleSegmentOnceWithoutFailingParallelSiblings(string transientCode)
-    {
-        var messages = Enumerable.Range(0, 12)
-            .Select(index => Message($"m{index}", $"notice-{index}:" + new string('a', 1800), index))
-            .ToArray();
-        var fixture = Create(messages, 26_000);
-        var failedSegmentOnce = 0;
-        var targetCalls = 0;
-        var siblingCalls = 0;
-        var retriedBatchTargetId = messages[^1].MessageId;
-        var client = new CitationRetryConcurrentClient(request =>
-        {
-            if (request.FullReadResponse == FullReadResponseKind.Arrangement) return Arrangement(request);
-            if (request.IsEvidenceReview) return FullReadReviewTestReply.NoChanges(request);
-            if (request.Evidence.Any(item => item.MessageId == retriedBatchTargetId))
-            {
-                Interlocked.Increment(ref targetCalls);
-                if (Interlocked.Exchange(ref failedSegmentOnce, 1) == 0)
-                    throw new LocalAiException(transientCode, "transient model citation hiccup");
-            }
-            else
-            {
-                Interlocked.Increment(ref siblingCalls);
-            }
-            return Findings(OwnedEvidence(request).Select(item => Finding($"要点-{item.MessageId}。", item)).ToArray());
-        });
-        var progress = new List<FullReadProgress>();
-
-        var result = await new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结", new InlineProgress(progress.Add));
-
-        Assert.Equal(1, failedSegmentOnce);
-        Assert.Equal(2, targetCalls);
-        Assert.True(result.PlannedBatchCount >= 2, $"Expected multiple batches, got {result.PlannedBatchCount}.");
-        Assert.Equal(result.PlannedBatchCount - 1, siblingCalls);
-        Assert.Contains(progress, item => item.Stage == "retrying_citation");
-        Assert.Contains($"要点-{retriedBatchTargetId}。", result.Completion.Answer, StringComparison.Ordinal);
-        Assert.Equal(messages.Length, result.ProcessedMessages);
-    }
-
-    [Fact]
-    public async Task RepeatedCitationRejectionStopsAfterExactlyOneSegmentRetry()
+    public async Task ATransportCitationRejectionDoesNotResendTheBatch(string code)
     {
         var fixture = Create([Message("one", "课程")]);
-        var client = new RecordingClient(_ => throw new LocalAiException("citation_format_invalid", "bad format"));
+        var client = new RecordingClient(_ => throw new LocalAiException(code, "bad format"));
 
         var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
             .AnswerAsync(fixture.Active.Generation, Model, "总结"));
 
-        Assert.Equal("full_read_citation_format_invalid", error.Code);
-        Assert.Equal(2, client.Requests.Count);
-    }
-
-    private sealed class CitationRetryConcurrentClient(Func<AiRequest, AiCompletion> handler)
-        : ILocalAiClient, IConcurrentLocalAiClient
-    {
-        private readonly Lock _gate = new();
-        public List<AiRequest> Requests { get; } = [];
-        public int MaxConcurrentTurns => 3;
-
-        public Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<AiModel>>([new AiModel(Model)]);
-
-        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            lock (_gate) Requests.Add(request);
-            return Task.FromResult(handler(request));
-        }
+        Assert.Equal("full_read_" + code, error.Code);
+        Assert.Single(client.Requests);
     }
 
     private sealed class VisualBudgetTestClient : ILocalAiClient, ILocalAiVisualBudget, IConcurrentLocalAiClient

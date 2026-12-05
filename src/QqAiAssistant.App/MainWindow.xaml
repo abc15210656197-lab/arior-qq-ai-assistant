@@ -3072,7 +3072,7 @@
                 <TextBlock Text="每题累计 token（0 表示不限）" Style="{StaticResource Caption}" Margin="0,0,0,7"/>
                 <WrapPanel><TextBox Text="{Binding AiBudgetLimitText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="150" HorizontalAlignment="Left" AutomationProperties.Name="单题累计 token 安全上限，0 表示不限"/><Button Content="保存" Command="{Binding SaveAiBudgetPreferenceCommand}" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" MinHeight="34"/></WrapPanel>
                 <TextBlock Text="{Binding AiBudgetPreferenceStatus}" Style="{StaticResource Caption}" Margin="0,9,0,5"/>
-                <TextBlock Text="主对话的分批阅读、自动核对和汇总共用额度。发送前预留输入和输出用量，额度不足时停止本题的后续请求。" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+                <TextBlock Text="主对话的分批阅读和汇总共用额度。发送前预留输入和输出用量，额度不足时停止本题的后续请求。" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
               </StackPanel>
             </Expander>
             <TextBlock Text="AI 附件读取" Style="{StaticResource SettingsHeading}" Margin="0,18,0,6"/>
@@ -3106,22 +3106,6 @@
               <ComboBoxItem Content="后置 · 提问在群聊文字材料之后"/>
             </ComboBox>
             <TextBlock Text="{Binding QuestionPlacement.SaveError}" Foreground="{StaticResource WarningBrush}"
-                       AutomationProperties.LiveSetting="Polite" Margin="0,4,0,0">
-              <TextBlock.Style>
-                <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
-                  <Style.Triggers>
-                    <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
-                  </Style.Triggers>
-                </Style>
-              </TextBlock.Style>
-            </TextBlock>
-            <TextBlock Text="全量总结遇到重复引文时" Style="{StaticResource SettingsHeading}" Margin="0,18,0,6"/>
-            <ComboBox AutomationProperties.Name="全量总结遇到重复引文时" HorizontalAlignment="Left"
-                      IsEnabled="{Binding CanChangeAiProvider}" SelectedIndex="{Binding FullReadQuoteHandling.SelectedIndex, Mode=TwoWay}">
-              <ComboBoxItem Content="合并，继续总结（默认）"/>
-              <ComboBoxItem Content="停止并提示"/>
-            </ComboBox>
-            <TextBlock Text="{Binding FullReadQuoteHandling.SaveError}" Foreground="{StaticResource WarningBrush}"
                        AutomationProperties.LiveSetting="Polite" Margin="0,4,0,0">
               <TextBlock.Style>
                 <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">

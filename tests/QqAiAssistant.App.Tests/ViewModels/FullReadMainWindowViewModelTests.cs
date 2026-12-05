@@ -111,18 +111,18 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
-    public async Task EvidenceConflictRetainsConfirmedReadsUntilExplicitRetry()
+    public async Task InvalidResultEnvelopeRetainsConfirmedReadsUntilExplicitRetry()
     {
         using var test = new Fixture();
         await PrepareAsync(test);
         var vm = test.ViewModel;
         var question = vm.AiQuestion;
         test.Client.CompletionHandler = (_, _) => Task.FromResult(new AiCompletion(
-            """{"findings":[{"text":"虚构的事实","sources":[{"message_id":"outside-scope","quote":"课程安排"}]}]}""",
+            """{"findings":{"text":"无效的完整回执"}}""",
             AiCompletionStatus.Completed, "stop"));
         await RunAsync(vm, vm.AskAiCommand);
         Assert.True(vm.HasLastAiFailure);
-        Assert.Contains("未知 source", vm.LastAiFailureMessage);
+        Assert.Contains("schema 结构不符", vm.LastAiFailureMessage);
         Assert.Empty(vm.ChatTurns);
         var firstRequest = Assert.Single(test.Client.Requests);
 
@@ -134,7 +134,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         var confirmed = FullReadFindings.Parse(CompletionFor(firstRequest).Answer, firstRequest.Evidence,
             new HashSet<string>(), ref nextId);
         const string confirmedKey = "confirmed-read";
-        checkpoint.Save(confirmedKey, confirmed, 0, []);
+        checkpoint.Save(confirmedKey, confirmed, []);
         const BindingFlags instancePrivate = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = typeof(MainWindowViewModel);
         var settings = type.GetMethod("FullReadRetrySettings", instancePrivate)!.Invoke(vm, null);
@@ -247,14 +247,13 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
-    public async Task ManualReviewCapturesTheCurrentDuplicateCitationSettingForEachAttempt()
+    public async Task ManualReviewMergesIdenticalCitations()
     {
         using var test = new Fixture();
         await PrepareAsync(test);
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
         var original = Assert.Single(test.ViewModel.ChatTurns);
 
-        test.ViewModel.FullReadQuoteHandling.SelectedIndex = 1;
         var requested = new TaskCompletionSource<AiRequest>(TaskCreationOptions.RunContinuationsAsynchronously);
         var reply = new TaskCompletionSource<AiCompletion>(TaskCreationOptions.RunContinuationsAsynchronously);
         test.Client.CompletionHandler = (request, _) =>
@@ -276,23 +275,14 @@ public sealed partial class FullReadMainWindowViewModelTests
             exclude = Array.Empty<object>(),
             placements = new[] { new { key = finding.Key, topic = finding.Topic } }
         });
-        test.ViewModel.FullReadQuoteHandling.SelectedIndex = 0;
         reply.SetResult(new AiCompletion(response, AiCompletionStatus.Completed, "stop"));
         await firstReview;
-
-        var preserved = Assert.Single(test.ViewModel.ChatTurns);
-        Assert.False(preserved.IsReviewed);
-        Assert.Equal(original.Answer, preserved.Answer);
-        Assert.Contains("复核未完成", preserved.ReviewFeedback);
-        Assert.Same(original.ReviewSnapshot, preserved.ReviewSnapshot);
-
-        await test.ViewModel.ReviewAnswerAsync(preserved);
 
         var reviewed = Assert.Single(test.ViewModel.ChatTurns);
         Assert.True(reviewed.IsReviewed);
         Assert.Contains(revisedText, reviewed.Answer);
         Assert.Single(reviewed.Presentation.Citations);
-        Assert.Equal(2, test.Client.Requests.Count(item => item.IsEvidenceReview));
+        Assert.Single(test.Client.Requests, item => item.IsEvidenceReview);
         Assert.Equal(1, test.Store.FullReads);
     }
 
@@ -779,7 +769,7 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Fact]
-    public async Task InventedReferenceRejectsTheWholeFindingsBatchWithoutShowingAPartialAnswer()
+    public async Task InventedReferenceIsOmittedWithoutHidingOtherSourcedFindings()
     {
         using var test = new Fixture();
         await PrepareAsync(test);
@@ -787,7 +777,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         {
             findings = new[]
             {
-                new { text = "范围内真实发现也不能提前显示", sources = new[] {
+                new { text = "范围内有依据的发现", sources = new[] {
                     new { message_id = request.Evidence[0].MessageId, quote = request.Evidence[0].Text } } },
                 new { text = "无效来源的结论", sources = new[] {
                     new { message_id = "not-a-source", quote = request.Evidence[0].Text } } }
@@ -797,11 +787,11 @@ public sealed partial class FullReadMainWindowViewModelTests
 
         await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
 
-        Assert.Empty(test.ViewModel.AiAnswer);
-        Assert.Empty(test.ViewModel.AiCitations);
-        Assert.Contains("未知 source", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
-        Assert.Equal(test.ViewModel.AiEvidenceNotice, test.ViewModel.WorkspaceNoticeMessage);
-        Assert.Empty(test.ViewModel.ChatTurns);
+        Assert.Contains("范围内有依据的发现", test.ViewModel.AiAnswer, StringComparison.Ordinal);
+        Assert.DoesNotContain("无效来源的结论", test.ViewModel.AiAnswer, StringComparison.Ordinal);
+        Assert.NotEmpty(test.ViewModel.AiCitations);
+        Assert.Contains("有 1 项缺少可确认的出处或格式无效", test.ViewModel.AiEvidenceNotice, StringComparison.Ordinal);
+        Assert.Contains("已略过缺少有效出处", Assert.Single(test.ViewModel.ChatTurns).SourceWarning);
         Assert.Single(test.Client.Requests, FullReadReviewTestReply.IsExtraction);
         Assert.DoesNotContain(test.Client.Requests, request => request.IsEvidenceReview);
         Assert.Equal(1, test.Client.CompletionCalls);

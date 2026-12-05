@@ -70,11 +70,22 @@ public sealed record ChatTurnViewModel(string Question, string Answer, string Ci
         ? AiLoadingTrail.FormatElapsed(Elapsed)
         : string.Empty;
     public bool HasProcessingStepsElapsed => ProcessingStepsElapsedText.Length > 0;
-    public string SourceWarning => EvidenceNotice.Contains("处引用编号不属于本次材料", StringComparison.Ordinal)
-        ? "部分结论的出处未核实。请打开原文核对。"
-        : EvidenceNotice.Contains(ExamScheduleEvidence.UnverifiedDateNotice, StringComparison.Ordinal)
-            ? ExamScheduleEvidence.UnverifiedDateNotice
-            : string.Empty;
+    public string SourceWarning
+    {
+        get
+        {
+            var warnings = new List<string>();
+            if (EvidenceNotice.Contains("处引用编号不属于本次材料", StringComparison.Ordinal))
+                warnings.Add("部分结论的出处未核实。请打开原文核对。");
+            if (EvidenceNotice.Contains(ExamScheduleEvidence.UnverifiedDateNotice, StringComparison.Ordinal))
+                warnings.Add(ExamScheduleEvidence.UnverifiedDateNotice);
+            if (EvidenceNotice.Contains(FullReadAiService.OmittedFindingsNotice, StringComparison.Ordinal))
+                warnings.Add("已略过缺少有效出处的条目。");
+            if (EvidenceNotice.Contains(FullReadAiService.OmittedSourcesNotice, StringComparison.Ordinal))
+                warnings.Add("部分引文未能对应原文，已略过对应引用。");
+            return string.Join("\n", warnings);
+        }
+    }
     public bool HasSourceWarning => SourceWarning.Length > 0;
     public bool HasMediaReceipt => MediaReceipt is not null;
     public bool IsPublicWebAnswer => PublicWebSources is not null;

@@ -169,18 +169,20 @@ public sealed class AttachmentFullReadTests
     {
         var attachments = Enumerable.Range(1, 4).Select(index => Attachment("unit_" + index, new string('x', 7000))).ToArray();
         var fixture = Create([], 26_000);
-        var client = new Client(_ => Findings(attachments[^1]));
+        var client = new Client(request => request.Evidence.Any(item => item.MessageId == attachments[^1].MessageId)
+            ? Complete("""{"findings":[]}""") : Findings(attachments[^1]));
         var updates = new List<FullReadProgress>();
 
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, fixture.Planner)
-            .AnswerAsync(fixture.Active.Generation, Model, "总结", new ProgressSink(updates.Add), attachmentEvidence: attachments));
+        var result = await new FullReadAiService(client, fixture.Planner)
+            .AnswerAsync(fixture.Active.Generation, Model, "总结", new ProgressSink(updates.Add), attachmentEvidence: attachments);
 
         // A real selected attachment is still invalid as a source before this batch has read it.
-        var first = Assert.Single(client.Requests);
+        var first = client.Requests[0];
         Assert.True(FullReadReviewTestReply.IsExtraction(first));
         Assert.DoesNotContain(first.Evidence, item => item.MessageId == attachments[^1].MessageId);
-        Assert.Equal("full_read_invalid_findings", error.Code);
-        Assert.DoesNotContain(updates, update => update.Stage == "complete");
+        Assert.Empty(result.SourceEvidence);
+        Assert.Contains("缺少可确认的原文依据", result.Completion.Answer);
+        Assert.Contains(updates, update => update.Stage == "complete");
     }
 
     [Fact]

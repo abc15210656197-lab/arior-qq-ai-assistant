@@ -294,16 +294,31 @@ internal sealed class CitationAliasTransport
             var text = ExtractFindingsJson(completion.Answer);
             var root = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { MaxDepth = 24 }) as JsonObject;
             if (root?["findings"] is not JsonArray findings) throw Error("citation_format_invalid");
+            var allowInvalidRows = WireRequest.FullReadResponse == FullReadResponseKind.Findings && !WireRequest.IsQuoteRepair;
             foreach (var item in findings)
             {
                 if (item is not JsonObject finding || finding["sources"] is not JsonArray sources)
-                    throw Error("citation_format_invalid");
+                {
+                    if (!allowInvalidRows) throw Error("citation_format_invalid");
+                    continue;
+                }
                 foreach (var itemSource in sources)
                 {
-                    if (itemSource is not JsonObject source || source["message_id"] is not JsonValue value ||
-                        !value.TryGetValue<string>(out var id) || string.IsNullOrEmpty(id)) throw Error("citation_format_invalid");
+                    if (itemSource is not JsonObject source)
+                    {
+                        if (!allowInvalidRows) throw Error("citation_format_invalid");
+                        continue;
+                    }
+                    if (source["message_id"] is not JsonValue value || !value.TryGetValue<string>(out var id) ||
+                        string.IsNullOrEmpty(id))
+                    {
+                        if (!allowInvalidRows) throw Error("citation_format_invalid");
+                        source["message_id"] = null;
+                        continue;
+                    }
                     var restored = _aliasToSource.TryGetValue(id, out var mapped) ? mapped : _sourceIds.Contains(id) ? id : null;
-                    if (restored is null) throw Error("citation_unknown");
+                    if (restored is null && !allowInvalidRows) throw Error("citation_unknown");
+                    // A null ID lets extraction reject the row without forwarding an untrusted citation.
                     source["message_id"] = restored;
                 }
             }

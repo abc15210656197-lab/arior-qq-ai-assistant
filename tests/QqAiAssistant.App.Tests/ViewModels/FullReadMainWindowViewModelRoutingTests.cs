@@ -385,12 +385,8 @@ public sealed partial class FullReadMainWindowViewModelTests
         {
             ReadPhaseMs = 68_000,
             CriticalExtractionMs = 38_200,
-            CriticalQuoteRepairMs = 4_500,
-            CriticalReviewMs = 25_300,
             ArrangementMs = 11_400,
             ExtractionRequests = 4,
-            QuoteRepairRequests = 1,
-            ReviewRequests = 3,
             ArrangementRequests = 1,
             UsedParallelBatches = true
         };
@@ -401,7 +397,7 @@ public sealed partial class FullReadMainWindowViewModelTests
         Assert.NotNull(formatted);
         Assert.Contains("补查 0.1s(复用)", formatted!, StringComparison.Ordinal);
         Assert.Contains("媒体准备 1.5s", formatted!, StringComparison.Ordinal);
-        Assert.Contains("4段并发阅读 1分08秒（关键段：提取 38.2s · 引文修复(1次) 4.5s · 复核 25.3s）", formatted!, StringComparison.Ordinal);
+        Assert.Contains("4段并发阅读 1分08秒（关键段：提取 38.2s）", formatted!, StringComparison.Ordinal);
         Assert.Contains("编排 11.4s", formatted!, StringComparison.Ordinal);
         Assert.DoesNotContain("路由", formatted!, StringComparison.Ordinal);
 

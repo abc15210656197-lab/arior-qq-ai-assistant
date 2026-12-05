@@ -239,13 +239,14 @@ public sealed class AiConversationContextTests
             findings = new[] { new { text = "不能借历史扩权。", sources = new[] {
                 new { message_id = "history-only-id", quote = "本轮原文" } } } }
         }));
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => new FullReadAiService(client, planner)
+        var result = await new FullReadAiService(client, planner)
             .AnswerAsync(active.Generation, "gpt-test", "追问", conversationTurns:
-                [new("旧问题", "旧回答 [message_id:history-only-id]")]));
+                [new("旧问题", "旧回答 [message_id:history-only-id]")]);
         var request = Assert.Single(client.Requests);
         Assert.Equal("旧回答", Assert.Single(request.ConversationTurns).Answer);
-        // Structured findings reject the whole response if any source is outside this batch.
-        Assert.Equal("full_read_invalid_findings", error.Code);
+        Assert.Empty(result.SourceEvidence);
+        Assert.Contains("缺少可确认的原文依据", result.Completion.Answer);
+        Assert.DoesNotContain("history-only-id", result.Completion.Answer);
         Assert.True(FullReadReviewTestReply.IsExtraction(request));
         Assert.DoesNotContain(request.Evidence, item => item.MessageId == "history-only-id");
     }

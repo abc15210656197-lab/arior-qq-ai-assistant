@@ -44,8 +44,6 @@ public sealed record FullReadPreparationPreview(int MessageCount, int OriginalBa
           $"首轮已知输入保护量 {InputReservationTokens:N0}、输出预留 {OutputReservationTokens:N0}。" +
           (RequiresReduction ? "后续汇总的输入和请求数尚未知，会在每次发送前计入同一题预算。" : "预计无需额外汇总请求；若某段输出超出空间，会自动拆小重读再汇总，这些请求同样计入本题预算。") +
           (MayComposeNoFindingsAnswer ? "如果分段结束后没有发现，可能再调用一次模型组织答复，仍计入本题预算。" : "") +
-          "某段仅有逐字引文不匹配时，最多再核对一次原文，同样计入本题预算。" +
-          "符合原文出处漏填重试条件时，全题最多重做一次失败阶段。" +
           (TokenLimit is > 0 and var limit ? $"本题可选累计上限 {limit:N0} token。" : "本次未设置累计用量上限；仍按模型上下文分段与压缩。") +
           (MayExceedBudget ? "已知原文保护量可能超过预算；实际按逐次请求检查，不据此删除或抽样消息。" : "") +
           "保护量按模型可见 UTF-8 字节上界及每次 8,192 包装余量保守计算，不是精确分词或账单；缓存命中不打折。";
@@ -101,7 +99,6 @@ public sealed class PreparedFullReadAnswer
     internal FullReadPlan Plan { get; }
     internal AiQuestionBudgetLedger? Budget { get; }
     internal AiQuestionBudgetSettings? ReviewBudgetSettings { get; }
-    internal bool RejectDuplicateCitations { get; init; }
     public string ModelId { get; }
     public string? ReasoningEffort { get; }
     /// <summary>Optional scope-level append-only session reused across same-scope follow-up questions on single-batch scopes.</summary>

@@ -308,7 +308,6 @@ public sealed partial class MainWindowViewModel
             return;
         }
         var model = SelectedAiModel ?? string.Empty;
-        var rejectDuplicateCitations = StopOnDuplicateFullReadQuotes;
         // The advanced options decide whether chat recognizes recording requests, whether it follows the model's
         // judgement that a question is one, and whether "把群里说的……记下来" looks the content up first.
         var chatOptions = ReadChatAdvancedOptions();
@@ -943,9 +942,6 @@ public sealed partial class MainWindowViewModel
                                 "waiting_model" => "等待模型响应",
                                 "dispatched" when firstDispatch => "等待模型响应",
                                 "streaming" => "正在生成",
-                                "repairing_quote" => "核对逐字引文",
-                                "retrying_citation" => "重试引用校验",
-                                "retrying_empty_summary" => "追问空结果",
                                 "reducing" => "整理主题",
                                 "no_findings_answer" => "根据本题组织答复",
                                 "complete" => "整理最终回答",
@@ -954,7 +950,7 @@ public sealed partial class MainWindowViewModel
                             if (stage is not null && stage != AiStageLabel) SetAiStage(stage);
                             if (update.Stage == "loading") SetFullReadLocalStage("读取所选归档", AiLoadingStepKind.Read);
                             if (update.Stage == "preparing_batches") SetFullReadLocalStage("整理阅读材料", AiLoadingStepKind.Plan);
-                            if (update.Stage is "waiting_model" or "repairing_quote" or "reducing" or "no_findings_answer")
+                            if (update.Stage is "waiting_model" or "reducing" or "no_findings_answer")
                                 AiStreamingText = string.Empty;
                             else if (update.Stage == "streaming")
                                 AiStreamingText = Presentation.StreamingPreviewText.Format(update.PreviewText);
@@ -997,7 +993,7 @@ public sealed partial class MainWindowViewModel
                         prepareIndependentAttachments: scopedMedia is null ? null : scopedMedia.PrepareTrailingAsync,
                         prepareScopeAppendSession: AttachScopeSession,
                         beginMediaPrefetch: scopedMedia is null ? null : scopedMedia.BeginPrefetch,
-                        retry: fullReadAttempt?.Checkpoint, rejectDuplicateCitations: rejectDuplicateCitations);
+                        retry: fullReadAttempt?.Checkpoint);
                     full = await AwaitFullReadProgressAsync(answerTask, scopedMedia, harnessQuestion, codexMaterials,
                         preparedAttachmentCount, capturedAttachments, attachedEvidence, generation, operationVersion, token);
                 }
@@ -1308,9 +1304,6 @@ public sealed partial class MainWindowViewModel
         {
             var inner = new List<string>();
             if (fullTimings.ExtractionRequests > 0) inner.Add($"提取 {FormatMs(fullTimings.CriticalExtractionMs)}");
-            if (fullTimings.QuoteRepairRequests > 0)
-                inner.Add($"引文修复({fullTimings.QuoteRepairRequests}次) {FormatMs(fullTimings.CriticalQuoteRepairMs)}");
-            if (fullTimings.ReviewRequests > 0) inner.Add($"复核 {FormatMs(fullTimings.CriticalReviewMs)}");
             if (fullTimings.UsedParallelBatches && batchCount > 1)
             {
                 var detail = inner.Count > 0 ? $"（关键段：{string.Join(" · ", inner)}）" : "";

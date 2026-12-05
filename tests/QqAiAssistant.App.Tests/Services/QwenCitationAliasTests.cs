@@ -264,7 +264,7 @@ public sealed class QwenCitationAliasTests
     [Theory]
     [InlineData("以下是提取结果：\n```json\n{0}\n```\n请查收。")]
     [InlineData("提取完成：\n{0}\n（以上为全部要点）")]
-    public async Task FindingsJsonWrappedWithBriefProseRestoresExactAliasAndStillRejectsUnknownIds(string template)
+    public async Task FindingsJsonWrappedWithBriefProseRestoresExactAliasAndClearsUnknownIds(string template)
     {
         var request = Request("活动通知：周五下午三点开会。") with { FullReadResponse = FullReadResponseKind.Findings };
         var okHandler = new Handler((wire, _) =>
@@ -280,7 +280,7 @@ public sealed class QwenCitationAliasTests
         var restored = await okClient.CompleteAsync(request);
         Assert.Contains(NativeA, restored.Answer, StringComparison.Ordinal);
 
-        // Unknown alias inside wrapped JSON must still be rejected with citation_unknown.
+        // An unknown wire alias cannot become a clickable archive reference.
         var badHandler = new Handler((_, _) =>
         {
             var json = JsonSerializer.Serialize(new
@@ -290,8 +290,12 @@ public sealed class QwenCitationAliasTests
             return Answer(string.Format(template, json));
         });
         using var badClient = new QwenAiClient(() => FakeKey, badHandler);
-        var error = await Assert.ThrowsAsync<LocalAiException>(() => badClient.CompleteAsync(request));
-        Assert.Equal("citation_unknown", error.Code);
+        var unresolved = await badClient.CompleteAsync(request);
+        using var document = JsonDocument.Parse(unresolved.Answer);
+        Assert.Equal(JsonValueKind.Null,
+            document.RootElement.GetProperty("findings")[0].GetProperty("sources")[0].GetProperty("message_id").ValueKind);
+        Assert.DoesNotContain("q000000000000_99", unresolved.Answer, StringComparison.Ordinal);
+        Assert.Equal(1, badHandler.Calls);
     }
 
     [Fact]

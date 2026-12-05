@@ -59,7 +59,7 @@ public sealed partial class FullReadAiService
                 return _reads.TryGetValue(identity, out var entry) && entry.Attempt < _attempt ? entry.Read : null;
         }
 
-        internal void Save(string identity, FullReadFindingBatch draft, int correctedQuotes,
+        internal void Save(string identity, FullReadFindingBatch draft,
             IReadOnlyList<string> deliveredVisualSources)
         {
             long size = 256 + deliveredVisualSources.Sum(id => (long)id.Length + 24);
@@ -77,7 +77,7 @@ public sealed partial class FullReadAiService
                 if (_disposed || _reads.Count >= MaximumModelRequests ||
                     size > MaximumRetainedCharacters - _characters || _reads.ContainsKey(identity))
                     return;
-                _reads.Add(identity, (_attempt, new(draft, correctedQuotes, deliveredVisualSources.ToArray())));
+                _reads.Add(identity, (_attempt, new(draft, deliveredVisualSources.ToArray())));
                 _characters += size;
             }
         }
@@ -104,13 +104,13 @@ public sealed partial class FullReadAiService
         }
     }
 
-    internal sealed record ConfirmedRead(FullReadFindingBatch Draft, int CorrectedQuotes,
+    internal sealed record ConfirmedRead(FullReadFindingBatch Draft,
         IReadOnlyList<string> DeliveredVisualSources);
 
     private sealed record RetryReadIdentity(string Key, IReadOnlyList<HarnessImageAsset> Images);
 
     private RetryReadIdentity? IdentifyRetryRead(
-        AiRequest request, AiQuestionBudgetLedger? budget, CancellationToken token, bool rejectDuplicateCitations)
+        AiRequest request, AiQuestionBudgetLedger? budget, CancellationToken token)
     {
         // The on-demand material tools and a prior provider thread can supply extra inputs
         // beyond the sealed request. Only independent direct inputs have a closed identity.
@@ -121,7 +121,7 @@ public sealed partial class FullReadAiService
         try
         {
             var identity = ComputeRetryIdentity(ApplyBudget(request with { AppendSession = null }, budget),
-                budget?.Settings, images, token, rejectDuplicateCitations);
+                budget?.Settings, images, token);
             return new(identity, images);
         }
         catch (LocalAiException)
@@ -132,14 +132,13 @@ public sealed partial class FullReadAiService
     }
 
     internal static string ComputeRetryIdentity(AiRequest request, AiQuestionBudgetSettings? settings,
-        IReadOnlyList<HarnessImageAsset> images, CancellationToken token, bool rejectDuplicateCitations = false)
+        IReadOnlyList<HarnessImageAsset> images, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
         var turn = CodexCliAiClient.Prepare(request, images);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         Add(turn.ModelId);
         Add(turn.Effort);
-        Add(rejectDuplicateCitations ? "reject-duplicate-citations" : "merge-duplicate-citations");
         Add(turn.Prompt);
         Add(turn.OutputSchema?.Name);
         Add(turn.OutputSchema?.SchemaJson);

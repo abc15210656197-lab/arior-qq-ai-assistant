@@ -33,7 +33,6 @@ public sealed partial class MainWindowViewModel
             return;
         }
 
-        var rejectDuplicateCitations = StopOnDuplicateFullReadQuotes;
         using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Chat, "主对话 · 手动复核回答");
         IsAnswerReviewInProgress = true;
         var token = StartAiOperation(review: true);
@@ -59,7 +58,7 @@ public sealed partial class MainWindowViewModel
             FullReadAiResult result;
             try
             {
-                result = await snapshot.ReviewAsync(token, rejectDuplicateCitations);
+                result = await snapshot.ReviewAsync(token);
                 token.ThrowIfCancellationRequested();
                 if (!snapshot.IsScopeActive)
                 {

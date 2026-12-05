@@ -466,8 +466,6 @@ public partial class App : Application
         viewModel.ConfigureDisplayNamePersistence(clientPreferences.DisplayName, clientPreferences.SaveDisplayNameAsync);
         viewModel.QuestionPlacement = new(clientPreferences.QuestionAfterMaterials, clientPreferences.SaveQuestionAfterMaterialsAsync,
             () => clientPreferences.QuestionAfterMaterials);
-        viewModel.FullReadQuoteHandling = new(clientPreferences.StopOnDuplicateFullReadQuotes, clientPreferences.SaveStopOnDuplicateFullReadQuotesAsync,
-            () => clientPreferences.StopOnDuplicateFullReadQuotes);
         viewModel.AttachmentAiReading = new(clientPreferences);
         viewModel.ConfigureWorkspaceMemory(memoryDocument.Read);
         var academicCodex = new BackgroundLocalAiClient(directCodex, WaitForAllChatQuestionsAsync);

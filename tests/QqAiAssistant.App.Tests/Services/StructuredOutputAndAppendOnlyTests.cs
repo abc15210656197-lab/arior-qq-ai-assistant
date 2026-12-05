@@ -111,6 +111,34 @@ public sealed class StructuredOutputAndAppendOnlyTests
         Assert.Equal(2, restored.DroppedCitations);
     }
 
+    [Theory]
+    [InlineData("\"qffff_1\"")]
+    [InlineData("123")]
+    [InlineData("null")]
+    public void FindingsRestoreValidAliasesAlongsideInvalidSourceIds(string invalidId)
+    {
+        var request = new AiRequest(QwenAiDefaults.ModelId, "总结", [new("native-msg-1", "通知原文")])
+        {
+            FullReadResponse = FullReadResponseKind.Findings
+        };
+        var transport = CitationAliasTransport.Create(request, () => "a1b2");
+        var completion = new AiCompletion($$"""
+            {"findings":[
+              {"text":"有效","sources":[{"message_id":"qa1b2_1","quote":"通知原文"}]},
+              {"text":"无效","sources":[{"message_id":{{invalidId}},"quote":"通知原文"}]}
+            ]}
+            """, AiCompletionStatus.Completed, "stop");
+
+        using var document = JsonDocument.Parse(transport.Restore(completion).Answer);
+        var findings = document.RootElement.GetProperty("findings");
+        Assert.Equal("native-msg-1", findings[0].GetProperty("sources")[0].GetProperty("message_id").GetString());
+        Assert.Equal(JsonValueKind.Null, findings[1].GetProperty("sources")[0].GetProperty("message_id").ValueKind);
+
+        var review = CitationAliasTransport.Create(request with { FullReadResponse = FullReadResponseKind.EvidenceReview },
+            () => "a1b2");
+        Assert.Throws<LocalAiException>(() => review.Restore(completion));
+    }
+
     // -------------------------------------------------------------------------
     // Upgrade 2: Structured Outputs (3-tier policy, probing, caching, downgrade)
     // -------------------------------------------------------------------------
