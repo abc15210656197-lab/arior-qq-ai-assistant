@@ -107,12 +107,7 @@ public static class AnswerPresentationBuilder
                     if (!verified.TryGetValue(token.Id, out var source)) continue;
                     if (!citations.TryGetValue(token.Id, out var citation))
                     {
-                        citation = new PresentationCitation(citations.Count + 1, token.Id,
-                            SourceLabel(source), source.Text ?? string.Empty)
-                        {
-                            GroupId = source.Metadata?.GroupId,
-                            IsLocalAttachment = IsLocalAttachmentSource(source)
-                        };
+                        citation = CreateCitation(citations.Count + 1, source);
                         citations.Add(token.Id, citation);
                     }
                     if (seen.Add(token.Id)) { sectionSources.Add(source); sectionCitations.Add(citation); }
@@ -522,17 +517,35 @@ public static class AnswerPresentationBuilder
         return new CitationToken(string.Empty, end);
     }
 
-    private static string SourceLabel(AiEvidence source)
+    private static PresentationCitation CreateCitation(int number, AiEvidence source)
     {
-        if (IsLocalAttachmentSource(source))
-            return SafeLabel(source.SourceLabel, source.LocalAttachment?.DisplayName ?? "本地附件", source.MessageId);
-        if (source.Metadata is not { } metadata) return "已核实原文";
-        var group = SafeLabel(metadata.GroupDisplayName, "所选群聊", source.MessageId);
-        var sender = SafeLabel(metadata.SenderDisplayName, "群成员", source.MessageId);
-        string time;
-        try { time = metadata.ServerTimestampUtc.ToOffset(TimeSpan.FromHours(8)).ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture); }
-        catch (ArgumentOutOfRangeException) { time = "时间未提供"; }
-        return $"{group} · {sender} · {time}";
+        var isLocalAttachment = IsLocalAttachmentSource(source);
+        var label = "已核实原文";
+        string? conversationName = null;
+        string? senderName = null;
+        DateTimeOffset? sentAt = null;
+        if (isLocalAttachment)
+        {
+            label = SafeLabel(source.SourceLabel, source.LocalAttachment?.DisplayName ?? "本地附件", source.MessageId);
+        }
+        else if (source.Metadata is { } metadata)
+        {
+            conversationName = SafeLabel(metadata.GroupDisplayName, "所选群聊", source.MessageId);
+            senderName = SafeLabel(metadata.SenderDisplayName, "群成员", source.MessageId);
+            try { sentAt = metadata.ServerTimestampUtc.ToOffset(TimeSpan.FromHours(8)); }
+            catch (ArgumentOutOfRangeException) { }
+            var time = sentAt?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "时间未提供";
+            label = $"{conversationName} · {senderName} · {time}";
+        }
+
+        return new PresentationCitation(number, source.MessageId, label, source.Text ?? string.Empty)
+        {
+            GroupId = source.Metadata?.GroupId,
+            IsLocalAttachment = isLocalAttachment,
+            ConversationName = conversationName,
+            SenderName = senderName,
+            SentAt = sentAt
+        };
     }
 
     // Earlier saved turns have the verified attachment evidence ID but lack the new display metadata.

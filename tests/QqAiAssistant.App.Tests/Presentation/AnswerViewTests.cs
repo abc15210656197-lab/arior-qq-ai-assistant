@@ -30,7 +30,7 @@ public sealed class AnswerViewTests
         Assert.DoesNotContain("message_id", DisplayedText(view));
         var draftRuns = Descendants<RichTextBox>(view).SelectMany(box => box.Document.Blocks.OfType<Paragraph>())
             .SelectMany(paragraph => paragraph.Inlines);
-        Assert.Contains(draftRuns.OfType<Run>(), run => run.Text == "[1]" && run.Foreground is SolidColorBrush);
+        Assert.DoesNotContain(draftRuns.OfType<Run>(), run => run.Text == "[1]");
         Assert.Empty(draftRuns.OfType<Hyperlink>());
 
         view.UpdateStreamingDocument(AnswerPresentationBuilder.BuildStreaming(start + "| 时间 | 内容 |\n| --- | --- |\n| 上午 | 讨论 |"));
@@ -50,7 +50,8 @@ public sealed class AnswerViewTests
         var rich = Descendants<RichTextBox>(view).Single();
         var displayed = new TextRange(rich.Document.ContentStart, rich.Document.ContentEnd).Text;
         Assert.Contains("请带教材", displayed);
-        Assert.Contains("[1]", displayed);
+        Assert.DoesNotContain("[1]", displayed);
+        Assert.Contains("来源", displayed);
         Assert.DoesNotContain("**", displayed);
         Assert.DoesNotContain("message_id", displayed);
         Assert.DoesNotContain(NativeId, DisplayedText(view));
@@ -188,33 +189,52 @@ public sealed class AnswerViewTests
     });
 
     [Fact]
-    public void Citation_click_reveals_local_original_and_can_hide_it() => InSta(() =>
+    public void Paragraph_sources_expand_below_each_paragraph_and_deduplicate_only_within_it() => InSta(() =>
     {
-        var view = CreateView();
+        var evidence = new[] { new AiEvidence(NativeId, SourceText) }
+            .Concat(Enumerable.Range(1, 8)
+                .Select(index => new AiEvidence($"synthetic_source_{index}", $"合成原文 {index}。"))).ToArray();
+        var citationRun = string.Join(" ", evidence.Select(source => $"[message_id:{source.MessageId}]"));
+        var document = AnswerPresentationBuilder.Build(
+            $"- 活动安排：请提前到场。 {citationRun} [message_id:{NativeId}]\n\n" +
+            $"第二段。[message_id:{NativeId}]\n\n第三段没有引用。", evidence);
+        var view = new AnswerView(document);
         Layout(view);
-        var original = Descendants<TextBox>(view).Single(box => box.Text == SourceText);
-        var card = Ancestors<Border>(original).First(border => border.Child is StackPanel);
-        Assert.Equal(Visibility.Collapsed, card.Visibility);
-        // Inline [1] is already clickable in the body, so no redundant bottom [1] index bar is shown.
-        Assert.DoesNotContain(Descendants<Button>(view), button => Equals(button.Content, "[1]"));
-        Assert.DoesNotContain("原文依据", DisplayedText(view));
-        var inlineCitation = Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>()
-            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()).Single();
-        inlineCitation.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
-        Assert.Equal(Visibility.Visible, card.Visibility);
-        inlineCitation.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
-        Assert.Equal(Visibility.Collapsed, card.Visibility);
-        inlineCitation.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
-        Assert.Equal(Visibility.Visible, card.Visibility);
-        var close = Descendants<Button>(card).Single(button => Equals(button.Content, "收起"));
-        close.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Assert.Equal(Visibility.Collapsed, card.Visibility);
+        var flow = Descendants<RichTextBox>(view).Single().Document;
+        var paragraphs = flow.Blocks.OfType<Paragraph>().ToArray();
+        Assert.Equal(3, paragraphs.Length);
+        var first = SourceLink(paragraphs[0]);
+        var second = SourceLink(paragraphs[1]);
+        Assert.Empty(paragraphs[2].Inlines.OfType<Hyperlink>());
+        Assert.Empty(flow.Blocks.OfType<BlockUIContainer>());
+        Assert.Contains(paragraphs[0].Inlines.OfType<Run>(),
+            run => run.Text == "活动安排" && run.FontWeight == FontWeights.SemiBold);
+        Assert.DoesNotContain("[1]", DisplayedText(view));
+        Assert.DoesNotContain("[2]", DisplayedText(view));
+
+        first.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        var firstSources = Assert.IsType<BlockUIContainer>(paragraphs[0].NextBlock);
+        Assert.Same(paragraphs[1], firstSources.NextBlock);
+        Assert.Equal(evidence.Select(source => source.Text), Descendants<TextBox>(firstSources.Child).Select(box => box.Text));
+        Assert.Equal("收起来源", LinkText(first));
+        first.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        Assert.Equal("来源", LinkText(first));
+        Assert.Same(paragraphs[1], paragraphs[0].NextBlock);
+
+        second.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        var secondSources = Assert.IsType<BlockUIContainer>(paragraphs[1].NextBlock);
+        Assert.Same(paragraphs[2], secondSources.NextBlock);
+        Assert.Equal(SourceText, Assert.Single(Descendants<TextBox>(secondSources.Child)).Text);
     });
 
     [Fact]
-    public void Citation_with_inbox_navigation_opens_the_source_in_one_click() => InSta(() =>
+    public void Expanded_source_navigates_to_the_same_citation_in_the_inbox() => InSta(() =>
     {
-        var document = SampleDocument();
+        var document = AnswerPresentationBuilder.Build(
+            $"明天上课。[message_id:{NativeId}]",
+            [new AiEvidence(NativeId, SourceText,
+                Metadata: new AiSourceMetadata("合成通知群", "发布通知的同学",
+                    new DateTimeOffset(2026, 10, 19, 2, 0, 0, TimeSpan.Zero), []))]);
         PresentationCitation? opened = null;
         var view = new AnswerView(document, streaming: false, navigateSource: citation =>
         {
@@ -224,16 +244,20 @@ public sealed class AnswerViewTests
         Layout(view);
         Assert.DoesNotContain(Descendants<TextBox>(view), box => box.Text == SourceText);
         Assert.DoesNotContain(Descendants<Button>(view), button => Equals(button.Content, "[1]"));
-        var inlineCitation = Assert.Single(Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>()
-            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()));
-        inlineCitation.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
-        Assert.Equal(NativeId, opened?.MessageId);
+        var paragraph = Assert.Single(Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>());
+        var sources = ExpandSources(paragraph);
+        Assert.Null(opened);
+        Assert.Equal(SourceText, Assert.Single(Descendants<TextBox>(sources.Child)).Text);
+        Assert.Contains("合成通知群", DisplayedText(sources.Child));
+        Assert.Contains("发布通知的同学", DisplayedText(sources.Child));
+        ClickInbox(sources.Child);
+        Assert.Same(Assert.Single(document.Citations), opened);
     });
 
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void Local_attachment_citations_expand_the_excerpt_while_QQ_citations_navigate(bool hasAttachmentMetadata) => InSta(() =>
+    public void Paragraph_disclosure_shows_local_attachment_excerpt_and_QQ_inbox_action(bool hasAttachmentMetadata) => InSta(() =>
     {
         var documentId = new string('a', 64);
         var attachmentId = $"attachment_{documentId}_2";
@@ -252,18 +276,12 @@ public sealed class AnswerViewTests
             return Task.CompletedTask;
         });
         Layout(view);
-        var original = Assert.Single(Descendants<TextBox>(view), box => box.Text == excerpt);
-        var card = Ancestors<Border>(original).First(border => border.Child is StackPanel);
-        Assert.Equal(Visibility.Collapsed, card.Visibility);
-        Assert.DoesNotContain(Descendants<Button>(view), button => Equals(button.Content, "[1]") || Equals(button.Content, "[2]"));
-        var inlines = Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>()
-            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()).ToArray();
-        Assert.Equal(2, inlines.Length);
-        inlines[0].RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
-        Assert.Equal(Visibility.Visible, card.Visibility);
+        var paragraph = Assert.Single(Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>());
+        var sources = ExpandSources(paragraph);
+        Assert.Equal([excerpt, SourceText], Descendants<TextBox>(sources.Child).Select(box => box.Text));
         Assert.Null(opened);
 
-        inlines[1].RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        ClickInbox(sources.Child);
         Assert.Equal(NativeId, opened?.MessageId);
         if (hasAttachmentMetadata)
             Assert.Equal(documentId, Assert.Single(document.Sections.Single().Resources,
@@ -443,12 +461,8 @@ public sealed class AnswerViewTests
         Assert.Same(body, Descendants<RichTextBox>(view).Single());
         Assert.True(body.IsReadOnly);
         Assert.True(body.IsDocumentEnabled);
-        var original = Descendants<TextBox>(view).Single(box => box.Text == SourceText);
-        var card = Ancestors<Border>(original).First(border => border.Child is StackPanel);
-        var inlineCitation = body.Document.Blocks.OfType<Paragraph>()
-            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()).Single();
-        inlineCitation.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
-        Assert.Equal(Visibility.Visible, card.Visibility);
+        var sources = ExpandSources(Assert.Single(body.Document.Blocks.OfType<Paragraph>()));
+        Assert.Equal(SourceText, Assert.Single(Descendants<TextBox>(sources.Child)).Text);
     });
 
     [Fact]
@@ -463,8 +477,8 @@ public sealed class AnswerViewTests
             ]
         };
         var second = new PresentationSection("2. 校园生活提醒",
-            [new PresentationBlock([new PresentationInline("本图仅为合成示例，用于验证排版、原文编号和资料卡。", Bold: true)]),
-             new PresentationBlock([new PresentationInline("章节默认展开；点击编号可查看对应的群名、时间和原文。")], true)], [], []);
+            [new PresentationBlock([new PresentationInline("合成示例，展示段落、来源和资料卡。", Bold: true)]),
+             new PresentationBlock([new PresentationInline("点击段落末尾的来源可查看群名、时间和原文。")], true)], [], []);
         var title = new TextBlock
         {
             Text = "合成示例 · 阅读展示检查",
@@ -474,7 +488,8 @@ public sealed class AnswerViewTests
         };
         var stack = new StackPanel();
         stack.Children.Add(title);
-        stack.Children.Add(new AnswerView(document with { Sections = [section, second] }));
+        var view = new AnswerView(document with { Sections = [section, second] });
+        stack.Children.Add(view);
         var canvas = new Border
         {
             Background = Brushes.White,
@@ -484,6 +499,12 @@ public sealed class AnswerViewTests
         };
         canvas.Measure(new Size(760, double.PositiveInfinity));
         var height = Math.Max(650, (int)Math.Ceiling(canvas.DesiredSize.Height));
+        canvas.Arrange(new Rect(0, 0, 760, height));
+        canvas.UpdateLayout();
+        var body = Descendants<RichTextBox>(view).First();
+        ExpandSources(Assert.Single(body.Document.Blocks.OfType<Paragraph>()));
+        canvas.Measure(new Size(760, double.PositiveInfinity));
+        height = Math.Max(height, (int)Math.Ceiling(canvas.DesiredSize.Height));
         canvas.Arrange(new Rect(0, 0, 760, height));
         canvas.UpdateLayout();
         var bitmap = new RenderTargetBitmap(760, height, 96, 96, PixelFormats.Pbgra32);
@@ -517,17 +538,19 @@ public sealed class AnswerViewTests
         Assert.All(header.Cells, cell => Assert.All(((Paragraph)cell.Blocks.FirstBlock).Inlines.OfType<Run>(),
             run => Assert.Equal(FontWeights.SemiBold, run.FontWeight)));
         Assert.DoesNotContain("|", new TextRange(rich.Document.ContentStart, rich.Document.ContentEnd).Text);
-        // In-cell citations still open their original.
-        var cellLinks = table.RowGroups.Single().Rows.Skip(1).SelectMany(row => row.Cells)
-            .SelectMany(cell => ((Paragraph)cell.Blocks.FirstBlock).Inlines.OfType<Hyperlink>()).ToArray();
-        Assert.Equal(12, cellLinks.Length);
-        var original = Descendants<TextBox>(view).Single(box => box.Text == "合成原文 3");
-        var card = Ancestors<Border>(original).First(border => border.Child is StackPanel);
-        Assert.Equal(Visibility.Collapsed, card.Visibility);
-        cellLinks[2].RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
-        Assert.Equal(Visibility.Visible, card.Visibility);
-
-        // All 12 originals are already linked inline inside the table, so no redundant bottom index bar is rendered.
+        var rows = table.RowGroups.Single().Rows;
+        Assert.Equal(7, rows.Count);
+        var rowLinks = rows.Skip(1).Select(row => Assert.Single(row.Cells
+            .SelectMany(cell => ((Paragraph)cell.Blocks.FirstBlock).Inlines.OfType<Hyperlink>()))).ToArray();
+        Assert.All(rowLinks, link => Assert.Equal("来源", LinkText(link)));
+        rowLinks[1].RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        Assert.Equal(8, rows.Count);
+        var detailCell = Assert.Single(rows[3].Cells);
+        Assert.Equal(3, detailCell.ColumnSpan);
+        var sources = Assert.Single(detailCell.Blocks.OfType<BlockUIContainer>());
+        Assert.Equal(["合成原文 3", "合成原文 4"], Descendants<TextBox>(sources.Child).Select(box => box.Text));
+        rowLinks[1].RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        Assert.Equal(7, rows.Count);
         Assert.DoesNotContain(Descendants<Button>(view), button => button.Content is string text && text.StartsWith("原文依据", StringComparison.Ordinal));
 
         // Ten images become one summary line; six files show four compact cards and fold the rest.
@@ -616,12 +639,6 @@ public sealed class AnswerViewTests
         }
     }
 
-    private static IEnumerable<T> Ancestors<T>(DependencyObject child) where T : DependencyObject
-    {
-        for (var parent = VisualTreeHelper.GetParent(child); parent is not null; parent = VisualTreeHelper.GetParent(parent))
-            if (parent is T matched) yield return matched;
-    }
-
     private static bool ButtonHasText(Button button, string text) =>
         Descendants<TextBlock>(button).Any(block => block.Text == text);
 
@@ -629,9 +646,29 @@ public sealed class AnswerViewTests
     {
         var rich = Assert.Single(Descendants<RichTextBox>(root), box =>
             new TextRange(box.Document.ContentStart, box.Document.ContentEnd).Text.StartsWith(body, StringComparison.Ordinal));
-        var link = Assert.Single(rich.Document.Blocks.OfType<Paragraph>()
-            .SelectMany(paragraph => paragraph.Inlines.OfType<Hyperlink>()));
-        link.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        ClickInbox(ExpandSources(Assert.Single(rich.Document.Blocks.OfType<Paragraph>())).Child);
+    }
+
+    private static string LinkText(Hyperlink link) => new TextRange(link.ContentStart, link.ContentEnd).Text;
+
+    private static Hyperlink SourceLink(Paragraph paragraph)
+    {
+        var link = Assert.Single(paragraph.Inlines.OfType<Hyperlink>());
+        Assert.Equal("来源", LinkText(link));
+        return link;
+    }
+
+    private static BlockUIContainer ExpandSources(Paragraph paragraph)
+    {
+        SourceLink(paragraph).RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        return Assert.IsType<BlockUIContainer>(paragraph.NextBlock);
+    }
+
+    private static void ClickInbox(DependencyObject sources)
+    {
+        var button = Assert.Single(Descendants<Button>(sources), item =>
+            item.Content is string text && text.StartsWith("在收件查看", StringComparison.Ordinal));
+        button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
     }
 
     private static string DisplayedText(DependencyObject root) => string.Join("\n",

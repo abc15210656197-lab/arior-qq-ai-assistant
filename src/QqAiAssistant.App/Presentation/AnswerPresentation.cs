@@ -36,6 +36,9 @@ public sealed record PresentationCitation(int Number, string MessageId, string L
 {
     public string? GroupId { get; init; }
     public bool IsLocalAttachment { get; init; }
+    public string? ConversationName { get; init; }
+    public string? SenderName { get; init; }
+    public DateTimeOffset? SentAt { get; init; }
 }
 
 public sealed record PresentationResource(string Title, string? Url, string Kind, int CitationNumber)

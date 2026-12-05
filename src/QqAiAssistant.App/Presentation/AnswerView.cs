@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Globalization;
+using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -19,6 +21,9 @@ namespace QqAiAssistant.App.Presentation;
 /// </summary>
 public sealed class AnswerView : ContentControl
 {
+    private static readonly Regex BulletTopic = new(
+        """^[\p{L}\p{N}][\p{L}\p{N}（）() /·-]{1,15}?(?=[：:]|(?:主要)?包括|不少[：:]|里[，,]|有\s*[“「])""",
+        RegexOptions.CultureInvariant);
     private static readonly Brush Ink = FrozenBrush("#201A20");
     private static readonly Brush Muted = FrozenBrush("#776D78");
     private static readonly Brush Accent = FrozenBrush("#6A005E");
@@ -298,83 +303,48 @@ public sealed class AnswerView : ContentControl
     private FrameworkElement CreateSection(PresentationSection section)
     {
         var body = new StackPanel { Margin = new Thickness(0, 3, 0, 0) };
-        var sourceDetails = new StackPanel();
-        var cards = new Dictionary<int, Border>();
-        var distinct = section.Citations.DistinctBy(item => item.Number).ToArray();
-        foreach (var citation in distinct)
-        {
-            if (_navigateSource is not null && !citation.IsLocalAttachment) continue;
-            var detail = CreateSourceCard(citation);
-            cards.Add(citation.Number, detail);
-            sourceDetails.Children.Add(detail);
-        }
-
-        async void ToggleSource(int number)
-        {
-            if (cards.TryGetValue(number, out var card))
-            {
-                card.Visibility = card.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-                if (card.Visibility == Visibility.Visible)
-                    _ = card.Dispatcher.InvokeAsync(() => card.BringIntoView());
-                return;
-            }
-            if (_navigateSource is null || distinct.FirstOrDefault(citation => citation.Number == number) is not { } source) return;
-            try { await _navigateSource(source); }
-            catch (Exception) { _feedback.Text = "暂时无法打开收件会话，请重试。"; }
-        }
+        var sources = section.Citations.DistinctBy(citation => citation.Number).ToDictionary(citation => citation.Number);
+        var headingSources = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        body.Children.Add(headingSources);
 
         if (section.Blocks.Count > 0)
-            body.Children.Add(CreateBody(section.Blocks, ToggleSource));
+            body.Children.Add(CreateBody(section.Blocks, sources));
 
-        if (distinct.Length > 0)
+        if (!_streaming && sources.Count > 0)
         {
-            // Inline [n] hyperlinks in the heading/body already open each cited original directly.
-            // Only show fallback index chips for citations that did not appear inline.
             var inlineCited = CollectInlineCitationNumbers(section);
-            var unlinked = distinct.Where(citation => !inlineCited.Contains(citation.Number)).ToArray();
+            var unlinked = sources.Values.Where(citation => !inlineCited.Contains(citation.Number)).ToArray();
             if (unlinked.Length > 0)
             {
-                var chips = new WrapPanel();
-                foreach (var citation in unlinked)
-                {
-                    var number = citation.Number;
-                    var button = MakeChip($"[{number}]");
-                    button.ToolTip = citation.Label;
-                    AutomationProperties.SetName(button, $"查看原文 {number}：{citation.Label}");
-                    button.Click += (_, _) => ToggleSource(number);
-                    chips.Children.Add(button);
-                }
-                var references = new WrapPanel { Margin = new Thickness(0, 4, 0, 0) };
-                if (unlinked.Length <= FoldedCitationThreshold)
-                {
-                    var label = Caption("原文依据");
-                    label.VerticalAlignment = VerticalAlignment.Center;
-                    label.Margin = new Thickness(0, 0, 6, 4);
-                    references.Children.Add(label);
-                    references.Children.Add(chips);
-                    body.Children.Add(references);
-                }
-                else
-                {
-                    chips.Visibility = Visibility.Collapsed;
-                    chips.Margin = new Thickness(0, 4, 0, 0);
-                    var toggle = MakeChip($"原文依据 {unlinked.Length} 条 · 展开");
-                    toggle.Background = Brushes.Transparent;
-                    toggle.Click += (_, _) =>
-                    {
-                        chips.Visibility = chips.Visibility == Visibility.Visible ? Visibility.Collapsed : Visibility.Visible;
-                        toggle.Content = $"原文依据 {unlinked.Length} 条 · {(chips.Visibility == Visibility.Visible ? "收起" : "展开")}";
-                    };
-                    references.Children.Add(toggle);
-                    body.Children.Add(references);
-                    body.Children.Add(chips);
-                }
+                var entry = Caption(string.Empty);
+                entry.Margin = new Thickness(0, 0, 0, 4);
+                var details = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+                entry.Inlines.Add(CreateSourceLink(unlinked, panel => details.Content = panel));
+                body.Children.Add(entry);
+                body.Children.Add(details);
             }
-            if (cards.Count > 0) body.Children.Add(sourceDetails);
         }
 
         if (section.Resources.Count > 0)
-            body.Children.Add(CreateResources(section.Resources, ToggleSource));
+        {
+            var details = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+            body.Children.Add(CreateResources(section.Resources, OpenResourceSource));
+            body.Children.Add(details);
+
+            async void OpenResourceSource(int number)
+            {
+                if (!sources.TryGetValue(number, out var citation)) return;
+                if (CanNavigateSource(citation))
+                {
+                    await NavigateSourceAsync(citation);
+                    return;
+                }
+
+                details.Content = details.Tag is int shown && shown == number ? null : CreateSourceList([citation]);
+                details.Tag = details.Content is null ? null : number;
+                if (details.Content is FrameworkElement content) content.BringIntoView();
+            }
+        }
         if (!string.IsNullOrWhiteSpace(section.ResourceNotice))
         {
             var notice = Caption(section.ResourceNotice);
@@ -397,8 +367,6 @@ public sealed class AnswerView : ContentControl
             Foreground = Ink,
             Margin = new Thickness(0, 0, 4, 0)
         };
-        if (section.HeadingInlines is { } title) AddInlines(heading.Inlines, title, ToggleSource, bold: true);
-        else heading.Text = section.Heading;
         var expander = new Expander
         {
             Header = heading,
@@ -410,11 +378,22 @@ public sealed class AnswerView : ContentControl
             BorderBrush = Line,
             BorderThickness = new Thickness(0, 1, 0, 0)
         };
+        if (section.HeadingInlines is { } title)
+        {
+            AddInlines(heading.Inlines, title, bold: true);
+            AddSourceLink(heading.Inlines, InlineSources(title, sources), panel =>
+            {
+                headingSources.Content = panel;
+                if (panel is not null) expander.IsExpanded = true;
+            });
+        }
+        else heading.Text = section.Heading;
         AutomationProperties.SetName(expander, $"主题：{section.Heading}");
         return expander;
     }
 
-    private RichTextBox CreateBody(IReadOnlyList<PresentationBlock> blocks, Action<int> toggleSource)
+    private RichTextBox CreateBody(IReadOnlyList<PresentationBlock> blocks,
+        IReadOnlyDictionary<int, PresentationCitation> sources)
     {
         var document = new FlowDocument
         {
@@ -429,7 +408,7 @@ public sealed class AnswerView : ContentControl
         {
             if (block.TableRows is { Count: > 0 } rows)
             {
-                document.Blocks.Add(CreateTable(rows, block.TableHasHeader, toggleSource));
+                document.Blocks.Add(CreateTable(rows, block.TableHasHeader, sources));
                 continue;
             }
             var paragraph = new Paragraph { Margin = new Thickness(0, 0, 0, 8) };
@@ -439,7 +418,22 @@ public sealed class AnswerView : ContentControl
                 paragraph.TextIndent = -13;
                 paragraph.Inlines.Add(new Run("• ") { Foreground = Muted });
             }
-            AddInlines(paragraph.Inlines, block.Inlines, toggleSource);
+            AddInlines(paragraph.Inlines, block.Inlines, emphasizeTopic: block.IsBullet);
+            BlockUIContainer? details = null;
+            AddSourceLink(paragraph.Inlines, InlineSources(block.Inlines, sources), panel =>
+            {
+                if (panel is null)
+                {
+                    if (details is not null) document.Blocks.Remove(details);
+                    return;
+                }
+
+                details ??= new BlockUIContainer(panel)
+                {
+                    Margin = new Thickness(block.IsBullet ? 13 : 0, 0, 0, 2)
+                };
+                document.Blocks.InsertAfter(paragraph, details);
+            });
             document.Blocks.Add(paragraph);
         }
 
@@ -460,12 +454,37 @@ public sealed class AnswerView : ContentControl
         return richText;
     }
 
-    private void AddInlines(InlineCollection target, IReadOnlyList<PresentationInline> inlines, Action<int> toggleSource,
-        bool bold = false)
+    private void AddInlines(InlineCollection target, IReadOnlyList<PresentationInline> inlines,
+        bool bold = false, bool emphasizeTopic = false)
     {
-        foreach (var inline in inlines)
+        var lastReadingInline = inlines.Count - 1;
+        while (lastReadingInline >= 0 && (inlines[lastReadingInline].CitationNumber.HasValue ||
+               string.IsNullOrWhiteSpace(inlines[lastReadingInline].Text)))
+            lastReadingInline--;
+
+        for (var index = 0; index <= lastReadingInline; index++)
         {
-            var run = new Run(inline.Text)
+            var inline = inlines[index];
+            if (inline.CitationNumber.HasValue) continue;
+            if (index > 0 && index < lastReadingInline && string.IsNullOrWhiteSpace(inline.Text) &&
+                inlines[index - 1].CitationNumber.HasValue && inlines[index + 1].CitationNumber.HasValue) continue;
+            var content = index == lastReadingInline && lastReadingInline < inlines.Count - 1
+                ? inline.Text.TrimEnd() : inline.Text;
+            if (emphasizeTopic && content.Length > 0)
+            {
+                emphasizeTopic = false;
+                if (!inline.Bold && !inline.Code && inline.Url is null)
+                {
+                    var topic = BulletTopic.Match(content);
+                    if (topic.Success)
+                    {
+                        target.Add(new Run(topic.Value) { FontWeight = FontWeights.SemiBold });
+                        content = content[topic.Length..];
+                    }
+                }
+            }
+
+            var run = new Run(content)
             {
                 FontWeight = inline.Bold || bold ? FontWeights.SemiBold : FontWeights.Normal
             };
@@ -476,29 +495,7 @@ public sealed class AnswerView : ContentControl
                 run.Background = Soft;
             }
 
-            if (inline.CitationNumber is int number)
-            {
-                if (_streaming)
-                {
-                    run.Foreground = Accent;
-                    run.FontSize = 12;
-                    run.FontWeight = FontWeights.SemiBold;
-                    target.Add(run);
-                    continue;
-                }
-                var link = new Hyperlink(new Run($"[{number}]"))
-                {
-                    Foreground = Accent,
-                    TextDecorations = null,
-                    FontSize = 12,
-                    FontWeight = FontWeights.SemiBold,
-                    ToolTip = $"查看原文 {number}"
-                };
-                AutomationProperties.SetName(link, $"查看原文 {number}");
-                link.Click += (_, args) => { args.Handled = true; toggleSource(number); };
-                target.Add(link);
-            }
-            else if (AnswerLinkPolicy.TryGetWebUri(inline.Url, out var uri) && uri is not null)
+            if (AnswerLinkPolicy.TryGetWebUri(inline.Url, out var uri) && uri is not null)
             {
                 var shortText = LinkDisplayFormatter.FormatInlineLinkLabel(inline.Text, uri);
                 var linkRun = new Run(shortText + " ↗")
@@ -524,7 +521,7 @@ public sealed class AnswerView : ContentControl
     // A real grid instead of raw "|" text. Columns share the width by how much text they carry, so a
     // short label column does not take as much room as a long notes column; cells wrap.
     private Table CreateTable(IReadOnlyList<IReadOnlyList<IReadOnlyList<PresentationInline>>> rows, bool hasHeader,
-        Action<int> toggleSource)
+        IReadOnlyDictionary<int, PresentationCitation> sources)
     {
         var columns = rows.Max(row => row.Count);
         var table = new Table
@@ -551,10 +548,37 @@ public sealed class AnswerView : ContentControl
         {
             var header = hasHeader && rowIndex == 0;
             var row = new TableRow { Background = header ? Soft : Brushes.Transparent };
+            var cells = rows[rowIndex];
+            var rowSources = InlineSources(cells.SelectMany(cell => cell), sources);
+            TableRow? details = null;
             for (var column = 0; column < columns; column++)
             {
                 var paragraph = new Paragraph { Margin = new Thickness(0) };
-                if (column < rows[rowIndex].Count) AddInlines(paragraph.Inlines, rows[rowIndex][column], toggleSource, header);
+                if (column < cells.Count) AddInlines(paragraph.Inlines, cells[column], bold: header);
+                if (column == cells.Count - 1)
+                    AddSourceLink(paragraph.Inlines, rowSources, panel =>
+                    {
+                        if (panel is null)
+                        {
+                            if (details is not null) group.Rows.Remove(details);
+                            return;
+                        }
+
+                        details ??= new TableRow
+                        {
+                            Cells =
+                            {
+                                new TableCell(new BlockUIContainer(panel))
+                                {
+                                    ColumnSpan = columns,
+                                    Padding = new Thickness(8, 3, 8, 2),
+                                    BorderBrush = Line,
+                                    BorderThickness = new Thickness(0, 0, 1, 1)
+                                }
+                            }
+                        };
+                        group.Rows.Insert(group.Rows.IndexOf(row) + 1, details);
+                    });
                 row.Cells.Add(new TableCell(paragraph)
                 {
                     BorderBrush = Line,
@@ -568,54 +592,119 @@ public sealed class AnswerView : ContentControl
         return table;
     }
 
-    private Border CreateSourceCard(PresentationCitation citation)
+    private PresentationCitation[] InlineSources(IEnumerable<PresentationInline> inlines,
+        IReadOnlyDictionary<int, PresentationCitation> sources) =>
+        _streaming ? [] : inlines.Where(inline => inline.CitationNumber.HasValue)
+            .Select(inline => inline.CitationNumber.GetValueOrDefault()).Distinct()
+            .Select(number => sources.GetValueOrDefault(number)).OfType<PresentationCitation>().ToArray();
+
+    private void AddSourceLink(InlineCollection inlines, IReadOnlyList<PresentationCitation> sources,
+        Action<Border?> displaySources)
     {
-        var panel = new StackPanel();
-        var header = new DockPanel { LastChildFill = true };
-        var close = MakeQuietButton("收起");
-        close.FontSize = 11;
-        close.Padding = new Thickness(7, 2, 7, 2);
-        close.MinHeight = 25;
-        DockPanel.SetDock(close, Dock.Right);
-        header.Children.Add(close);
-        header.Children.Add(new TextBlock
+        if (sources.Count == 0) return;
+        inlines.Add(new Run("\u00a0\u00a0"));
+        inlines.Add(CreateSourceLink(sources, displaySources));
+    }
+
+    private Hyperlink CreateSourceLink(IReadOnlyList<PresentationCitation> sources, Action<Border?> displaySources)
+    {
+        var label = new Run("来源");
+        var link = new Hyperlink(label)
         {
-            Text = $"[{citation.Number}] {citation.Label}",
-            FontSize = 12,
-            FontWeight = FontWeights.SemiBold,
             Foreground = Accent,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = 20,
-            Margin = new Thickness(0, 0, 5, 0)
-        });
-        panel.Children.Add(header);
-        var original = new TextBox
-        {
-            Text = citation.OriginalText,
-            IsReadOnly = true,
-            TextWrapping = TextWrapping.Wrap,
-            FontSize = 13,
-            Background = Brushes.Transparent,
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(0),
-            MinHeight = 0,
-            Margin = new Thickness(0, 8, 0, 0),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            TextDecorations = null,
+            FontSize = 11,
+            FontWeight = FontWeights.Normal,
+            Cursor = Cursors.Hand
         };
-        AutomationProperties.SetName(original, $"原文 {citation.Number}，可选择并复制");
-        panel.Children.Add(original);
-        var card = new Border
+        AutomationProperties.SetName(link, label.Text);
+        Border? sourceList = null;
+        var open = false;
+        link.Click += (_, args) =>
         {
-            Child = panel,
-            Background = Soft,
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(12),
-            Margin = new Thickness(0, 5, 0, 5),
-            Visibility = Visibility.Collapsed
+            args.Handled = true;
+            open = !open;
+            displaySources(open ? sourceList ??= CreateSourceList(sources) : null);
+            label.Text = open ? "收起来源" : "来源";
+            AutomationProperties.SetName(link, label.Text);
         };
-        close.Click += (_, _) => card.Visibility = Visibility.Collapsed;
-        return card;
+        return link;
+    }
+
+    private Border CreateSourceList(IReadOnlyList<PresentationCitation> sources)
+    {
+        var rows = new StackPanel();
+        foreach (var citation in sources)
+        {
+            var metadata = citation.ConversationName is null ? citation.Label
+                : $"{citation.ConversationName} · {citation.SenderName} · " +
+                  (citation.SentAt?.ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) ?? "时间未提供");
+            var row = new Grid { Margin = new Thickness(0, 2, 0, 2), MinHeight = 19 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(5, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var label = Caption(metadata);
+            label.Margin = new Thickness(0, 0, 7, 0);
+            row.Children.Add(label);
+
+            var original = new TextBox
+            {
+                Text = citation.OriginalText,
+                IsReadOnly = true,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                Foreground = Ink,
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                Padding = new Thickness(0),
+                MinHeight = 0,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+            };
+            AutomationProperties.SetName(original, "原文，可选择并复制");
+            Grid.SetColumn(original, 1);
+            row.Children.Add(original);
+
+            if (CanNavigateSource(citation))
+            {
+                var open = MakeQuietButton("在收件查看 ↗");
+                open.FontSize = 11;
+                open.MinHeight = 19;
+                open.Padding = new Thickness(6, 0, 0, 0);
+                open.VerticalAlignment = VerticalAlignment.Top;
+                open.Cursor = Cursors.Hand;
+                AutomationProperties.SetName(open, "在收件查看");
+                open.Click += async (_, _) => await NavigateSourceAsync(citation);
+                Grid.SetColumn(open, 2);
+                row.Children.Add(open);
+            }
+            rows.Children.Add(new Border
+            {
+                Child = row,
+                BorderBrush = Line,
+                BorderThickness = new Thickness(0, 0, 0, 1)
+            });
+        }
+
+        return new Border
+        {
+            Child = rows,
+            BorderBrush = Line,
+            BorderThickness = new Thickness(1, 0, 0, 0),
+            Padding = new Thickness(9, 0, 0, 0),
+            Margin = new Thickness(0, 0, 0, 7),
+            MaxWidth = 685,
+            HorizontalAlignment = HorizontalAlignment.Left
+        };
+    }
+
+    private bool CanNavigateSource(PresentationCitation citation) => _navigateSource is not null && !citation.IsLocalAttachment;
+
+    private async Task NavigateSourceAsync(PresentationCitation citation)
+    {
+        if (_navigateSource is null) return;
+        try { await _navigateSource(citation); }
+        catch (Exception) { _feedback.Text = "暂时无法打开收件会话，请重试。"; }
     }
 
     // Referenced websites, files and attachments render as compact icon cards directly beneath the
@@ -804,7 +893,6 @@ public sealed class AnswerView : ContentControl
         return numbers;
     }
 
-    private const int FoldedCitationThreshold = 8;
     private const int FoldedResourceThreshold = 4;
 
     private static Button MakeChip(string text) => new()
