@@ -4458,46 +4458,6 @@
                 <TextBlock Text="{Binding DisplayNameStatus}" Style="{StaticResource Caption}" VerticalAlignment="Center"
                            Margin="10,0,0,0" AutomationProperties.LiveSetting="Polite"/>
               </StackPanel>
-              <StackPanel x:Name="DisplayAdvancedOptionsPanel" Margin="0,24,0,0" MaxWidth="640" HorizontalAlignment="Left">
-                <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,0,0,14"/>
-                <TextBlock Text="学业周历显示" Style="{StaticResource SettingsHeading}" Margin="0,0,0,4"/>
-                <TextBlock Text="控制周历与事项详情里的原图等视觉展示方式。" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"/>
-                <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
-                        CornerRadius="10" Padding="14,12">
-                  <StackPanel>
-                    <ItemsControl ItemsSource="{Binding DisplayAdvancedOptionRows}" AutomationProperties.Name="学业周历显示选项"
-                                  KeyboardNavigation.TabNavigation="Continue">
-                      <ItemsControl.ItemTemplate><DataTemplate>
-                        <StackPanel>
-                          <WrapPanel>
-                            <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                            <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
-                                    Margin="8,0,0,0" VerticalAlignment="Center"
-                                    Visibility="{Binding IsChanged, Converter={StaticResource BooleanVisibility}}">
-                              <TextBlock Text="已修改" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
-                            </Border>
-                          </WrapPanel>
-                          <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,6"/>
-                          <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected, Mode=TwoWay}"
-                                    DisplayMemberPath="Label" MinWidth="240" HorizontalAlignment="Left"
-                                    AutomationProperties.Name="{Binding Title}"
-                                    IsEnabled="{Binding DataContext.CanEditLearning, ElementName=DisplayAdvancedOptionsPanel}"/>
-                          <TextBlock Text="{Binding Selected.Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                        </StackPanel>
-                      </DataTemplate></ItemsControl.ItemTemplate>
-                    </ItemsControl>
-                    <TextBlock Text="{Binding DisplayOptionsSaveStatus}" TextWrapping="Wrap" Margin="0,8,0,0" AutomationProperties.LiveSetting="Polite">
-                      <TextBlock.Style>
-                        <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
-                          <Style.Triggers>
-                            <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
-                          </Style.Triggers>
-                        </Style>
-                      </TextBlock.Style>
-                    </TextBlock>
-                  </StackPanel>
-                </Border>
-              </StackPanel>
             </StackPanel>
           </ScrollViewer>
         </TabItem>

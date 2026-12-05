@@ -106,18 +106,16 @@ public sealed class AdvancedOptionRow : ObservableObject
 
 public sealed partial class MainWindowViewModel
 {
-    private enum AdvancedOptionGroup { Strategy, Cadence, Chat, Display }
+    private enum AdvancedOptionGroup { Strategy, Cadence, Chat }
 
     private AcademicAdvancedOptions _advancedOptions = AcademicAdvancedOptions.Default;
     private IReadOnlyList<AdvancedOptionSection>? _advancedOptionSections;
     private AdvancedOptionRow? _cadenceAdvancedOptionRow;
     private IReadOnlyList<AdvancedOptionRow>? _chatAdvancedOptionRows;
-    private IReadOnlyList<AdvancedOptionRow>? _displayAdvancedOptionRows;
     private Dictionary<AdvancedOptionRow, AdvancedOptionGroup>? _advancedOptionGroups;
     private string _advancedOptionsSaveStatus = string.Empty;
     private string _cadenceOptionsSaveStatus = string.Empty;
     private string _chatOptionsSaveStatus = string.Empty;
-    private string _displayOptionsSaveStatus = string.Empty;
     private Task _advancedOptionsSave = Task.CompletedTask;
     private AsyncRelayCommand? _restoreAdvancedDefaultsCommand;
 
@@ -151,16 +149,6 @@ public sealed partial class MainWindowViewModel
         }
     }
 
-    /// <summary>Week detail display rules, shown under 个性化 → 学业周历显示.</summary>
-    public IReadOnlyList<AdvancedOptionRow> DisplayAdvancedOptionRows
-    {
-        get
-        {
-            EnsureAdvancedOptionRows();
-            return _displayAdvancedOptionRows!;
-        }
-    }
-
     public string AdvancedOptionsSaveStatus
     {
         get => _advancedOptionsSaveStatus;
@@ -179,15 +167,9 @@ public sealed partial class MainWindowViewModel
         private set => SetProperty(ref _chatOptionsSaveStatus, value);
     }
 
-    public string DisplayOptionsSaveStatus
-    {
-        get => _displayOptionsSaveStatus;
-        private set => SetProperty(ref _displayOptionsSaveStatus, value);
-    }
-
     /// <summary>
     /// Whether any strategy option shown under 群组规则 → 高级策略 differs from its default.
-    /// Relocated options (节奏、对话、显示) and per-rule checks do not count here.
+    /// Options for cadence, chat, and per-rule checks are separate.
     /// </summary>
     public bool HasChangedAdvancedOptions => HasChangedStrategyOptions(_advancedOptions);
 
@@ -275,7 +257,6 @@ public sealed partial class MainWindowViewModel
         {
             case AdvancedOptionGroup.Cadence: CadenceOptionsSaveStatus = status; break;
             case AdvancedOptionGroup.Chat: ChatOptionsSaveStatus = status; break;
-            case AdvancedOptionGroup.Display: DisplayOptionsSaveStatus = status; break;
             default: AdvancedOptionsSaveStatus = status; break;
         }
     }
@@ -437,14 +418,6 @@ public sealed partial class MainWindowViewModel
                     "换了对话范围（例如从全部群换到某一个群）后，之前的记录对话不再作为上下文；重新打开的旧对话里的记录也不再带上。"))
         ];
 
-        AdvancedOptionRow[] displayRows =
-        [
-            AdvancedOptionRows.Toggle("周历事项详情的“QQ 原文”显示原图",
-                "来源消息带图片时（例如通知本身是一张截图），在详情里显示原图。",
-                options => options.WeekDetailPictures, (options, value) => options with { WeekDetailPictures = value },
-                "显示原图，可以直接对照。", "只显示文字。")
-        ];
-
         var groups = new Dictionary<AdvancedOptionRow, AdvancedOptionGroup>();
         void Register(IEnumerable<AdvancedOptionRow> rows, AdvancedOptionGroup group)
         {
@@ -459,12 +432,10 @@ public sealed partial class MainWindowViewModel
         Register(strategySections.SelectMany(section => section.Rows), AdvancedOptionGroup.Strategy);
         Register([cadenceRow], AdvancedOptionGroup.Cadence);
         Register(chatRows, AdvancedOptionGroup.Chat);
-        Register(displayRows, AdvancedOptionGroup.Display);
 
         _advancedOptionGroups = groups;
         _advancedOptionSections = strategySections;
         _cadenceAdvancedOptionRow = cadenceRow;
         _chatAdvancedOptionRows = chatRows;
-        _displayAdvancedOptionRows = displayRows;
     }
 }

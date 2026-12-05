@@ -91,8 +91,8 @@ internal partial class AcademicDrawer
     private long _weekDetailPicturesRequest;
 
     /// <summary>
-    /// Shows the pictures of the opened week item's evidence messages under its QQ 原文 when the advanced option asks for
-    /// them. A result for an item that is no longer open is dropped; no pictures, or a failed read, shows nothing.
+    /// Shows the pictures of the opened week item's evidence messages under QQ 原文.
+    /// Drops late results after the item closes and hides the section if no pictures are available.
     /// </summary>
     private async Task LoadWeekDetailPicturesAsync(AcademicDrawerRow row)
     {
@@ -106,9 +106,6 @@ internal partial class AcademicDrawer
         var images = new List<ImageSource>();
         try
         {
-            // The options sit behind the workflow lock that background readers hold for seconds; read them off the UI thread.
-            var options = await Task.Run(() => _source.AdvancedOptions);
-            if (!options.WeekDetailPictures || !IsCurrentWeekDetailPictures(request, row)) return;
             foreach (var source in sources)
             {
                 var read = await ReadEvidencePicturesAsync(source);

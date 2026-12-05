@@ -102,11 +102,11 @@ public sealed class AcademicSettingsCardsLayoutTests
         var feedbackExpander = Assert.Single(learning.Descendants(Ui + "Expander"), element => Named(element, "AcademicFeedbackExpander"));
         Assert.Equal("False", (string?)feedbackExpander.Attribute("IsExpanded"));
 
-        // Non-group-rule options are relocated to their natural tabs: chat import under 模型与授权, week pictures under 个性化.
+        // Chat import settings appear under 模型与授权.
         var modelTab = layout.Descendants(Ui + "TabItem").Single(element => (string?)element.Attribute("Header") == "模型与授权");
         Assert.Single(modelTab.Descendants(), element => Named(element, "ChatAdvancedOptionsPanel"));
         var personalizationTab = layout.Descendants(Ui + "TabItem").Single(element => (string?)element.Attribute("Header") == "个性化");
-        Assert.Single(personalizationTab.Descendants(), element => Named(element, "DisplayAdvancedOptionsPanel"));
+        Assert.DoesNotContain(personalizationTab.Descendants(), element => Named(element, "DisplayAdvancedOptionsPanel"));
 
         // Code-behind still finds the moved controls by name: they are in the window's own namescope.
         foreach (var name in new[] { "AcademicRefreshButton", "AcademicRetryButton", "AcademicSettingsImportTimetableButton", "AcademicCommunitySettingsStatus" })
@@ -238,13 +238,8 @@ public sealed class AcademicSettingsCardsLayoutTests
         Assert.Equal(6, vm.AdvancedOptionSections.Sum(section => section.Rows.Count));
         Assert.Contains("静默窗口", vm.CadenceAdvancedOptionRow.Title, StringComparison.Ordinal);
         Assert.Equal(3, vm.ChatAdvancedOptionRows.Count);
-        Assert.Single(vm.DisplayAdvancedOptionRows);
 
-        // Relocated chat/display/cadence edits do not flag 高级策略 as modified.
-        Assert.False(vm.HasChangedAdvancedOptions);
-        var weekPictures = Assert.Single(vm.DisplayAdvancedOptionRows);
-        weekPictures.Selected = weekPictures.Choices.Single(choice => choice.Label == "关闭");
-        Assert.False(vm.CurrentAdvancedOptions.WeekDetailPictures);
+        // Chat and cadence edits do not flag 高级策略 as modified.
         Assert.False(vm.HasChangedAdvancedOptions);
 
         var chatDetect = vm.ChatAdvancedOptionRows[0];
