@@ -214,7 +214,7 @@ internal static class StructuredOutputPolicy
         {
           "type": "object",
           "properties": {
-            "route": { "type": "string", "enum": ["direct", "full", "academic_import", "remember"] },
+            "route": { "type": "string", "enum": ["direct", "full", "academic_import", "archive_academic_import", "remember"] },
             "answer": { "type": ["string", "null"] },
             "memory_fact": { "type": ["string", "null"] },
             "memory_kind": { "type": ["string", "null"] },
@@ -232,7 +232,7 @@ internal static class StructuredOutputPolicy
         {
           "type": "object",
           "properties": {
-            "route": { "type": "string", "enum": ["direct", "full", "web", "academic_import", "remember"] },
+            "route": { "type": "string", "enum": ["direct", "full", "web", "academic_import", "archive_academic_import", "remember"] },
             "answer": { "type": ["string", "null"] },
             "memory_fact": { "type": ["string", "null"] },
             "memory_kind": { "type": ["string", "null"] },

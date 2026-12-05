@@ -53,6 +53,22 @@ public sealed class AcademicAdvancedOptionsTests
     }
 
     [Fact]
+    public void Chat_import_detection_restores_legacy_settings_and_writes_the_current_names()
+    {
+        Assert.Equal(AcademicChatImportDetection.ModelOnly, AcademicAdvancedOptions.Default.ChatImportDetection);
+        Assert.Equal(AcademicChatImportDetection.ModelOnly,
+            JsonSerializer.Deserialize<AcademicAdvancedOptions>("{}")!.ChatImportDetection);
+        Assert.Equal(AcademicChatImportDetection.ModelOnly,
+            JsonSerializer.Deserialize<AcademicChatImportDetection>("\"Automatic\""));
+        Assert.Equal(AcademicChatImportDetection.ModelOnly, JsonSerializer.Deserialize<AcademicChatImportDetection>("0"));
+        Assert.Equal(AcademicChatImportDetection.ModelOnly, JsonSerializer.Deserialize<AcademicChatImportDetection>("1"));
+        Assert.Equal(AcademicChatImportDetection.Off, JsonSerializer.Deserialize<AcademicChatImportDetection>("2"));
+        Assert.Equal(AcademicChatImportDetection.Off,
+            JsonSerializer.Deserialize<AcademicChatImportDetection>("\"Off\""));
+        Assert.Equal("\"ModelOnly\"", JsonSerializer.Serialize(AcademicChatImportDetection.ModelOnly));
+    }
+
+    [Fact]
     public void The_expired_item_window_defaults_to_30_days_and_round_trips()
     {
         Assert.Equal(AcademicExpiredCatalogWindow.Days30, AcademicAdvancedOptions.Default.ExpiredCatalogWindow);
@@ -394,18 +410,14 @@ public sealed class AcademicAdvancedOptionsTests
     }
 
     [Theory]
-    [InlineData("把群里今天的作业通知整理成待办", true)]
-    [InlineData("把聊天记录里的日程记下来", true)]
-    [InlineData("帮我记一下群里说的讲座", true)]
-    [InlineData("把群里说的讲座时间记到日程", true)]
-    [InlineData("群里说了什么", false)]
-    [InlineData("群里的讲座是几点？", false)]
-    [InlineData("把微信群里的通知记到待办：周五交作业", false)]
-    [InlineData("总结群聊", false)]
-    [InlineData("帮我记一个待办：周五 18:00 前交高数作业", false)]
-    public void A_request_to_record_what_the_group_chats_said_is_told_apart_from_questions_and_pasted_text(
-        string question, bool expected) =>
-        Assert.Equal(expected, ChatQuestionRouting.IsArchiveAcademicImportIntent(question));
+    [InlineData("""{"route":"archive_academic_import"}""", true)]
+    [InlineData("""{"route":"archive_academic_import","answer":null,"memory_fact":null}""", true)]
+    [InlineData("""{"route":"archive_academic_import","extra":"1"}""", false)]
+    public void Router_parses_archive_academic_import_route_strictly(string json, bool expectArchiveImport)
+    {
+        var parsed = ChatQuestionRouting.Parse(new(json, AiCompletionStatus.Completed, "stop"));
+        Assert.Equal(expectArchiveImport ? ChatQuestionRoute.ArchiveAcademicImport : ChatQuestionRoute.Full, parsed.Route);
+    }
 
     [Fact]
     public async Task Only_the_recording_conversations_the_view_still_carries_go_with_the_saved_history()

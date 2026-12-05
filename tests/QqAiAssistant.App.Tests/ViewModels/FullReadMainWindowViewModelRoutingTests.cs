@@ -172,9 +172,9 @@ public sealed partial class FullReadMainWindowViewModelTests
 
     [Theory]
     [InlineData("总结内容", false, false)]
-    [InlineData("梳理当前所选内容", false, false)]
-    [InlineData("总结所选时间内的通知，并附原文出处。", true, false)]
-    [InlineData("帮我总结一下今天群里发了什么", false, true)]
+    [InlineData("总结一下！", false, false)]
+    [InlineData("梳理一下", true, false)]
+    [InlineData("summarize", false, true)]
     public async Task TypedSummaryReadsTheSelectedArchiveWithoutModelRouting(string question, bool publicWeb, bool harness)
     {
         using var test = new Fixture(harness: harness);
@@ -197,6 +197,8 @@ public sealed partial class FullReadMainWindowViewModelTests
 
     [Theory]
     [InlineData("这次怎么办？", false, true)]
+    [InlineData("帮我总结一下今天群里发了什么", false, true)]
+    [InlineData("把群里说的讲座记到待办", false, true)]
     [InlineData("总结所选时间内的通知，并加到日程。", false, true)]
     [InlineData("总结一下群里的通知，并记住这里的报名规则。", false, true)]
     [InlineData("总结群聊，再联网查一下学校官网。", true, true)]
@@ -345,38 +347,25 @@ public sealed partial class FullReadMainWindowViewModelTests
     }
 
     [Theory]
-    [InlineData("总结", false)]
-    [InlineData("总结内容", false)]
-    [InlineData("总结一下", false)]
-    [InlineData("帮我总结一下", false)]
-    [InlineData("帮我总结一下通知", false)]
-    [InlineData("总结所选时间内的通知，并附原文出处。", false)]
-    [InlineData("请通读全部群消息。", false)]
+    [InlineData("总结", true)]
+    [InlineData("总结内容", true)]
+    [InlineData("总结一下", true)]
+    [InlineData("帮我总结", true)]
+    [InlineData("帮我总结一下", true)]
+    [InlineData("梳理一下", true)]
+    [InlineData("全量阅读", true)]
+    [InlineData("summarize", true)]
     [InlineData("帮我总结一下今天群里发了什么", false)]
     [InlineData("帮我整理一下群里的通知", false)]
-    [InlineData("整理一下最近的消息", false)]
-    [InlineData("今天群里发了什么", false)]
-    [InlineData("最近有什么重要通知", false)]
-    [InlineData("帮我总结一下今天的重要内容", false)]
-    [InlineData("汇总一下这几天的通知", false)]
-    [InlineData("梳理一下最近的群消息", false)]
-    [InlineData("把这几个群总结一下", false)]
-    [InlineData("把今天的群消息汇总一下", false)]
-    [InlineData("这周群里聊了啥", false)]
-    [InlineData("看看群里最近有啥事", false)]
-    [InlineData("总结一下这周的情况", false)]
-    [InlineData("帮我总结一下你刚才的回答", true)]
-    [InlineData("总结一下你刚才的建议，列两条。", true)]
-    [InlineData("帮我总结一下下面这段话：群里通知周五交作业", true)]
-    [InlineData("总结一下这段文字：明天放假", true)]
-    [InlineData("帮我整理成待办", true)]
-    [InlineData("把群里说的讲座记到待办", true)]
-    [InlineData("总结一下我今天的课表", true)]
-    [InlineData("总结一下我今天的安排", true)]
-    [InlineData("概括《论语》主要讲了什么。", true)]
-    [InlineData("押金是什么时候退的？", true)]
-    public void ExplicitArchiveSummaryAndPreviousAnswerRewritesAreDistinguished(string question, bool classify) =>
-        Assert.Equal(classify, !ChatQuestionRouting.RequiresFullRead(question));
+    [InlineData("帮我总结一下你刚才的回答", false)]
+    [InlineData("帮我总结一下下面这段话：群里通知周五交作业", false)]
+    [InlineData("帮我整理成待办", false)]
+    [InlineData("把群里说的讲座记到待办", false)]
+    [InlineData("总结一下我今天的课表", false)]
+    [InlineData("概括《论语》主要讲了什么。", false)]
+    [InlineData("押金是什么时候退的？", false)]
+    public void ExplicitArchiveSummaryAndPreviousAnswerRewritesAreDistinguished(string question, bool isStandalone) =>
+        Assert.Equal(isStandalone, ChatQuestionRouting.IsStandaloneSummary(question));
 
     [Fact]
     public void FormatChatSummaryStageTimingsDescribesParallelCriticalPathAndReusedSync()
@@ -712,6 +701,25 @@ public sealed partial class FullReadMainWindowViewModelTests
                 AiCompletionStatus.Completed, "stop"),
             allowWeb: true);
         Assert.Equal(new ChatRoutingDecision(ChatQuestionRoute.Web), rewritten);
+    }
+
+    [Fact]
+    public async Task ArchiveAcademicImportRouteReadsSelectedArchiveBeforeFinishing()
+    {
+        using var test = new Fixture(harness: false);
+        await PrepareAsync(test);
+        test.ViewModel.EnableAutomaticChatRouting();
+        test.ViewModel.AiQuestion = "把群里刚说的讲座记下来";
+        test.Client.CompletionHandler = (request, _) => Task.FromResult(request.IsChatRouting
+            ? new AiCompletion("""{"route":"archive_academic_import"}""", AiCompletionStatus.Completed, "stop")
+                { Usage = new AiTokenUsage(20, 6, 26) }
+            : CompletionFor(request) with { Usage = new AiTokenUsage(80, 12, 92) });
+
+        await RunAsync(test.ViewModel, test.ViewModel.AskAiCommand);
+
+        Assert.Contains(test.Client.Requests, request => request.IsChatRouting);
+        Assert.Contains(test.Client.Requests, request => !request.IsChatRouting && request.Evidence.Count > 0);
+        Assert.Equal(1, test.Store.FullReads);
     }
 
     [Theory]

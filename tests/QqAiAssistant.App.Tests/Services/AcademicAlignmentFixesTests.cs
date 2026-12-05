@@ -230,32 +230,20 @@ public sealed class AcademicAlignmentFixesTests
     }
 
     [Theory]
-    [InlineData("帮我记一个待办：周五 18:00 前交高数作业", false, false, true)]
-    [InlineData("记一下，明天下午2点在仙二201开班会", false, false, true)]
-    [InlineData("添加到日程：下周三 14:00 物理实验", false, false, true)]
-    [InlineData("把这个记到待办里", false, false, true)]
-    [InlineData("我明天中午要去健身房，12点，放在日历里", false, false, true)]
-    [InlineData("把微信群里的通知记到待办：周五交作业", false, false, true)]
-    [InlineData("把截止时间改成下周一 22:00", true, false, true)]
-    [InlineData("把地点改成仙一 101", true, false, true)]
-    [InlineData("@基础学术英语听说：预习Session 2.3并完成听力练习 帮我把这个改成session2.2并挂载到周日下午一点", true, false, true)]
-    [InlineData("@基础学术英语听说：预习Session 2.3并完成听力练习 挂到周日下午一点", true, false, true)]
-    [InlineData("@基础学术英语听说：预习Session 2.3并完成听力练习 直接挂起", true, false, true)]
-    [InlineData("把刚才那个待办改期到下周三", false, false, true)]
-    [InlineData("线性代数作业什么时候交？", false, false, false)]
-    [InlineData("总结内容", false, false, false)]
-    [InlineData("把群里今天的作业通知整理成待办", false, false, false)]
-    [InlineData("把聊天记录里的日程记下来", false, false, false)]
-    [InlineData("怎么添加待办？", false, false, false)]
-    [InlineData("为什么改成 14:00 了？", true, false, false)]
-    [InlineData("地点改了吗？", true, false, false)]
-    [InlineData("老师有没有把时间改成周五？", true, false, false)]
-    [InlineData("帮我把这段话改写得更正式一点", false, false, false)]
-    [InlineData("这个作业有什么要求？", true, false, false)]
-    public void Item8_Explicit_academic_import_intent_matches_imperative_commands_and_rejects_questions_and_archive_reads(
-        string question, bool hasMentions, bool hasAttachments, bool expected)
+    [InlineData("总结内容", false, true)]
+    [InlineData("总结一下", false, true)]
+    [InlineData("帮我总结一下", false, true)]
+    [InlineData("summarize", false, true)]
+    [InlineData("总结内容", true, false)]
+    [InlineData("帮我记一个待办：周五 18:00 前交高数作业", false, false)]
+    [InlineData("@基础学术英语听说：预习Session 2.3并完成听力练习 挂到周日下午一点", false, false)]
+    [InlineData("把群里今天的作业通知整理成待办", false, false)]
+    [InlineData("帮我总结一下今天群里发了什么", false, false)]
+    [InlineData("线性代数作业什么时候交？", false, false)]
+    public void Item8_Standalone_summary_fast_path_excludes_colloquial_and_import_sentences(
+        string question, bool hasOtherMaterials, bool expected)
     {
-        Assert.Equal(expected, ChatQuestionRouting.IsExplicitAcademicImportIntent(question, hasMentions, hasAttachments));
+        Assert.Equal(expected, ChatQuestionRouting.CanReadSelectedArchiveWithoutRouting(question, hasOtherMaterials));
     }
 
     [Fact]
@@ -263,6 +251,9 @@ public sealed class AcademicAlignmentFixesTests
     {
         var parsed = ChatQuestionRouting.Parse(new("""{"route":"academic_import"}""", AiCompletionStatus.Completed, "stop"));
         Assert.Equal(ChatQuestionRoute.AcademicImport, parsed.Route);
+
+        var archiveImport = ChatQuestionRouting.Parse(new("""{"route":"archive_academic_import"}""", AiCompletionStatus.Completed, "stop"));
+        Assert.Equal(ChatQuestionRoute.ArchiveAcademicImport, archiveImport.Route);
 
         var extraField = ChatQuestionRouting.Parse(new("""{"route":"academic_import","extra":"1"}""", AiCompletionStatus.Completed, "stop"));
         Assert.Equal(ChatQuestionRoute.Full, extraField.Route);

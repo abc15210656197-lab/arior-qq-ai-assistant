@@ -59,7 +59,12 @@ internal enum AcademicBatchRerun { ReplaceUntouched, AddOnly, AskEachTime }
 
 /// <summary>How an ordinary chat message is recognized as recording or changing an item.</summary>
 [JsonConverter(typeof(TolerantEnumConverter<AcademicChatImportDetection>))]
-internal enum AcademicChatImportDetection { Automatic, ModelOnly, Off }
+internal enum AcademicChatImportDetection
+{
+    ModelOnly = 0,
+    // Preserve the old numeric Off value. Legacy Automatic and numeric 1 both read as the default.
+    Off = 2
+}
 
 /// <summary>What "把群里说的……记下来" does.</summary>
 [JsonConverter(typeof(TolerantEnumConverter<AcademicChatArchiveImport>))]
@@ -101,7 +106,7 @@ internal sealed record AcademicAdvancedOptions
     public bool WeekDetailPictures { get; init; } = true;
     public AcademicOfficialCadence OfficialCadence { get; init; } = AcademicOfficialCadence.QuietWindowOnly;
     public AcademicBatchRerun BatchRerun { get; init; } = AcademicBatchRerun.ReplaceUntouched;
-    public AcademicChatImportDetection ChatImportDetection { get; init; } = AcademicChatImportDetection.Automatic;
+    public AcademicChatImportDetection ChatImportDetection { get; init; } = AcademicChatImportDetection.ModelOnly;
     public AcademicChatArchiveImport ChatArchiveImport { get; init; } = AcademicChatArchiveImport.SearchThenPreview;
     public AcademicChatContextCarry ChatContextCarry { get; init; } = AcademicChatContextCarry.Always;
     public AcademicExpiredCatalogWindow ExpiredCatalogWindow { get; init; } = AcademicExpiredCatalogWindow.Days30;

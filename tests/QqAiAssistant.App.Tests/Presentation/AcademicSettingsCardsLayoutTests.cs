@@ -243,6 +243,9 @@ public sealed class AcademicSettingsCardsLayoutTests
         Assert.False(vm.HasChangedAdvancedOptions);
 
         var chatDetect = vm.ChatAdvancedOptionRows[0];
+        Assert.Equal("识别记录请求", chatDetect.Title);
+        Assert.Equal(["由模型判断（默认）", "关闭"], chatDetect.Choices.Select(choice => choice.Label));
+        Assert.Equal("由模型判断（默认）", chatDetect.Selected?.Label);
         chatDetect.Selected = chatDetect.Choices.Single(choice => choice.Label == "关闭");
         Assert.Equal(AcademicChatImportDetection.Off, vm.CurrentAdvancedOptions.ChatImportDetection);
         Assert.False(vm.HasChangedAdvancedOptions);

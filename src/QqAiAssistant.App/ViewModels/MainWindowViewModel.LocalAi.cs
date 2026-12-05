@@ -56,10 +56,6 @@ public sealed partial class MainWindowViewModel
         !string.IsNullOrWhiteSpace(question) && question.Trim().Length <= LocalAiEvidenceBuilder.MaximumQuestionCharacters &&
         (PublicWebEnabled ? HasAvailableAiModel
             : ((!HasAttachments && (IsCapabilityQuestion(question) || IsMediaReceiptQuestion(question))) ||
-                  (_academicFeedback is not null && HasAvailableAiModel &&
-                      (!HasAttachments || _attachmentWorkspace is not null) && RecognizesImportWording(_advancedOptions) &&
-                      ChatQuestionRouting.IsExplicitAcademicImportIntent(question, HasMentionedAcademicItems, HasAttachments,
-                          _mentionedAcademicItems.Select(chip => chip.Title).ToArray())) ||
                   ((!HasAttachments || _attachmentWorkspace is not null) &&
                       HasAvailableAiModel &&
                       (HasAttachments || HasMentionedAcademicItems || _chatScopeManager?.GetCurrent() is not null ||
@@ -280,13 +276,8 @@ public sealed partial class MainWindowViewModel
         var mediaReceiptOnly = !HasAttachments && IsMediaReceiptQuestion(question);
         var localOnly = capabilitiesOnly || mediaReceiptOnly;
         var hasModelRouter = _enableAutomaticChatRouting && (_fullReadAiService is not null || _directCodexFullRead is not null);
-        var mentionedTitlesForRouting = _mentionedAcademicItems.Select(chip => chip.Title).ToArray();
-        // Explicit import detection supplies the fallback when model routing is disabled.
-        var earlyAcademicImport = !localOnly && !hasModelRouter && _academicFeedback is not null &&
-            RecognizesImportWording(_advancedOptions) &&
-            ChatQuestionRouting.IsExplicitAcademicImportIntent(question, HasMentionedAcademicItems, HasAttachments, mentionedTitlesForRouting);
         var onDemandPublicWeb = PublicWebEnabled &&
-            (hasModelRouter || earlyAcademicImport || HasMentionedAcademicItems);
+            (hasModelRouter || HasMentionedAcademicItems);
         if (PublicWebEnabled && !onDemandPublicWeb)
         {
             fullReadAttempt?.Dispose();
@@ -317,13 +308,7 @@ public sealed partial class MainWindowViewModel
         var capturedMentionChips = _mentionedAcademicItems.ToArray();
         var mentionedItems = ResolveMentionedItemsSnapshot();
         var recentAcademicTurns = CaptureRecentAcademicChatContext();
-        var explicitAcademicImport = !localOnly && !hasModelRouter && _academicFeedback is not null &&
-            RecognizesImportWording(chatOptions) &&
-            ChatQuestionRouting.IsExplicitAcademicImportIntent(question, mentionedItems.Count > 0, capturedAttachments.Length > 0,
-                mentionedItems.Select(item => item.Value.DisplayTitle ?? item.Value.Title).ToArray());
-        var archiveAcademicImport = !localOnly && !explicitAcademicImport && _academicFeedback is not null &&
-            _chatScopeManager?.GetCurrent() is not null &&
-            RecordsFromArchive(chatOptions) && ChatQuestionRouting.IsArchiveAcademicImportIntent(question);
+        var archiveAcademicImport = false;
         var importClient = !IsQwenProvider && model.Length > 0 && _directCodexClient is not null ? _directCodexClient : _localAiClient;
         var importEnsureRuntime = !IsQwenProvider && model.Length > 0 && _directCodexClient is not null ? null : _ensureAiRuntime;
         ObservableCollection<AcademicChatReferenceChip>? BuildReferencedAcademicChips() =>
@@ -375,8 +360,7 @@ public sealed partial class MainWindowViewModel
         var questionBudgetSettings = IsAiBudgetConfigured ? CaptureAiBudgetSettings() : null;
         var baseClient = client;
         var baseFullReadService = fullReadService;
-        var allowPublicWebRoute = onDemandPublicWeb && capturedAttachments.Length == 0 &&
-            !explicitAcademicImport && !archiveAcademicImport;
+        var allowPublicWebRoute = onDemandPublicWeb && capturedAttachments.Length == 0;
         var canAutoRoute = !localOnly && !quickFullRead && _enableAutomaticChatRouting &&
             fullReadService is not null &&
             (allowPublicWebRoute || !usesMedia || client is not IHarnessQuestionLifecycle || capturedAttachments.Length > 0);
@@ -428,22 +412,21 @@ public sealed partial class MainWindowViewModel
         {
             var capturedScope = _chatScopeManager!.GetCurrent();
             var autoRoute = canAutoRoute && !(capturedScope is not null &&
-                !explicitAcademicImport && !archiveAcademicImport &&
                 ChatQuestionRouting.CanReadSelectedArchiveWithoutRouting(question,
                     hasOtherMaterials: capturedAttachments.Length > 0 || capturedMentionChips.Length > 0));
-            if (streamingTextFiles.Length > 0 && (capturedScope is null || fullReadService is null || explicitAcademicImport))
+            if (streamingTextFiles.Length > 0 && (capturedScope is null || fullReadService is null))
                 throw new LocalAiException("attachment_requires_full_read",
                     "所选大文本须随群聊全量阅读逐段处理。请先确认群聊和时间范围，再使用全量总结。");
-            var unscopedAutoRoute = !localOnly && !explicitAcademicImport && capturedScope is null && autoRoute;
-            var explicitInputsOnly = !localOnly && !explicitAcademicImport && !unscopedAutoRoute &&
+            var unscopedAutoRoute = !localOnly && capturedScope is null && autoRoute;
+            var explicitInputsOnly = !localOnly && !unscopedAutoRoute &&
                 capturedScope is null && (mentionedItems.Count > 0 || capturedAttachments.Length > 0);
-            if (!localOnly && !explicitInputsOnly && !explicitAcademicImport && !unscopedAutoRoute && capturedScope is null)
+            if (!localOnly && !explicitInputsOnly && !unscopedAutoRoute && capturedScope is null)
                 throw new NoActiveScopeException();
             token.ThrowIfCancellationRequested();
-            if (!localOnly && !explicitInputsOnly && !explicitAcademicImport && !unscopedAutoRoute)
+            if (!localOnly && !explicitInputsOnly && !unscopedAutoRoute)
                 _chatScopeManager!.GetActive(capturedScope!.Generation);
             if (!await BeginPendingChatTurnAsync(question, capturedScope?.Scope,
-                includeInModelContext: !explicitInputsOnly && !explicitAcademicImport && !unscopedAutoRoute))
+                includeInModelContext: !explicitInputsOnly && !unscopedAutoRoute))
             {
                 PreserveAiDraft(question);
                 RestoreMentionedAcademicChips(capturedMentionChips);
@@ -460,13 +443,6 @@ public sealed partial class MainWindowViewModel
             if (mediaReceiptOnly)
             {
                 AnswerMediaReceipt(question, token);
-                return;
-            }
-            if (explicitAcademicImport)
-            {
-                await RunAcademicImportCoreAsync(question, question, capturedAttachments, mentionedItems,
-                    recentAcademicTurns, importClient, importEnsureRuntime, model, reasoningEffort, effort,
-                    capturedAttachmentWorkspace, token, questionImages: questionImages, sourceScope: capturedScope?.Scope, budget: routingBudget);
                 return;
             }
             if (explicitInputsOnly)
@@ -516,8 +492,10 @@ public sealed partial class MainWindowViewModel
                 {
                     var imgCount = attachedImageIds.Count;
                     var fileCount = capturedAttachments.Length - imgCount;
-                    routeNotes.Add($"【当前附带材料】用户本轮附加了 {imgCount} 张图片、{fileCount} 个文件（路由阶段未提供附件内容；严禁返回 direct 或 web，若用于新增/修改学业事项请返回 academic_import，若用于看图/看文件普通问答请返回 full）。");
+                    routeNotes.Add($"【当前附带材料】用户本轮附加了 {imgCount} 张图片、{fileCount} 个文件（路由阶段未提供附件内容，严禁返回 direct 或 web）。");
                 }
+                if (!FollowsImportRoute(chatOptions))
+                    routeNotes.Add("【本轮设置】已关闭识别学业事项记录请求。不要返回 academic_import 或 archive_academic_import。按普通提问处理，需要查看材料时返回 full。");
                 if (!string.IsNullOrWhiteSpace(dynamicContextMemory))
                     routeNotes.Add(dynamicContextMemory);
                 var routeDynamicContext = routeNotes.Count == 0
@@ -585,8 +563,12 @@ public sealed partial class MainWindowViewModel
                 if (route == ChatQuestionRoute.Direct && capturedAttachments.Length > 0)
                     route = ChatQuestionRoute.Full;
                 // Recording what the group chats said needs them read first; the preview cards follow the answer.
-                if (archiveAcademicImport && route is ChatQuestionRoute.AcademicImport or ChatQuestionRoute.Direct or ChatQuestionRoute.Web or ChatQuestionRoute.Remember)
+                if (route == ChatQuestionRoute.ArchiveAcademicImport)
+                {
+                    archiveAcademicImport = _academicFeedback is not null && capturedScope is not null &&
+                        RecordsFromArchive(chatOptions);
                     route = ChatQuestionRoute.Full;
+                }
                 if (streamingTextFiles.Length > 0 && route != ChatQuestionRoute.Full)
                     throw new LocalAiException("attachment_requires_full_read",
                         "所选大文本须逐段读取。请使用全量总结处理这些附件。");
@@ -620,7 +602,7 @@ public sealed partial class MainWindowViewModel
                             capturedAttachmentWorkspace, token, questionImages: questionImages, sourceScope: capturedScope?.Scope, budget: routingBudget);
                         return;
                     }
-                    if (unscopedAutoRoute)
+                    if (unscopedAutoRoute && FollowsImportRoute(chatOptions))
                     {
                         CompleteAiLoadingStep("route", "学业日程模块尚未就绪",
                             elapsedOverride: TimeSpan.FromMilliseconds(routingMs));

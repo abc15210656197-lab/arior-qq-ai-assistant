@@ -287,17 +287,13 @@ public sealed partial class MainWindowViewModel
         return _advancedOptions;
     }
 
-    // Recognizes a recording request by its usual wording ("记一下", "改到周五") without asking the model.
-    private static bool RecognizesImportWording(AcademicAdvancedOptions options) =>
-        options.ChatImportDetection == AcademicChatImportDetection.Automatic;
-
     // Follows the model's judgement that a question asks to record or change an item.
     private static bool FollowsImportRoute(AcademicAdvancedOptions options) =>
-        options.ChatImportDetection != AcademicChatImportDetection.Off;
+        options.ChatImportDetection == AcademicChatImportDetection.ModelOnly;
 
     // "把群里说的……记下来": answered from the group chats first, then preview cards from the messages found.
     private static bool RecordsFromArchive(AcademicAdvancedOptions options) =>
-        options.ChatImportDetection != AcademicChatImportDetection.Off &&
+        FollowsImportRoute(options) &&
         options.ChatArchiveImport == AcademicChatArchiveImport.SearchThenPreview;
 
     /// <summary>
@@ -394,15 +390,13 @@ public sealed partial class MainWindowViewModel
 
         AdvancedOptionRow[] chatRows =
         [
-            AdvancedOptionRows.Row("在对话里说“记一下”“改到周五”时",
-                "是否把这类话识别为要记录或修改事项。记录前都会先给出预览卡片，由你确认后才保存。",
+            AdvancedOptionRows.Row("识别记录请求",
+                "控制对话中的提问能否转为新增或修改学业事项。生成的预览卡片由你确认后才保存。",
                 options => options.ChatImportDetection, (options, value) => options with { ChatImportDetection = value },
-                (AcademicChatImportDetection.Automatic, "自动识别",
-                    "程序先按常见说法识别；没认出来时，在选了对话范围并开启自动选择阅读范围的情况下，由模型判断。"),
-                (AcademicChatImportDetection.ModelOnly, "只由模型判断",
-                    "不按固定说法识别。只在选了对话范围并开启自动选择阅读范围时，由模型判断。"),
+                (AcademicChatImportDetection.ModelOnly, "由模型判断",
+                    "开启「自动选择阅读范围」时，由模型结合上下文判断。需要查群聊原文时，请先选对话范围。"),
                 (AcademicChatImportDetection.Off, "关闭",
-                    "这类话按普通提问回答，不生成预览卡片；“把群里说的……记下来”也一样。")),
+                    "按普通提问处理，不生成学业事项预览卡片。")),
             AdvancedOptionRows.Row("说“把群里说的……记下来”时",
                 "要记的内容需要先从群聊记录里找出来。上一项选了“关闭”时，这一项不起作用。",
                 options => options.ChatArchiveImport, (options, value) => options with { ChatArchiveImport = value },
