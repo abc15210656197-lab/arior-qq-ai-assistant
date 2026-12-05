@@ -630,6 +630,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
     private void SyncTargets(bool immediate, bool viewportChanged = false)
     {
         ResetMaterialTracks();
+        _dockedPairTracks = null;
+        _dockedPairGuide = null;
         var w = _orbitLayoutSize.Width > 40 ? _orbitLayoutSize.Width : (ActualWidth > 40 ? ActualWidth : 780);
         var h = _orbitLayoutSize.Height > 40 ? _orbitLayoutSize.Height : (ActualHeight > 40 ? ActualHeight : 600);
         LayoutStarHorizon(w, h);
@@ -646,6 +648,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         var allActiveSharedKinds = activeMaterialKinds.Length is 2 or 3
             ? activeMaterialKinds.Aggregate((common, kinds) => common & kinds)
             : 0;
+        var onlyPairSharedMaterials = !showTrefoil && activePlanets.Length == 2 && allActiveSharedKinds != 0 &&
+            activeMaterialKinds.All(kinds => kinds == allActiveSharedKinds);
         var threeSharedHosts = activePlanets.Length == 3 && allActiveSharedKinds != 0;
         var pairSharedKinds = threeSharedHosts
             ? (activeMaterialKinds[0] & activeMaterialKinds[1]) |
@@ -784,6 +788,12 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 var halfHostSeparation = (activePlanets[1].TargetX - activePlanets[0].TargetX) / 2;
                 if (halfHostSeparation > lobeRadius && clearBelow <= maxPy)
                     hy = Math.Max(hy, clearBelow);
+                else if (onlyPairSharedMaterials && halfHostSeparation > lobeRadius)
+                {
+                    // In a short viewport, the lower middle stays clear of the two lobes.
+                    hx = w * 0.5 + (idx - (otherIdle.Length - 1) / 2.0) * (2 * (p.Radius + PlanetHitPadding) + MaterialGap);
+                    hy = maxPy;
+                }
             }
             var preferred = new Point(hx, hy);
             var bounds = new Rect(new Point(minPx, minPy), new Point(maxPx, maxPy));
@@ -875,6 +885,31 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             .Concat(_materials.Where(m => m.CapturedBy.Count == 1)
                 .Select(m => (Center: new Point(m.TargetX, m.TargetY), Radius: m.Radius + MaterialHitPadding)))
             .ToList();
+        if (onlyPairSharedMaterials)
+        {
+            var hosts = activePlanets.Select(host => new ModelMonitorMaterialOrbits.Body(
+                new Point(host.TargetX, host.TargetY), host.Radius + PlanetHitPadding)).ToArray();
+            var obstacles = planetDisks.Select(disk => new ModelMonitorMaterialOrbits.Body(disk.Center, disk.Radius)).ToArray();
+            var materials = shared.Select(material => new ModelMonitorMaterialOrbits.Material(
+                default, material.Radius + MaterialHitPadding, hosts, GetMaterialMotionBounds(material))).ToArray();
+            if (ModelMonitorMaterialOrbits.DockSharedPair(materials, hosts, obstacles) is { } docks)
+            {
+                _dockedPairTracks = new ModelMonitorMaterialOrbits.Track[_materials.Length];
+                for (var i = 0; i < shared.Count; i++)
+                {
+                    var material = shared[i];
+                    _dockedPairTracks[Array.IndexOf(_materials, material)] = docks[i];
+                    (material.TargetX, material.TargetY) = (docks[i].Rest.X, docks[i].Rest.Y);
+                }
+                var path = docks[0].Orbit!;
+                _dockedPairGuide = CreateOrbitGuide([path.GuidePoints]);
+                // Keep idle materials clear of the entire swept band of the moving balls.
+                const int intervals = 32;
+                var clearance = dualSharedRadius + path.Length / (2 * intervals) + path.SampleError;
+                for (var interval = 0; interval < intervals; interval++)
+                    occupied.Add((path.PositionAtTurn(interval / (double)intervals), clearance));
+            }
+        }
         var displaced = new List<(MaterialNode Material, Point Center, Rect Bounds)>();
         foreach (var material in idle)
         {
@@ -886,7 +921,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 displaced.Add((material, center, bounds));
         }
 
-        var groups = shared.GroupBy(m => string.Join("|", m.CapturedBy.Select(p => p.NodeKey).OrderBy(k => k, StringComparer.Ordinal))).ToArray();
+        var groups = _dockedPairTracks is not null ? [] : shared
+            .GroupBy(m => string.Join("|", m.CapturedBy.Select(p => p.NodeKey).OrderBy(k => k, StringComparer.Ordinal))).ToArray();
         var fixedCount = occupied.Count;
         var regularClearance = PlaceRemainingMaterials(compact: false);
         if (regularClearance < 0)

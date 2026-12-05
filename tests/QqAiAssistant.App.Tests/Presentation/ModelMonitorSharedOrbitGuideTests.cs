@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 
@@ -8,6 +9,129 @@ namespace QqAiAssistant.App.Tests.Presentation;
 
 public sealed partial class GroupMemoryManagementRenderTests
 {
+    [Theory]
+    [InlineData(false, 1208, 919)]
+    [InlineData(true, 1208, 919)]
+    [InlineData(false, 780, 440)]
+    [InlineData(false, 780, 520)]
+    public void Five_materials_shared_by_two_chat_lanes_follow_one_horizontal_figure_eight(
+        bool isReadingLane, double width, double height) => host.Run(() =>
+    {
+        var canvas = new ModelMonitorCanvas
+        {
+            Width = width,
+            Height = height,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Top
+        };
+        ModelMaterialKind[] kinds =
+        [
+            ModelMaterialKind.Rules, ModelMaterialKind.Dedup, ModelMaterialKind.GroupBackground,
+            ModelMaterialKind.QqMessages, ModelMaterialKind.Profile
+        ];
+        string[] names = ["任务规则", "日程/查重", "群聊背景", "QQ消息", "整体记忆"];
+        var materials = kinds.Zip(names, (kind, name) =>
+            new ModelActivityMaterial(kind, name, name, 1, 1, 100, "")).ToArray();
+        var lanes = Enumerable.Range(1, 2).Select(slot => new MonitorPlanetVisualState(
+            isReadingLane ? $"read:{slot}" : $"Chat:call:{slot}", ModelPlanetKind.Chat,
+            $"call:{slot}", $"主对话 {slot}", true, true, false,
+            1, "处理中", materials) { IsReadingLane = isReadingLane }).ToArray();
+        MonitorPlanetVisualState[] planets =
+        [
+            new("Academic", ModelPlanetKind.Academic, null, "学业整理", false, true, false, 0, "空闲", []),
+            new("Memory", ModelPlanetKind.Memory, null, "群聊记忆", false, true, false, 0, "空闲", []),
+            .. lanes
+        ];
+        var selections = kinds.Select(kind => new MonitorSelection(MonitorSelectionKind.Material, Material: kind)).ToArray();
+        var occupied = planets.Select(planet => new MonitorSelection(MonitorSelectionKind.Planet,
+                Planet: planet.Kind, CallId: planet.CallId))
+            .Concat(new[] { ModelMaterialKind.Images, ModelMaterialKind.ChatHistory }
+                .Select(kind => new MonitorSelection(MonitorSelectionKind.Material, Material: kind))).ToArray();
+        using var window = new HwndSource(new HwndSourceParameters("Two reading lanes", 2100, 1700)
+        {
+            PositionX = -10000, PositionY = -10000, WindowStyle = unchecked((int)0x80000000)
+        });
+        window.RootVisual = canvas;
+        try
+        {
+            Assert.True(PumpMonitorMotionUntil(() => canvas.IsLoaded && canvas.RenderSize == new Size(width, height)));
+            canvas.UpdateState(new MonitorCanvasState("test", 2, false, "模型监控", "处理中", planets));
+            canvas.SettleLayoutForTest();
+            canvas.AdvanceMotionFrame(0.03);
+            Assert.True(PumpMonitorMotionUntil(() => canvas.IsMaterialMotionReady, 10_000));
+            var guide = Assert.Single(RenderedSharedGuides(canvas));
+            var guideDrawing = Assert.Single(Drawings(VisualTreeHelper.GetDrawing(canvas)), drawing => drawing.Geometry == guide);
+            Assert.Equal(Color.FromArgb(0xD0, 0xE7, 0xCF, 0x8C), Assert.IsType<SolidColorBrush>(guideDrawing.Pen?.Brush).Color);
+            var outline = PathGeometry.CreateFromGeometry(guide);
+            Assert.True(Assert.Single(outline.Figures).IsClosed);
+            var (left, right) = (canvas.GetSelectionAnchor(occupied[2]).Center, canvas.GetSelectionAnchor(occupied[3]).Center);
+            Assert.True(left.X < right.X);
+            Assert.Equal(left.Y, right.Y, 3);
+            Assert.True(guide.Bounds.Left < left.X && guide.Bounds.Right > right.X);
+            var winding = Winding(left);
+            Assert.Equal(1, Math.Abs(winding));
+            Assert.Equal(-winding, Winding(right));
+
+            if (SystemParameters.ClientAreaAnimation)
+            {
+                canvas.AdvanceMotionFrame(20);
+                var initial = selections.Select(canvas.GetSelectionAnchor).ToArray();
+                var stroke = new Pen(Brushes.Black, 3);
+                for (var frame = 0; frame <= 120; frame++)
+                {
+                    var moving = selections.Select(canvas.GetSelectionAnchor).ToArray();
+                    var bodies = occupied.Select(canvas.GetSelectionAnchor).Concat(moving).ToArray();
+                    for (var i = 0; i < moving.Length; i++)
+                    {
+                        var (center, radius) = moving[i];
+                        Assert.True(guide.StrokeContains(stroke, center), $"{kinds[i]} left the shared orbit at frame {frame}.");
+                        Assert.True(new Rect(canvas.RenderSize).Contains(new Rect(center.X - radius, center.Y - radius, 2 * radius, 2 * radius)));
+                        foreach (var other in bodies.Take(occupied.Length + i))
+                            Assert.True((center - other.Center).Length >= radius + other.Radius,
+                                $"{kinds[i]} overlapped a planet at frame {frame}.");
+                        if (frame == 1) Assert.True((center - initial[i].Center).Length > 0.01);
+                        if (frame == 120) Assert.InRange((center - initial[i].Center).Length, 0, 0.001);
+                    }
+                    if (frame < 120) canvas.AdvanceMotionFrame(0.5);
+                }
+
+                var beforePause = selections.Select(canvas.GetSelectionAnchor).ToArray();
+                canvas.SetOpenDetailTargets([selections[0]]);
+                canvas.AdvanceMotionFrame(10);
+                Assert.Equal(beforePause, selections.Select(canvas.GetSelectionAnchor).ToArray());
+                Assert.Same(guide, Assert.Single(RenderedSharedGuides(canvas)));
+            }
+
+            if (!isReadingLane && width == 1208 &&
+                Environment.GetEnvironmentVariable("ARIOR_CAPTURE_DUAL_READING_ORBIT_PNG") is { Length: > 0 } path)
+            {
+                const double dpi = 120;
+                var bitmap = new RenderTargetBitmap((int)Math.Ceiling(canvas.ActualWidth * dpi / 96),
+                    (int)Math.Ceiling(canvas.ActualHeight * dpi / 96), dpi, dpi, PixelFormats.Pbgra32);
+                bitmap.Render(canvas);
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                using var file = File.Create(path);
+                encoder.Save(file);
+            }
+
+            int Winding(Point center)
+            {
+                var previous = outline.Figures[0].StartPoint - center;
+                var angle = 0.0;
+                for (var step = 1; step <= 256; step++)
+                {
+                    outline.GetPointAtFractionLength(step / 256.0, out var point, out _);
+                    var current = point - center;
+                    angle += Math.Atan2(Vector.CrossProduct(previous, current), previous * current);
+                    previous = current;
+                }
+                return (int)Math.Round(angle / Math.Tau);
+            }
+        }
+        finally { window.RootVisual = null; }
+    });
+
     [Fact]
     public void Reading_trefoil_stays_in_place_during_an_empty_slot_and_batch_replacement() => host.Run(() =>
     {

@@ -19,6 +19,8 @@ public sealed partial class ModelMonitorCanvas
     private PlanetNode[] _trefoilPlanets = [];
     private Rect _readingGuideBounds;
     private StreamGeometry? _sharedOrbitGuide;
+    private StreamGeometry? _dockedPairGuide;
+    private ModelMonitorMaterialOrbits.Track[]? _dockedPairTracks;
     private Rect[] _singleOrbitGuideBounds = [];
     private readonly HashSet<PlanetNode> _sharedGuideHosts = [];
     private bool _hasMovingMaterialTrack;
@@ -125,6 +127,7 @@ public sealed partial class ModelMonitorCanvas
         if (!canAdvance && !(forStaticGuide && _hasLaidOut && !_orbitIsSettling && !_dragMoved)) return false;
         if (_materialTracks is not null) return canAdvance && _hasMovingMaterialTrack;
         if (_materialPlan is not null) return false;
+        if (MaterialOrbitsPaused && _dockedPairTracks is not null) return false;
 
         var bodies = new Dictionary<PlanetNode, ModelMonitorMaterialOrbits.Body>(_planets.Count);
         foreach (var planet in _planets)
@@ -135,7 +138,8 @@ public sealed partial class ModelMonitorCanvas
         for (var i = 0; i < materials.Length; i++)
         {
             var material = _materials[i];
-            var center = new Point(material.X, material.Y);
+            var center = _dockedPairTracks?[i] is { IsMoving: true } dock
+                ? dock.Rest : new Point(material.X, material.Y);
             materials[i] = new(center, material.Radius + MaterialHitPadding,
                 material.CapturedBy.Select(host => bodies[host]).ToArray(), GetMaterialMotionBounds(material));
             usesReadingHosts[i] = _trefoilPlanets.Length == 3 && material.CapturedBy.Count == 3 &&
@@ -149,21 +153,24 @@ public sealed partial class ModelMonitorCanvas
         var obstacles = bodies.Values.ToArray();
         var readingOrbit = _readingOrbit;
         var readingHosts = _trefoilPlanets.Select(planet => bodies[planet]).ToArray();
+        var dockedPairTracks = _dockedPairTracks;
+        var dockedPairOrbit = dockedPairTracks?.First(track => track.IsMoving).Orbit;
         _ = Task.Run(() =>
         {
             ModelMonitorMaterialOrbits.Track[]? tracks = null;
-            try { tracks = ModelMonitorMaterialOrbits.Plan(materials, obstacles, plan.Token, readingOrbit, readingHosts); }
+            try { tracks = ModelMonitorMaterialOrbits.Plan(materials, obstacles, plan.Token, readingOrbit, readingHosts, dockedPairTracks); }
             catch (OperationCanceledException) when (plan.IsCancellationRequested) { }
             catch (Exception error)
             {
                 Debug.WriteLine(error);
-                tracks = materials.Select(material => new ModelMonitorMaterialOrbits.Track(material.Rest)).ToArray();
+                tracks = materials.Select((material, index) => dockedPairTracks?[index] is { IsMoving: true } dock
+                    ? dock : new ModelMonitorMaterialOrbits.Track(material.Rest)).ToArray();
             }
 
             var readingTrack = tracks?.Where((track, index) => usesReadingHosts[index] && track.HostCount == 3)
                 .FirstOrDefault().Orbit;
             var guide = tracks is null || plan.IsCancellationRequested ? null : CreateSharedOrbitGuide(
-                tracks.Where(track => !ReferenceEquals(track.Orbit, readingTrack)));
+                tracks.Where(track => !ReferenceEquals(track.Orbit, readingTrack) && !ReferenceEquals(track.Orbit, dockedPairOrbit)));
             var circles = tracks is null || plan.IsCancellationRequested ? [] : tracks
                 .Where(track => track.HostCount == 1).Select(track => track.Orbit!).Distinct()
                 .Select(path => path.Bounds).ToArray();
@@ -249,9 +256,11 @@ public sealed partial class ModelMonitorCanvas
 
         if (_orbitIsSettling || _dragMoved) return;
         if (_readingOrbitGuide is not null) dc.DrawGeometry(null, SharedOrbitPen, _readingOrbitGuide);
+        if (_dockedPairGuide is not null) dc.DrawGeometry(null, SharedOrbitPen, _dockedPairGuide);
         foreach (var planet in activePlanets)
         {
-            if (_sharedGuideHosts.Contains(planet) || (_readingOrbitGuide is not null && _trefoilPlanets.Contains(planet))) continue;
+            if (_dockedPairGuide is not null || _sharedGuideHosts.Contains(planet) ||
+                (_readingOrbitGuide is not null && _trefoilPlanets.Contains(planet))) continue;
             var radius = planet.Radius + NearOrbitOffset;
             dc.DrawEllipse(null, NearOrbitDashedPen, new Point(planet.X, planet.Y), radius, radius);
         }

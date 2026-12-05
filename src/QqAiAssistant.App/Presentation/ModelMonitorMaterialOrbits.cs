@@ -62,7 +62,7 @@ internal static partial class ModelMonitorMaterialOrbits
 
     internal static Track[] Plan(IReadOnlyList<Material> materials, IReadOnlyList<Body> obstacles,
         CancellationToken cancellationToken = default, Path? readingOrbit = null,
-        IReadOnlyList<Body>? readingHosts = null)
+        IReadOnlyList<Body>? readingHosts = null, Track[]? dockedTracks = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         obstacles = obstacles.Concat(materials.SelectMany(material => material.Hosts)).Distinct().ToArray();
@@ -71,7 +71,8 @@ internal static partial class ModelMonitorMaterialOrbits
         {
             Hosts = SortHosts(material.Hosts)
         }).ToArray();
-        var tracks = materials.Select(material => new Track(material.Rest)).ToArray();
+        var tracks = materials.Select((material, index) => dockedTracks is not null && dockedTracks[index].IsMoving
+            ? dockedTracks[index] : new Track(material.Rest)).ToArray();
         var freeToDepart = GetDepartureClearance(materials, obstacles);
         var fits = new Dictionary<(Path Path, double Radius, Rect Bounds), bool>();
         var sharedGroups = Enumerable.Range(0, materials.Count)
@@ -87,7 +88,8 @@ internal static partial class ModelMonitorMaterialOrbits
         var singleGroups = Enumerable.Range(0, materials.Count).Where(index => materials[index].Hosts.Count == 1)
             .ToLookup(index => materials[index].Hosts[0]);
         var singlePathCache = new Dictionary<(Body Host, double Radius), Path[]>();
-        var fittingHostPaths = Enumerable.Range(0, materials.Count).Select(GetFittingHostPaths).ToArray();
+        var fittingHostPaths = Enumerable.Range(0, materials.Count)
+            .Select(index => tracks[index].IsMoving ? [] : GetFittingHostPaths(index)).ToArray();
         var neighborPaths = new Dictionary<int, CachedCandidates<Path>>();
         var parkingClearance = new Dictionary<(Path Path, int Index, double Clearance), bool>();
         var approachCandidates = new Dictionary<(int Index, Path Path), CachedCandidates<Track>>();
@@ -103,8 +105,10 @@ internal static partial class ModelMonitorMaterialOrbits
         period = Math.Max(18, period * 1.04);
         if (fittingHostPaths.Any(paths => paths.Any(path => !hasMixedHostSets || path.IsTrefoil)))
             period = Math.Ceiling(period / TrefoilPeriodSeconds) * TrefoilPeriodSeconds;
+        if (dockedTracks is not null)
+            period = TrefoilPeriodSeconds;
         var pending = Enumerable.Range(0, materials.Count)
-            .Where(index => freeToDepart[index])
+            .Where(index => freeToDepart[index] && !tracks[index].IsMoving)
             .OrderByDescending(index => materials[index].Hosts.Count)
             .ToList();
 
@@ -466,11 +470,7 @@ internal static partial class ModelMonitorMaterialOrbits
             {
                 // At equal speeds only the relative phase matters. Reuse this
                 // calculation for other starting phases on the same path.
-                var points = path.Samples;
-                var padded = clearance + 2 * path.SampleError;
-                var squared = padded * padded;
-                result = Enumerable.Range(0, SampleCount).All(sample =>
-                    (points[sample] - points[(sample + separation) % SampleCount]).LengthSquared >= squared);
+                result = PhasesStayApart(path, separation, clearance);
                 sharedPhaseClearance.Add(key, result);
             }
             return result;
@@ -515,6 +515,55 @@ internal static partial class ModelMonitorMaterialOrbits
                 }
             }
         }
+    }
+
+    internal static Track[]? DockSharedPair(IReadOnlyList<Material> group, IReadOnlyList<Body> hosts,
+        IReadOnlyList<Body> obstacles)
+    {
+        var radius = group.Max(material => material.Radius);
+        var envelope = group[0] with { Radius = radius, Bounds = group.Select(material => material.Bounds).Aggregate(Rect.Intersect) };
+        var firstSlotCount = group.Count | 1;
+        foreach (var path in DoublePaths(hosts, radius, null))
+        {
+            if (!Fits(path, envelope, obstacles)) continue;
+            var separationFits = new Dictionary<int, bool>();
+            for (var slots = firstSlotCount; slots <= firstSlotCount + 8; slots += 2)
+            {
+                // Opposite phases would reach the crossing together on symmetric lobes.
+                // Start with an odd slot count, leaving a gap if the group size is even.
+                var phases = Enumerable.Range(0, group.Count)
+                    .Select(index => (int)Math.Round((index * slots / group.Count) * (double)SampleCount / slots))
+                    .ToArray();
+                var safe = true;
+                for (var i = 1; i < phases.Length && safe; i++)
+                    for (var j = 0; j < i && safe; j++)
+                    {
+                        var difference = phases[i] - phases[j];
+                        var gap = Math.Min(difference, SampleCount - difference);
+                        if (!separationFits.TryGetValue(gap, out safe))
+                            separationFits.Add(gap, safe = PhasesStayApart(path, gap, 2 * radius));
+                    }
+                if (!safe) continue;
+
+                return phases.Select(phase =>
+                {
+                    var rest = path.PositionAtTurn(phase / (double)SampleCount - CircleEntryTurns);
+                    var track = new Track(rest, path, phase, TrefoilPeriodSeconds);
+                    return track with { Entry = Enumerable.Range(0, EntrySteps + 1)
+                        .Select(step => track.PositionAt(EntrySeconds * step / EntrySteps)).ToArray() };
+                }).ToArray();
+            }
+        }
+        return null;
+    }
+
+    private static bool PhasesStayApart(Path path, int separation, double clearance)
+    {
+        var points = path.Samples;
+        var padded = clearance + 2 * path.SampleError;
+        var squared = padded * padded;
+        return Enumerable.Range(0, SampleCount).All(sample =>
+            (points[sample] - points[(sample + separation) % SampleCount]).LengthSquared >= squared);
     }
 
     private static bool[] GetDepartureClearance(IReadOnlyList<Material> materials, IReadOnlyList<Body> obstacles)
