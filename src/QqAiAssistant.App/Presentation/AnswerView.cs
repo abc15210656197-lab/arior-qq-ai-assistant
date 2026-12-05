@@ -674,6 +674,7 @@ public sealed class AnswerView : ContentControl
                 open.VerticalAlignment = VerticalAlignment.Top;
                 open.Cursor = Cursors.Hand;
                 AutomationProperties.SetName(open, "在收件查看");
+                open.RequestBringIntoView += KeepVisibleSourceActionInPlace;
                 open.Click += async (_, _) => await NavigateSourceAsync(citation);
                 Grid.SetColumn(open, 2);
                 row.Children.Add(open);
@@ -697,6 +698,30 @@ public sealed class AnswerView : ContentControl
             HorizontalAlignment = HorizontalAlignment.Left
         };
     }
+
+    private static void KeepVisibleSourceActionInPlace(object sender, RequestBringIntoViewEventArgs args)
+    {
+        if (sender is not Button action || !ReferenceEquals(args.TargetObject, action) || !args.TargetRect.IsEmpty)
+            return;
+
+        for (var parent = VisualTreeHelper.GetParent(action); parent is not null; parent = VisualTreeHelper.GetParent(parent))
+        {
+            if (parent is not ScrollContentPresenter viewport ||
+                viewport.TemplatedParent is not ScrollViewer scroll || scroll.CanContentScroll || scroll.ScrollableHeight <= 0)
+                continue;
+
+            // The document can report the position of the whole embedded source list instead of this row.
+            // Keep a visible action under the pointer and reveal the actual button when tabbing offscreen.
+            var bounds = action.TransformToAncestor(viewport).TransformBounds(new Rect(action.RenderSize));
+            if (bounds.Top >= viewport.ActualHeight)
+                scroll.ScrollToVerticalOffset(scroll.VerticalOffset + bounds.Bottom - viewport.ActualHeight);
+            else if (bounds.Bottom <= 0)
+                scroll.ScrollToVerticalOffset(scroll.VerticalOffset + bounds.Top);
+            args.Handled = true;
+            return;
+        }
+    }
+
 
     private bool CanNavigateSource(PresentationCitation citation) => _navigateSource is not null && !citation.IsLocalAttachment;
 

@@ -254,6 +254,60 @@ public sealed class AnswerViewTests
         Assert.Same(Assert.Single(document.Citations), opened);
     });
 
+    [Fact]
+    public void Visible_source_action_keeps_its_position_when_focus_requests_scrolling() => InSta(() =>
+    {
+        const string otherId = "msg_native_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        var longOriginal = string.Join("\n", Enumerable.Repeat("第一条原文的合成正文。", 32));
+        var followingText = string.Concat(Enumerable.Repeat("下面的回答还可以继续滚动。", 180));
+        var document = AnswerPresentationBuilder.Build(
+            $"课程说明。[message_id:{NativeId}][message_id:{otherId}]\n\n{followingText}",
+            [new AiEvidence(NativeId, longOriginal), new AiEvidence(otherId, SourceText)]);
+        var opened = new List<string>();
+        var view = new AnswerView(document, streaming: false, navigateSource: citation =>
+        {
+            opened.Add(citation.MessageId);
+            return Task.CompletedTask;
+        });
+        var outer = new ScrollViewer
+        {
+            Content = view,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Visible,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
+        };
+        outer.Measure(new Size(620, 250));
+        outer.Arrange(new Rect(0, 0, 620, 250));
+        outer.UpdateLayout();
+        var body = Descendants<RichTextBox>(view).Single();
+        var sources = ExpandSources(body.Document.Blocks.OfType<Paragraph>().First());
+        outer.UpdateLayout();
+        var action = Descendants<Button>(sources.Child)
+            .Where(button => AutomationProperties.GetName(button) == "在收件查看").Last();
+        var viewport = Descendants<ScrollContentPresenter>(outer).First();
+        var targetTop = action.TranslatePoint(new Point(0, 0), viewport).Y;
+        outer.ScrollToVerticalOffset(targetTop - viewport.ActualHeight + 5);
+        outer.UpdateLayout();
+        var position = action.TranslatePoint(new Point(0, 0), viewport).Y;
+        Assert.InRange(viewport.ActualHeight - position, 1, action.ActualHeight - 1);
+        var offset = outer.VerticalOffset;
+
+        // WPF requests BringIntoView when mouse-down moves focus to the embedded action.
+        action.BringIntoView();
+        outer.UpdateLayout();
+
+        Assert.Equal(offset, outer.VerticalOffset, precision: 3);
+        Assert.Equal(position, action.TranslatePoint(new Point(0, 0), viewport).Y, precision: 3);
+        action.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Assert.Equal([otherId], opened);
+
+        // Offscreen actions still need to scroll into view for keyboard navigation.
+        outer.ScrollToTop();
+        outer.UpdateLayout();
+        action.BringIntoView();
+        outer.UpdateLayout();
+        Assert.True(outer.VerticalOffset > 0);
+    });
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
