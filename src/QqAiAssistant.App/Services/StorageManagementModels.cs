@@ -70,6 +70,15 @@ public interface IStorageManagementService
     /// <summary>Per-kind cache sizes. Read-only: holds no preview, so it never invalidates one.</summary>
     Task<StorageCacheEstimate> EstimateCacheAsync(StorageCacheEstimateRequest request, CancellationToken token = default) =>
         Task.FromResult(new StorageCacheEstimate(0, 0, null));
+    Task<QqAiAssistant.Platform.Windows.Storage.ArchiveKeyBackupSummary> ExportArchiveKeyRecoveryAsync(
+        string destinationPath, string passphrase, CancellationToken token = default) =>
+        throw new NotSupportedException();
+    Task<QqAiAssistant.Platform.Windows.Storage.ArchiveKeyVerificationResult> VerifyArchiveKeyRecoveryAsync(
+        string backupPath, string passphrase, CancellationToken token = default) =>
+        throw new NotSupportedException();
+    Task<ArchivePortableExportResult> ExportPortableArchiveAsync(string targetParentDirectory,
+        IProgress<ArchiveExportProgress>? progress = null, CancellationToken token = default) =>
+        throw new NotSupportedException();
 }
 public sealed class StorageManagementException(string code, string message) : Exception(message)
 {

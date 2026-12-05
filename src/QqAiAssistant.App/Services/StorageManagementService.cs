@@ -323,6 +323,18 @@ public sealed class StorageManagementService(EncryptedMessageArchive archive, Ve
         finally { _actions.Release(); }
     }
 
+    public Task<ArchiveKeyBackupSummary> ExportArchiveKeyRecoveryAsync(string destinationPath, string passphrase,
+        CancellationToken token = default) =>
+        Task.Run(() => ArchiveKeyRecovery.ExportRecoveryFile(runtime, destinationPath, passphrase), token);
+
+    public Task<ArchiveKeyVerificationResult> VerifyArchiveKeyRecoveryAsync(string backupPath, string passphrase,
+        CancellationToken token = default) =>
+        Task.Run(() => ArchiveKeyRecovery.VerifyRecoveryFile(runtime, backupPath, passphrase), token);
+
+    public Task<ArchivePortableExportResult> ExportPortableArchiveAsync(string targetParentDirectory,
+        IProgress<ArchiveExportProgress>? progress = null, CancellationToken token = default) =>
+        Task.Run(() => ArchivePortableExporter.Export(archive, targetParentDirectory, progress, token), token);
+
     private sealed record FileCandidate(ArchiveLibraryAsset Asset, bool RemoveOriginal, ProtectedArtifactMetadata? Original);
     private sealed record LibraryEntry(ArchiveLibraryAsset Asset, ProtectedArtifactMetadata? Stamp);
     private sealed record LibraryScan(IReadOnlyList<LibraryEntry> Entries, int UnknownDate, int SelectedProtected);

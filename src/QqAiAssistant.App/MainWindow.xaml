@@ -4216,6 +4216,32 @@
                   </StackPanel>
                   </Expander>
                 </Border>
+                <Border x:Name="StorageBackupCard" Background="#F5F4F7" BorderBrush="#ECE8EF" BorderThickness="1" CornerRadius="14" Padding="16,14" Margin="0,12,0,0">
+                  <StackPanel>
+                    <TextBlock Text="归档备份与便携导出" Foreground="{StaticResource InkBrush}" FontSize="15" FontWeight="SemiBold"/>
+                    <TextBlock Text="归档密钥绑定当前 Windows 账户；重装系统或换电脑前请导出密钥恢复文件。也可离线导出全部归档消息、问答与学业整理为明文（Markdown / JSON）。"
+                               Style="{StaticResource Caption}" Margin="0,4,0,10"/>
+                    <WrapPanel>
+                      <Button Content="导出密钥恢复文件…" Click="ExportArchiveKeyBackup_OnClick" IsEnabled="{Binding CanRunArchiveBackup}"
+                              Style="{StaticResource SecondaryButton}" MinHeight="32" Padding="12,5" Margin="0,0,8,6"/>
+                      <Button Content="校验密钥恢复文件…" Click="VerifyArchiveKeyBackup_OnClick" IsEnabled="{Binding CanRunArchiveBackup}"
+                              Style="{StaticResource SecondaryButton}" MinHeight="32" Padding="12,5" Margin="0,0,8,6"/>
+                      <Button Content="导出归档（明文）…" Click="ExportPortableArchive_OnClick" IsEnabled="{Binding CanRunArchiveBackup}"
+                              Style="{StaticResource SecondaryButton}" MinHeight="32" Padding="12,5" Margin="0,0,0,6"/>
+                    </WrapPanel>
+                    <TextBlock Text="{Binding ArchiveBackupStatus}" Margin="0,4,0,0">
+                      <TextBlock.Style>
+                        <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                          <Style.Triggers>
+                            <DataTrigger Binding="{Binding ArchiveBackupStatusIsError}" Value="True">
+                              <Setter Property="Foreground" Value="#B13C42"/>
+                            </DataTrigger>
+                          </Style.Triggers>
+                        </Style>
+                      </TextBlock.Style>
+                    </TextBlock>
+                  </StackPanel>
+                </Border>
               </StackPanel>
             </ScrollViewer>
             <Grid x:Name="FileLibraryPage" Grid.Row="1" Margin="22,6,22,20" Visibility="{Binding IsStorageFileLibraryPage, Converter={StaticResource BooleanVisibility}}">

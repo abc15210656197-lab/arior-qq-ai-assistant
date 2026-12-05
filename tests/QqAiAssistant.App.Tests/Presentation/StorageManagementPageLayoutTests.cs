@@ -44,6 +44,10 @@ public sealed class StorageManagementPageLayoutTests
         var expanders = content.Children.OfType<Border>().Select(item => item.Child).OfType<Expander>().ToArray();
         Assert.Equal(2, expanders.Length);
         Assert.All(expanders, item => Assert.False(item.IsExpanded));
+        var backupCard = Assert.Single(Descendants(content).OfType<Border>(), item => item.Name == "StorageBackupCard");
+        Assert.Equal(CardGray, Assert.IsType<SolidColorBrush>(backupCard.Background).Color);
+        var backupButtons = Descendants(backupCard).OfType<Button>().Select(item => item.Content as string ?? string.Empty).ToArray();
+        Assert.Equal(["导出密钥恢复文件…", "校验密钥恢复文件…", "导出归档（明文）…"], backupButtons);
         var cleanup = Assert.IsType<StackPanel>(expanders[1].Content);
         var panel = MainWindow.InstallSettingsColumns(Assert.Single(cleanup.Children.OfType<Grid>()));
         TextElement.SetFontFamily(frame, new FontFamily("Microsoft YaHei UI, Segoe UI")); TextElement.SetFontSize(frame, 13);
@@ -281,6 +285,9 @@ public sealed class StorageManagementPageLayoutTests
         public string CacheCleanupButtonText => "清理所选 · 8 MiB";
         public bool CanStartCacheCleanup => true;
         public string CacheCleanupHint => "清理前会列出确切内容；消息、问答历史和设置不受影响。";
+        public bool CanRunArchiveBackup => true;
+        public string ArchiveBackupStatus => "归档密钥绑定当前 Windows 账户；重装系统或换机前建议导出恢复文件，也可随时离线导出明文归档。";
+        public bool ArchiveBackupStatusIsError => false;
 
         private static StorageCacheOption[] CacheOptions()
         {

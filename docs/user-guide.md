@@ -1,3 +1,5 @@
+> **历史归档说明**：本文为早期预览演示版说明，仅作历史参考；当前实际功能与约束以 [live-user-guide.md](live-user-guide.md) 为准。
+
 # 南大 QQ AI 学业助手 · 演示版使用说明
 
 双击桌面的 **南大 QQ AI 学业助手（演示版）** 打开客户端。程序保存在 `D:\QQ-AI-Assistant\App\Preview`，桌面快捷方式只是打开它的入口。

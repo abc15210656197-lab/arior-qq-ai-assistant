@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Windows;
 using System.Windows.Threading;
 using QqAiAssistant.App.Services;
@@ -387,10 +388,24 @@ public partial class App : Application
             /* Persistent model usage ledger is best-effort and must never block startup. */
         }
         DiagnosticEvents.Record(DiagnosticOperation.Startup, DiagnosticOutcome.Started);
-        _liveSession = await LiveDesktopSession.CreateAsync(runtime, action =>
+        try
         {
-            if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(action);
-        }, cancellationToken);
+            _liveSession = await LiveDesktopSession.CreateAsync(runtime, action =>
+            {
+                if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(action);
+            }, cancellationToken);
+        }
+        catch (CryptographicException) when (ArchiveKeyRecovery.HasExistingDatabase(runtime))
+        {
+            var loadingOwner = Current?.Windows.OfType<StartupWindow>().FirstOrDefault(window => window.IsVisible);
+            if (loadingOwner is not null) loadingOwner.Topmost = false;
+            var recovered = ArchiveKeyPassphraseWindow.ShowStartupRecoveryDialog(loadingOwner, runtime);
+            if (!recovered) throw;
+            _liveSession = await LiveDesktopSession.CreateAsync(runtime, action =>
+            {
+                if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(action);
+            }, cancellationToken);
+        }
         cancellationToken.ThrowIfCancellationRequested();
         reportStage?.Invoke("正在载入本机设置");
         var aiDefaults = await Task.Run(AiScopeDefaultPolicy.Load, cancellationToken);

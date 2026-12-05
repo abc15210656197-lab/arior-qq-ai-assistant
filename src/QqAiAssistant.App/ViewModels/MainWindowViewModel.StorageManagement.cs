@@ -368,7 +368,7 @@ public sealed partial class MainWindowViewModel
         foreach (var name in new[] { nameof(CanReadStorageManagement), nameof(CanChangeStorageFilters), nameof(CanSelectStorageConversations),
             nameof(CanPreviewStorageCleanup), nameof(CanExecuteStorageCleanup), nameof(CanCancelStorageManagementRead), nameof(CanRestoreStorageRanges), nameof(StorageFilterValidationText),
             nameof(CanCleanOldReleases), nameof(CanExecuteCacheCleanup), nameof(CanStartCacheCleanup), nameof(CanStartConversationCleanup),
-            nameof(CanExecuteConversationCleanup) }) OnPropertyChanged(name);
+            nameof(CanExecuteConversationCleanup), nameof(CanRunArchiveBackup) }) OnPropertyChanged(name);
         _selectAllRemovableReleasesCommand?.NotifyCanExecuteChanged();
         RefreshStorageManagementCommand?.NotifyCanExecuteChanged(); PreviewStorageCleanupCommand?.NotifyCanExecuteChanged(); CancelStorageManagementReadCommand?.NotifyCanExecuteChanged();
         _storageConfirmation?.Refresh();
