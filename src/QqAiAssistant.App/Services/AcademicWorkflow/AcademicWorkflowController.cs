@@ -886,15 +886,23 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 lock (_gate)
                 {
                     token.ThrowIfCancellationRequested();
-                    store.EnsureArchiveReconciliation(snapshot.AuthorizationVersion, DateTimeOffset.UtcNow, ignoredReadingGroups);
+                    store.EnsureArchiveReconciliation(snapshot.AuthorizationVersion, _clock.GetUtcNow(), ignoredReadingGroups);
                     store.StartResummary(snapshot.AuthorizationVersion);
                 }
 
-            var queue = UpdateQuietQueue(store, account, allowed, quietWindowRevision, token);
+            var allowedSet = allowed.Keys.ToHashSet(StringComparer.Ordinal);
+            var hasArchiveRefresh = store.ReadArchiveRefresh(snapshot.AuthorizationVersion, allowedSet, ignoredReadingGroups) is not null &&
+                store.OfficialQueueCapacity(1) > 0;
+            var queue = UpdateQuietQueue(store, account, allowed, quietWindowRevision, token, archiveRefreshPending: hasArchiveRefresh);
             if (queue is null) return false;
             var archiveRefreshPending = ReceiveArchiveRefreshPage(account, store, allowed, snapshot.AuthorizationVersion,
                 ignoredReadingGroups, token, out var archivePageScanned);
-            if (archivePageScanned)
+            if (archiveRefreshPending && store.OfficialQueueCapacity(1) > 0)
+            {
+                _ = UpdateQuietQueue(store, account, allowed, quietWindowRevision, token, archiveRefreshPending: true);
+                return true;
+            }
+            if (archivePageScanned || hasArchiveRefresh != archiveRefreshPending)
             {
                 queue = UpdateQuietQueue(store, account, allowed, quietWindowRevision, token, archiveRefreshPending);
                 if (queue is null) return true;
@@ -1052,6 +1060,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (memory.Unavailable) return false;
             var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
             if (!await PrepareModelAsync(model, token)) return false;
+            if (selected.Count == batch.Count && selected.Count < AcademicNoticeExtractor.MaximumBatchSize &&
+                store.HasAdditionalUnstartedBatchMembers(selected))
+                return true;
             IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted;
             string? dispatchedAccount = null;
             var batchStartedUtc = DateTimeOffset.UtcNow;
@@ -1274,7 +1285,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             capacity = store.OfficialQueueCapacity(capacity);
             if (capacity == 0) return false;
             var complete = sources.Count <= capacity;
-            scanned = store.ApplyArchiveRefreshPage(refresh, sources.Take(capacity).ToArray(), complete, DateTimeOffset.UtcNow);
+            scanned = store.ApplyArchiveRefreshPage(refresh, sources.Take(capacity).ToArray(), complete, _clock.GetUtcNow());
             return !complete;
         }
     }

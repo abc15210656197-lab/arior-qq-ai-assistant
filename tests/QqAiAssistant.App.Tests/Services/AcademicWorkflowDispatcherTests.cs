@@ -1,12 +1,17 @@
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.Services;
 using QqAiAssistant.App.Services.AcademicWorkflow;
 using QqAiAssistant.App.Services.LocalAi;
+using QqAiAssistant.Contracts.Messages;
+using QqAiAssistant.Contracts.Sources;
+using QqAiAssistant.Core.Storage;
 using QqAiAssistant.Platform.Windows.Storage;
 
 namespace QqAiAssistant.App.Tests.Services;
@@ -269,6 +274,216 @@ public sealed class AcademicWorkflowDispatcherTests
         Assert.False(AcademicExtractionWire.IsValid(request, [.. request.Evidence, foreignContext], request.AcademicExistingItems));
     }
 
+    [Fact]
+    public async Task StartupBackfillPaginationDoesNotSplitSameGroupAcrossPages()
+    {
+        const string account = "10001";
+        const string groupId = "20001";
+        const string groupName = "合成课程群";
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var process = typeof(AcademicWorkflowController).GetMethod("ProcessAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        var archiveHistory = typeof(LiveDesktopSession).GetMethod("ArchiveHistoryMessages", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        // Case A: default 10-minute quiet window + pre-existing sealed batch + 2 startup backfill pages -> all merge into 1 batch after backfill ends.
+        {
+            var now = DateTimeOffset.UtcNow;
+            var clock = new ManualClock(now);
+            var dbPath = NewTempDbPath("startup-backfill-quiet");
+            var key = RandomNumberGenerator.GetBytes(32);
+            try
+            {
+                using var archive = EncryptedMessageArchive.OpenForTests(dbPath, key);
+                archive.BindAccount(account);
+                var old1 = BackfillEnvelope(account, groupId, groupName, "old-1", "旧通知一：本周交作业。", now.AddMinutes(-30), now.AddMinutes(-15), MessageSourceType.NapCatRealtime);
+                var old2 = BackfillEnvelope(account, groupId, groupName, "old-2", "旧通知二：下周小测。", now.AddMinutes(-29), now.AddMinutes(-15), MessageSourceType.NapCatRealtime);
+                archive.Ingest([old1, old2]);
+
+                var seedStore = new AcademicWorkflowStore(archive, account);
+                seedStore.Enable([groupId], now.AddDays(-3));
+                seedStore.SeedPreview([], seedStore.Snapshot(includeTimetableItems: false).AuthorizationVersion);
+                seedStore.ConfirmPreview();
+                seedStore.EnqueueBatch([
+                    new AcademicSource(old1.Message.MessageId, groupId, groupName, old1.Message.ServerTimestampUtc),
+                    new AcademicSource(old2.Message.MessageId, groupId, groupName, old2.Message.ServerTimestampUtc)
+                ], receivedAtUtc: now.AddMinutes(-15));
+                var preSealed = seedStore.AdvanceOfficialQuietWindow(now.AddMinutes(-5), AcademicNoticeExtractor.MaximumBatchSize,
+                    new HashSet<string>([groupId], StringComparer.Ordinal), false);
+                Assert.Equal(2, preSealed.DueJobs.Count);
+
+                var session = CreateUninitializedSession(archive);
+                var model = new RecordingExtractModel();
+                await using var controller = new AcademicWorkflowController(session, model, _ => Task.CompletedTask,
+                    readWorkspaceMemory: () => null, deferBackgroundWorkers: true, clock: clock);
+                controller.SetContext(account, [new AcademicDrawerGroup(groupId, groupName)]);
+
+                session.BeginStartupBackfillGroup(groupId);
+                var page1 = Enumerable.Range(1, 3).Select(i => BackfillEnvelope(account, groupId, groupName,
+                    $"p1-{i}", $"补查第一页第{i}条通知。", now.AddMinutes(-12 + i), now, MessageSourceType.NapCatBackfill)).ToArray();
+                archiveHistory.Invoke(session, [page1]);
+                clock.Fire(now);
+
+                var liveAfterPage1 = controller.GetScheduleSnapshot().ProcessingLiveState!;
+                Assert.Empty(liveAfterPage1.QuietWaitingGroups);
+                Assert.Equal(5, Assert.Single(liveAfterPage1.SealedWaitingGroups).MessageCount);
+                Assert.False(await Assert.IsAssignableFrom<Task<bool>>(process.Invoke(controller, [stop.Token])).WaitAsync(stop.Token));
+                Assert.Empty(model.DispatchedBatches);
+
+                var page2 = Enumerable.Range(1, 4).Select(i => BackfillEnvelope(account, groupId, groupName,
+                    $"p2-{i}", $"补查第二页第{i}条早期通知。", now.AddMinutes(-60 + i), now.AddSeconds(1), MessageSourceType.NapCatBackfill)).ToArray();
+                archiveHistory.Invoke(session, [page2]);
+                clock.Fire(now.AddSeconds(1));
+
+                var liveAfterPage2 = controller.GetScheduleSnapshot().ProcessingLiveState!;
+                Assert.Empty(liveAfterPage2.QuietWaitingGroups);
+                Assert.Equal(9, Assert.Single(liveAfterPage2.SealedWaitingGroups).MessageCount);
+
+                session.EndStartupBackfillGroup(groupId);
+                clock.Fire(now.AddSeconds(2));
+                Assert.True(await Assert.IsAssignableFrom<Task<bool>>(process.Invoke(controller, [stop.Token])).WaitAsync(stop.Token));
+                var dispatched = Assert.Single(model.DispatchedBatches);
+                Assert.Equal(9, dispatched.Count);
+            }
+            finally { DeleteTempDb(dbPath, key); }
+        }
+
+        // Case B: quietWindow = 0 + 2 startup backfill pages -> deferred during backfill and dispatched as one 7-message batch.
+        {
+            var now = DateTimeOffset.UtcNow;
+            var clock = new ManualClock(now);
+            var dbPath = NewTempDbPath("startup-backfill-zero-quiet");
+            var key = RandomNumberGenerator.GetBytes(32);
+            try
+            {
+                using var archive = EncryptedMessageArchive.OpenForTests(dbPath, key);
+                archive.BindAccount(account);
+                var seedStore = new AcademicWorkflowStore(archive, account);
+                seedStore.Enable([groupId], now.AddDays(-3));
+                seedStore.SeedPreview([], seedStore.Snapshot(includeTimetableItems: false).AuthorizationVersion);
+                seedStore.ConfirmPreview();
+                seedStore.SaveLearningInterval(AcademicLearningInterval.OfficialQuietWindow, 0);
+
+                var session = CreateUninitializedSession(archive);
+                var model = new RecordingExtractModel();
+                await using var controller = new AcademicWorkflowController(session, model, _ => Task.CompletedTask,
+                    readWorkspaceMemory: () => null, deferBackgroundWorkers: true, clock: clock);
+                controller.SetContext(account, [new AcademicDrawerGroup(groupId, groupName)]);
+
+                session.BeginStartupBackfillGroup(groupId);
+                var page1 = Enumerable.Range(1, 3).Select(i => BackfillEnvelope(account, groupId, groupName,
+                    $"z1-{i}", $"零静默第一页第{i}条。", now.AddMinutes(-20 + i), now, MessageSourceType.NapCatBackfill)).ToArray();
+                archiveHistory.Invoke(session, [page1]);
+                Assert.False(await Assert.IsAssignableFrom<Task<bool>>(process.Invoke(controller, [stop.Token])).WaitAsync(stop.Token));
+                Assert.Empty(model.DispatchedBatches);
+
+                var page2 = Enumerable.Range(1, 4).Select(i => BackfillEnvelope(account, groupId, groupName,
+                    $"z2-{i}", $"零静默第二页第{i}条。", now.AddMinutes(-50 + i), now.AddSeconds(1), MessageSourceType.NapCatBackfill)).ToArray();
+                archiveHistory.Invoke(session, [page2]);
+                session.EndStartupBackfillGroup(groupId);
+
+                Assert.True(await Assert.IsAssignableFrom<Task<bool>>(process.Invoke(controller, [stop.Token])).WaitAsync(stop.Token));
+                var dispatched = Assert.Single(model.DispatchedBatches);
+                Assert.Equal(7, dispatched.Count);
+            }
+            finally { DeleteTempDb(dbPath, key); }
+        }
+
+        // Case C: ArchiveRefresh 2-page scan (256 + 4 = 260 messages) does not split across the page boundary.
+        {
+            var now = DateTimeOffset.UtcNow;
+            var clock = new ManualClock(now);
+            var dbPath = NewTempDbPath("archive-refresh-paging");
+            var key = RandomNumberGenerator.GetBytes(32);
+            try
+            {
+                using var archive = EncryptedMessageArchive.OpenForTests(dbPath, key);
+                archive.BindAccount(account);
+                var all = Enumerable.Range(1, 260).Select(i => BackfillEnvelope(account, groupId, groupName,
+                    $"ar-{i:D3}", $"第{i:D3}条归档补扫消息，请完成实验{i:D3}。", now.AddHours(-2).AddSeconds(i), now.AddHours(-2),
+                    MessageSourceType.NapCatRealtime)).ToArray();
+                archive.Ingest(all);
+
+                var seedStore = new AcademicWorkflowStore(archive, account);
+                seedStore.Enable([groupId], now.AddDays(-1));
+                seedStore.SeedPreview([], seedStore.Snapshot(includeTimetableItems: false).AuthorizationVersion);
+                seedStore.ConfirmPreview();
+                seedStore.EnsureArchiveReconciliation(seedStore.Snapshot(includeTimetableItems: false).AuthorizationVersion, now);
+
+                var session = CreateUninitializedSession(archive);
+                var model = new RecordingExtractModel();
+                await using var controller = new AcademicWorkflowController(session, model, _ => Task.CompletedTask,
+                    readWorkspaceMemory: () => null, deferBackgroundWorkers: true, clock: clock);
+                controller.SetContext(account, [new AcademicDrawerGroup(groupId, groupName)]);
+
+                // First ProcessAsync scans Page 1 (256 messages, complete = false) and must defer model dispatch.
+                Assert.True(await Assert.IsAssignableFrom<Task<bool>>(process.Invoke(controller, [stop.Token])).WaitAsync(stop.Token));
+                Assert.Empty(model.DispatchedBatches);
+
+                // Subsequent passes complete Page 2 (4 messages) and drain all 260 messages as 13 full batches of 20.
+                while (await Assert.IsAssignableFrom<Task<bool>>(process.Invoke(controller, [stop.Token])).WaitAsync(stop.Token)) { }
+                Assert.Equal(13, model.DispatchedBatches.Count);
+                Assert.All(model.DispatchedBatches, batch => Assert.Equal(AcademicNoticeExtractor.MaximumBatchSize, batch.Count));
+            }
+            finally { DeleteTempDb(dbPath, key); }
+        }
+    }
+
+    [Fact]
+    public async Task PreparedModelWaitReevaluatesWhenSealedBatchAbsorbsNewMessages()
+    {
+        const string account = "10001";
+        const string groupId = "20002";
+        const string groupName = "合成课程群";
+        var now = DateTimeOffset.UtcNow;
+        var clock = new ManualClock(now);
+        var dbPath = NewTempDbPath("prepare-model-absorb");
+        var key = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            using var archive = EncryptedMessageArchive.OpenForTests(dbPath, key);
+            archive.BindAccount(account);
+            var messages = Enumerable.Range(1, 6).Select(i => BackfillEnvelope(account, groupId, groupName,
+                $"pm-{i}", $"第{i}条课业通知：请核对提交。", now.AddMinutes(-30 + i), now.AddMinutes(-12),
+                MessageSourceType.NapCatRealtime)).ToArray();
+            archive.Ingest(messages.Take(2).ToArray());
+
+            var seedStore = new AcademicWorkflowStore(archive, account);
+            seedStore.Enable([groupId], now.AddDays(-1));
+            seedStore.SeedPreview([], seedStore.Snapshot(includeTimetableItems: false).AuthorizationVersion);
+            seedStore.ConfirmPreview();
+            seedStore.EnqueueBatch(messages.Take(2).Select(m => new AcademicSource(m.Message.MessageId, groupId, groupName,
+                m.Message.ServerTimestampUtc)).ToArray(), receivedAtUtc: now.AddMinutes(-12));
+
+            var session = CreateUninitializedSession(archive);
+            var model = new GatedExtractModel();
+            await using var controller = new AcademicWorkflowController(session, model, _ => Task.CompletedTask,
+                readWorkspaceMemory: () => null, deferBackgroundWorkers: true, clock: clock);
+            controller.SetContext(account, [new AcademicDrawerGroup(groupId, groupName)]);
+
+            var storeField = typeof(AcademicWorkflowController).GetField("_store", BindingFlags.Instance | BindingFlags.NonPublic)!;
+            var store = Assert.IsType<AcademicWorkflowStore>(storeField.GetValue(controller));
+            var process = typeof(AcademicWorkflowController).GetMethod("ProcessAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var firstPass = Assert.IsAssignableFrom<Task<bool>>(process.Invoke(controller, [stop.Token]));
+            await model.ModelsRequested.Task.WaitAsync(stop.Token);
+
+            // While PrepareModelAsync is still in flight, 4 new messages arrive and absorb into the unstarted sealed batch.
+            archive.Ingest(messages.Skip(2).ToArray());
+            store.EnqueueBatch(messages.Skip(2).Select(m => new AcademicSource(m.Message.MessageId, groupId, groupName,
+                m.Message.ServerTimestampUtc)).ToArray(), receivedAtUtc: now);
+            clock.Fire(now);
+
+            model.Models.SetResult(CodexCliAiClient.SupportedModelIds.Select(id => new AiModel(id)).ToArray());
+            Assert.True(await firstPass.WaitAsync(stop.Token));
+            Assert.Empty(model.DispatchedBatches);
+
+            Assert.True(await Assert.IsAssignableFrom<Task<bool>>(process.Invoke(controller, [stop.Token])).WaitAsync(stop.Token));
+            var dispatched = Assert.Single(model.DispatchedBatches);
+            Assert.Equal(6, dispatched.Count);
+        }
+        finally { DeleteTempDb(dbPath, key); }
+    }
+
     private sealed class CrossGroupModel : ILocalAiClient
     {
         public List<AiRequest> Requests { get; } = [];
@@ -337,5 +552,78 @@ public sealed class AcademicWorkflowDispatcherTests
         var operation = returned.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
         Assert.False(operation.IsCompleted);
         return operation;
+    }
+
+    private static string NewTempDbPath(string prefix) =>
+        Path.Combine(Path.GetDirectoryName(typeof(AcademicWorkflowDispatcherTests).Assembly.Location)!,
+            $"{prefix}-{Guid.NewGuid():N}.db");
+
+    private static void DeleteTempDb(string dbPath, byte[] key)
+    {
+        CryptographicOperations.ZeroMemory(key);
+        foreach (var suffix in new[] { "", "-wal", "-shm", "-journal" })
+            if (File.Exists(dbPath + suffix)) File.Delete(dbPath + suffix);
+    }
+
+    private static LiveDesktopSession CreateUninitializedSession(EncryptedMessageArchive archive)
+    {
+        var session = (LiveDesktopSession)RuntimeHelpers.GetUninitializedObject(typeof(LiveDesktopSession));
+        typeof(LiveDesktopSession).GetField("_archive", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, archive);
+        typeof(LiveDesktopSession).GetField("_catalogPublicationLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(session, typeof(Lock).GetConstructor(Type.EmptyTypes)!.Invoke(null));
+        typeof(LiveDesktopSession).GetField("_dispatch", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, new Action<Action>(action => action()));
+        var cancelledLifetime = new CancellationTokenSource();
+        cancelledLifetime.Cancel();
+        typeof(LiveDesktopSession).GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(session, cancelledLifetime);
+        return session;
+    }
+
+    private static SourceMessageEnvelope BackfillEnvelope(string account, string groupId, string groupName, string nativeId,
+        string text, DateTimeOffset sentAtUtc, DateTimeOffset observedAtUtc, MessageSourceType sourceType)
+    {
+        var conversation = new ConversationRef(account, ConversationKind.Group, groupId);
+        var identity = MessageIdentity.CreateStableNative(conversation.ScopeKey, "napcat:" + nativeId);
+        var message = new CanonicalMessage(identity, conversation.ScopeKey, groupName, "30003", "合成发送者",
+            sentAtUtc, observedAtUtc, observedAtUtc, [new MessageElement(0, MessageElementKind.Text, text)], conversation);
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(nativeId))).ToLowerInvariant();
+        var observation = new MessageObservation("obs-" + identity.MessageId, identity.MessageId, sourceType,
+            "synthetic-batch", nativeId, hash, "synthetic/v1", "synthetic/1",
+            new SourceTimestampMetadata(sentAtUtc.ToString("O", CultureInfo.InvariantCulture), SourceTimestampKind.Iso8601,
+                SourceTimeZoneStatus.ExplicitOffset, originalUtcOffsetMinutes: 0, fractionalSecondDigits: 7),
+            [], observedAtUtc);
+        return new SourceMessageEnvelope(message, observation);
+    }
+
+    private class RecordingExtractModel : ILocalAiClient
+    {
+        public List<IReadOnlyList<string>> DispatchedBatches { get; } = [];
+
+        public virtual Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AiModel>>(CodexCliAiClient.SupportedModelIds.Select(id => new AiModel(id)).ToArray());
+
+        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            var primary = request.Evidence.Where(item => item.AcademicContextFor is null).Select(item => item.MessageId).ToArray();
+            DispatchedBatches.Add(primary);
+            var reply = JsonSerializer.Serialize(primary.Select(id => new
+            {
+                source = id,
+                disposition = "background",
+                items = Array.Empty<object>()
+            }));
+            return Task.FromResult(new AiCompletion(reply, AiCompletionStatus.Completed, "stop"));
+        }
+    }
+
+    private sealed class GatedExtractModel : RecordingExtractModel
+    {
+        public TaskCompletionSource ModelsRequested { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource<IReadOnlyList<AiModel>> Models { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public override Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default)
+        {
+            ModelsRequested.TrySetResult();
+            return Models.Task.WaitAsync(cancellationToken);
+        }
     }
 }

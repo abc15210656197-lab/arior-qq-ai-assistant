@@ -102,17 +102,149 @@ public sealed class AcademicQuietWindowTenMinuteTests
         store.EnqueueBatch([Source("before")], receivedAtUtc: Arrived.AddMinutes(9));
         store.EnqueueBatch([Source("boundary")], receivedAtUtc: Arrived.AddMinutes(19));
         var queue = Advance(store, Arrived.AddMinutes(20).ToOffset(TimeSpan.FromHours(8)));
-        Assert.Equal(3, queue.DueJobs.Count);
-        Assert.Equal(new[] { "first", "first", "other" }, queue.DueJobs.Select(job => job.QuietBatchId));
-        Assert.Equal("boundary", Assert.Single(queue.QuietJobs).Source.MessageId);
-        Assert.Equal(Arrived.AddMinutes(29), queue.NextQuietWakeUtc);
+        Assert.Equal(4, queue.DueJobs.Count);
+        Assert.Equal(new[] { "first", "first", "first", "other" }, queue.DueJobs.Select(job => job.QuietBatchId));
+        Assert.Empty(queue.QuietJobs);
+        Assert.Null(queue.NextQuietWakeUtc);
+
+        // Once group 10002's sealed batch starts, later arrivals wait in the next quiet window.
+        var started = store.BeginOfficialAttempts(
+            queue.DueJobs.Where(job => job.Source.GroupId == "10002").ToArray(),
+            Arrived.AddMinutes(20));
+        Assert.Equal(3, started.Length);
+        store.EnqueueBatch([Source("after-start")], receivedAtUtc: Arrived.AddMinutes(20).AddSeconds(30));
 
         store = fixture.Open();
-        store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietWindow, 30);
+        store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietWindow, 15);
         var reopened = Advance(store, Arrived.AddMinutes(21));
-        Assert.Equal(queue.DueJobs, reopened.DueJobs);
-        Assert.Equal("boundary", Assert.Single(reopened.QuietJobs).Source.MessageId);
-        Assert.Equal(Arrived.AddMinutes(39), reopened.NextQuietWakeUtc);
+        Assert.Equal("other", Assert.Single(reopened.DueJobs, job => job.Attempts == 0).QuietBatchId);
+        Assert.Equal(3, reopened.DueJobs.Count(job => job.Source.GroupId == "10002" && job.QuietBatchId == "first" && job.Attempts == 1));
+        Assert.Equal("after-start", Assert.Single(reopened.QuietJobs).Source.MessageId);
+        Assert.Equal(Arrived.AddMinutes(35).AddSeconds(30), reopened.NextQuietWakeUtc);
+    }
+
+    [Fact]
+    public void SealedWaitingBatchAbsorbsLaterMessagesFromSameGroupBeforeDispatch()
+    {
+        var groups = new HashSet<string>(["10002", "10003"], StringComparer.Ordinal);
+        using (var fixture = new Fixture())
+        {
+            var store = fixture.Open();
+            store.Enable(["10002"], Arrived.AddHours(-1));
+            store.ObserveAcademicServiceHold(Arrived.AddMinutes(30));
+            store.EnqueueBatch([Source("m1"), Source("m2")], receivedAtUtc: Arrived);
+
+            var sealedInitial = Advance(store, Arrived.AddMinutes(10));
+            Assert.Empty(sealedInitial.QuietGroups);
+            Assert.Equal(2, Assert.Single(sealedInitial.SealedGroups).MessageCount);
+
+            // Four more arrivals while the sealed batch is still waiting must merge into the same batch.
+            store.EnqueueBatch([Source("m3"), Source("m4"), Source("m5"), Source("m6")], receivedAtUtc: Arrived.AddMinutes(12));
+            var absorbed = Advance(store, Arrived.AddMinutes(12));
+            Assert.Empty(absorbed.QuietGroups);
+            Assert.Empty(absorbed.QuietJobs);
+            var sealedGroup = Assert.Single(absorbed.SealedGroups);
+            Assert.Equal(6, sealedGroup.MessageCount);
+
+            var released = store.AdvanceOfficialQuietWindow(Arrived.AddMinutes(30), AcademicNoticeExtractor.MaximumBatchSize, groups, false);
+            Assert.Equal(6, released.DueJobs.Count);
+            Assert.All(released.DueJobs, job => Assert.Equal("m1", job.QuietBatchId));
+            var dispatched = AcademicWorkflowController.SelectOfficialDispatch(released.DueJobs, quietWindowEnabled: true, _ => true);
+            Assert.Equal(6, dispatched.Count);
+        }
+
+        // Single-pass evaluation with an already-due pair plus fresh arrivals must also coalesce into one batch.
+        using (var fixture = new Fixture())
+        {
+            var store = fixture.Open();
+            store.Enable(["10002"], Arrived.AddHours(-2));
+            store.EnqueueBatch([Source("old1"), Source("old2")], receivedAtUtc: Arrived.AddMinutes(-20));
+            store.EnqueueBatch([Source("new1"), Source("new2"), Source("new3"), Source("new4")], receivedAtUtc: Arrived);
+
+            var queue = Advance(store, Arrived);
+            Assert.Empty(queue.QuietGroups);
+            Assert.Equal(6, Assert.Single(queue.SealedGroups).MessageCount);
+            Assert.Equal(6, queue.DueJobs.Count);
+            Assert.All(queue.DueJobs, job => Assert.Equal("old1", job.QuietBatchId));
+        }
+    }
+
+    [Fact]
+    public void InFlightBatchIsUntouchedAndLaterMessagesEnterNextQuietBatch()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable(["10002"], Arrived.AddHours(-1));
+        store.EnqueueBatch([Source("first"), Source("second")], receivedAtUtc: Arrived);
+        var sealedQueue = Advance(store, Arrived.AddMinutes(10));
+        var started = store.BeginOfficialAttempts(sealedQueue.DueJobs, Arrived.AddMinutes(10));
+        Assert.Equal(2, started.Length);
+
+        store.EnqueueBatch([Source("next1"), Source("next2")], receivedAtUtc: Arrived.AddMinutes(11));
+        var afterArrival = Advance(store, Arrived.AddMinutes(12));
+        Assert.Empty(afterArrival.SealedGroups);
+        Assert.Empty(afterArrival.DueJobs);
+        var waiting = Assert.Single(afterArrival.QuietGroups);
+        Assert.Equal(2, waiting.MessageCount);
+        Assert.Equal(Arrived.AddMinutes(21), waiting.ReadyAtUtc);
+
+        // Even if the in-flight batch fails and enters retry, later messages remain in their own batch.
+        store.FinishOfficialAttempts(started, Arrived.AddMinutes(12), notBefore: Arrived.AddMinutes(15));
+        var nextSealed = Advance(store, Arrived.AddMinutes(21));
+        Assert.Equal(2, Assert.Single(nextSealed.SealedGroups).MessageCount);
+        var allReady = nextSealed.DueJobs;
+        Assert.Equal(4, allReady.Count);
+        Assert.Equal(new string?[] { "next1", "next1", "first", "first" },
+            allReady.OrderBy(job => job.Attempts).ThenBy(job => job.Source.MessageId, StringComparer.Ordinal)
+                .Select(job => job.QuietBatchId).ToArray());
+        var firstDispatched = AcademicWorkflowController.SelectOfficialDispatch(allReady, quietWindowEnabled: true, _ => true);
+        Assert.Single(firstDispatched);
+        Assert.Equal(1, firstDispatched[0].Attempts);
+    }
+
+    [Fact]
+    public void SealedWaitingBatchSplitsOnlyWhenExceedingMaximumBatchSize()
+    {
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        var groups = new HashSet<string>(["10002"], StringComparer.Ordinal);
+        store.Enable(["10002"], Arrived.AddHours(-1));
+        store.ObserveAcademicServiceHold(Arrived.AddMinutes(40));
+
+        AcademicSource OrderedSource(int number, DateTimeOffset? sentAtUtc = null) =>
+            new($"m{number:D2}", "10002", "合成群10002", sentAtUtc ?? Arrived.AddHours(-2).AddMinutes(number));
+
+        store.EnqueueBatch([OrderedSource(1), OrderedSource(2)], receivedAtUtc: Arrived);
+        var firstSeal = store.AdvanceOfficialQuietWindow(Arrived.AddMinutes(10), AcademicNoticeExtractor.MaximumBatchSize, groups, false);
+        Assert.Equal(2, Assert.Single(firstSeal.SealedGroups).MessageCount);
+
+        // Add 22 more arrivals (24 total > MaximumBatchSize 20): first 18 absorb into m01, 4 later arrivals overflow into QuietGroups.
+        var firstFill = Enumerable.Range(3, 18).Select(i => OrderedSource(i)).ToArray();
+        var overflowItems = Enumerable.Range(21, 4).Select(i => OrderedSource(i, Arrived.AddHours(-4).AddMinutes(i))).ToArray();
+        store.EnqueueBatch(firstFill, receivedAtUtc: Arrived.AddMinutes(12));
+        store.EnqueueBatch(overflowItems, receivedAtUtc: Arrived.AddMinutes(12).AddSeconds(1));
+        var overflow = store.AdvanceOfficialQuietWindow(Arrived.AddMinutes(12).AddSeconds(1), AcademicNoticeExtractor.MaximumBatchSize, groups, false);
+        Assert.Equal(AcademicNoticeExtractor.MaximumBatchSize, Assert.Single(overflow.SealedGroups).MessageCount);
+        var quiet = Assert.Single(overflow.QuietGroups);
+        Assert.Equal(4, quiet.MessageCount);
+        Assert.Equal(Arrived.AddMinutes(22).AddSeconds(1), quiet.ReadyAtUtc);
+
+        // Once the overflow batch seals and the hold lifts, Batch 1 (20 items) still dispatches first as one full batch,
+        // even though Batch 2 carries earlier SentAtUtc timestamps.
+        var lifted = store.AdvanceOfficialQuietWindow(Arrived.AddMinutes(40), AcademicNoticeExtractor.MaximumBatchSize, groups, false);
+        Assert.Equal(AcademicNoticeExtractor.MaximumBatchSize, lifted.DueJobs.Count);
+        Assert.All(lifted.DueJobs, job => Assert.Equal("m01", job.QuietBatchId));
+
+        var batch1Started = store.BeginOfficialAttempts(lifted.DueJobs, Arrived.AddMinutes(40));
+        Assert.Equal(AcademicNoticeExtractor.MaximumBatchSize, batch1Started.Length);
+
+        // New arrival m25 absorbs into the unstarted 4-item Batch 2 instead of starting a 3rd batch.
+        store.EnqueueBatch([OrderedSource(25)], receivedAtUtc: Arrived.AddMinutes(41));
+        var batch2 = store.AdvanceOfficialQuietWindow(Arrived.AddMinutes(41), AcademicNoticeExtractor.MaximumBatchSize, groups, false);
+        Assert.Empty(batch2.QuietGroups);
+        Assert.Equal(5, Assert.Single(batch2.SealedGroups).MessageCount);
+        Assert.Equal(5, batch2.DueJobs.Count);
+        Assert.All(batch2.DueJobs, job => Assert.Equal("m21", job.QuietBatchId));
     }
 
     [Fact]

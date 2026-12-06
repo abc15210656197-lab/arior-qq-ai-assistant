@@ -42,6 +42,7 @@ internal sealed partial class AcademicWorkflowController
             Dictionary<string, string> allowed;
             long revision;
             CancellationToken token;
+            bool archiveRefreshPending;
             lock (_gate)
             {
                 if (_disposed || _store is not { } currentStore || _account is not { } currentAccount) return;
@@ -51,8 +52,11 @@ internal sealed partial class AcademicWorkflowController
                     .ToDictionary(group => group.Id, group => group.Name, StringComparer.Ordinal);
                 revision = _quietWindowRevision;
                 token = _lifetime.Token;
+                var version = store.Snapshot(includeTimetableItems: false).AuthorizationVersion;
+                archiveRefreshPending = store.ReadArchiveRefresh(version, allowed.Keys.ToHashSet(StringComparer.Ordinal),
+                    _ignoredReadingGroups) is not null && store.OfficialQueueCapacity(1) > 0;
             }
-            var queue = UpdateQuietQueue(store, account, allowed, revision, token);
+            var queue = UpdateQuietQueue(store, account, allowed, revision, token, archiveRefreshPending);
             if (queue is { DueJobs.Count: > 0 })
                 lock (_gate) WakeOfficialWorker();
         }
@@ -126,7 +130,7 @@ internal sealed partial class AcademicWorkflowController
                 var now = _clock.GetUtcNow();
                 queue = store.AdvanceOfficialQuietWindow(now, AcademicNoticeExtractor.MaximumBatchSize,
                     allowed.Keys.ToHashSet(StringComparer.Ordinal), _refreshRequested,
-                    archiveRefreshPending, _manualQuietFlushes);
+                    archiveRefreshPending, _manualQuietFlushes, _session.GetActiveStartupBackfillGroups());
                 _manualQuietFlushes.Clear();
 
                 var wake = new[] { queue.NextQuietWakeUtc, queue.NextRetryUtc, store.ReadAcademicServiceHoldUtc(now) }.Min();

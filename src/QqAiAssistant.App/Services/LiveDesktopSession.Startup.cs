@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using QqAiAssistant.App.Models;
 using QqAiAssistant.Search.Authorization;
 
@@ -5,10 +6,43 @@ namespace QqAiAssistant.App.Services;
 
 public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
 {
+    private static readonly IReadOnlySet<string> EmptyStartupBackfillGroups = new HashSet<string>(StringComparer.Ordinal);
     private StartupIncrementalSyncLedger? _startupLedger;
     private StartupIncrementalSyncCoordinator? _startupPreparation;
     private HistoryPageBudget? _startupPageBudget;
+    private ConcurrentDictionary<string, int>? _activeStartupBackfillGroups;
     private bool _startupStatusSubscribed;
+
+    internal void BeginStartupBackfillGroup(string groupId)
+    {
+        var active = _activeStartupBackfillGroups ?? Interlocked.CompareExchange(
+            ref _activeStartupBackfillGroups, new(StringComparer.Ordinal), null) ?? _activeStartupBackfillGroups!;
+        active.AddOrUpdate(groupId, 1, static (_, count) => count + 1);
+    }
+
+    internal void EndStartupBackfillGroup(string groupId)
+    {
+        var active = Volatile.Read(ref _activeStartupBackfillGroups);
+        if (active is null) return;
+        while (active.TryGetValue(groupId, out var count))
+        {
+            if (count <= 1)
+            {
+                if (active.TryRemove(new KeyValuePair<string, int>(groupId, count))) break;
+            }
+            else if (active.TryUpdate(groupId, count - 1, count))
+                break;
+        }
+        AcademicMessageArchived?.Invoke();
+    }
+
+    internal IReadOnlySet<string> GetActiveStartupBackfillGroups()
+    {
+        var active = Volatile.Read(ref _activeStartupBackfillGroups);
+        if (active is null || active.IsEmpty) return EmptyStartupBackfillGroups;
+        var snapshot = active.Where(pair => pair.Value > 0).Select(pair => pair.Key).ToHashSet(StringComparer.Ordinal);
+        return snapshot.Count == 0 ? EmptyStartupBackfillGroups : snapshot;
+    }
 
     // Called under _operation after verified account/catalog binding and before
     // any new receiver starts. Realtime intake must never advance this baseline.
@@ -47,48 +81,56 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
     private async Task<ArchiveRangeReadiness> RefreshStartupWindowAsync(StartupConversationWindow window,
         CancellationToken cancellationToken)
     {
-        // A user's local cleanup is a durable exclusion, not a green coverage receipt.
-        // Never pull the removed prefix back during the next startup.
-        var clearedBefore = _archive.GetManuallyClearedBefore(window.ScopeKey);
-        if (clearedBefore >= window.EndUtc)
-            return new ArchiveRangeReadiness(true, []) { NothingRequested = true };
-        if (clearedBefore > window.StartUtc)
-            window = window with { StartUtc = clearedBefore.Value };
-        var scope = new QueryScope([window.ScopeKey], window.StartUtc, window.EndUtc);
-        var metadata = await Task.Run(() => _archive.ReadCoverageTimeline(scope, 1, cancellationToken,
-            includeMessageCounts: false), cancellationToken).ConfigureAwait(false);
-        var checkpoints = await Task.Run(() => _archive.GetResumableHistoryWindows(window.ScopeKey,
-            window.StartUtc, window.EndUtc, cancellationToken), cancellationToken).ConfigureAwait(false);
-        var gaps = StartupHistoryReusePolicy.PlanStartup(scope, metadata, checkpoints);
-        // A source page can also contain newly available messages in an older,
-        // already-receipted part of this authorized startup window. Retain them
-        // without changing the gap's paging boundary or its checkpoint identity.
-        var readOptions = new HistoryBackfillReadOptions(window.StartUtc, window.EndUtc) { IsStartupBackfill = true };
-        var issues = new List<ArchiveSyncIssue>();
-        var warnings = new List<ArchiveSyncIssue>();
-        foreach (var gap in gaps)
+        BeginStartupBackfillGroup(window.ScopeKey);
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var part = await HistoryBackgroundWork.RunAsync(() => RefreshArchiveRangeCoreAsync(
-                [new(window.ScopeKey, "启动增量会话", GroupCollectionMode.BackfillOnOpen)],
-                gap.StartUtc, gap.EndUtc, cancellationToken, budget: _startupPageBudget,
-                readOptions: readOptions), cancellationToken).ConfigureAwait(false);
-            issues.AddRange(part.Issues); warnings.AddRange(part.Warnings);
-            if (!part.RequestsFinished && part.Issues.Count == 0) issues.Add(new(window.ScopeKey, HistoryFailureCode.Incomplete));
-            if (issues.Any(issue => issue.ErrorCode is HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.StorageIo or
-                HistoryFailureCode.AccessDenied or HistoryFailureCode.InvalidData)) break;
+            // A user's local cleanup is a durable exclusion, not a green coverage receipt.
+            // Never pull the removed prefix back during the next startup.
+            var clearedBefore = _archive.GetManuallyClearedBefore(window.ScopeKey);
+            if (clearedBefore >= window.EndUtc)
+                return new ArchiveRangeReadiness(true, []) { NothingRequested = true };
+            if (clearedBefore > window.StartUtc)
+                window = window with { StartUtc = clearedBefore.Value };
+            var scope = new QueryScope([window.ScopeKey], window.StartUtc, window.EndUtc);
+            var metadata = await Task.Run(() => _archive.ReadCoverageTimeline(scope, 1, cancellationToken,
+                includeMessageCounts: false), cancellationToken).ConfigureAwait(false);
+            var checkpoints = await Task.Run(() => _archive.GetResumableHistoryWindows(window.ScopeKey,
+                window.StartUtc, window.EndUtc, cancellationToken), cancellationToken).ConfigureAwait(false);
+            var gaps = StartupHistoryReusePolicy.PlanStartup(scope, metadata, checkpoints);
+            // A source page can also contain newly available messages in an older,
+            // already-receipted part of this authorized startup window. Retain them
+            // without changing the gap's paging boundary or its checkpoint identity.
+            var readOptions = new HistoryBackfillReadOptions(window.StartUtc, window.EndUtc) { IsStartupBackfill = true };
+            var issues = new List<ArchiveSyncIssue>();
+            var warnings = new List<ArchiveSyncIssue>();
+            foreach (var gap in gaps)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var part = await HistoryBackgroundWork.RunAsync(() => RefreshArchiveRangeCoreAsync(
+                    [new(window.ScopeKey, "启动增量会话", GroupCollectionMode.BackfillOnOpen)],
+                    gap.StartUtc, gap.EndUtc, cancellationToken, budget: _startupPageBudget,
+                    readOptions: readOptions), cancellationToken).ConfigureAwait(false);
+                issues.AddRange(part.Issues); warnings.AddRange(part.Warnings);
+                if (!part.RequestsFinished && part.Issues.Count == 0) issues.Add(new(window.ScopeKey, HistoryFailureCode.Incomplete));
+                if (issues.Any(issue => issue.ErrorCode is HistoryFailureCode.StorageWriteDenied or HistoryFailureCode.StorageIo or
+                    HistoryFailureCode.AccessDenied or HistoryFailureCode.InvalidData)) break;
+            }
+            // Read after every gap: a page stored before a later refusal is not "nothing to reconcile".
+            var empty = issues.Count != 0 && await Task.Run(() =>
+                _archive.GetSelectedGroupRangeSummary([window.ScopeKey]).FirstMessageUtc is null, cancellationToken).ConfigureAwait(false);
+            var result = new ArchiveRangeReadiness(issues.Count == 0, issues.Distinct().ToArray())
+                { Warnings = warnings.Distinct().ToArray(), HasNoArchivedMessages = empty };
+            // Preserve the existing dispatched StatusChanged contract. All page
+            // count signals queued by the source must arrive before this window ends.
+            var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _dispatch(() => dispatched.TrySetResult());
+            await dispatched.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return result;
         }
-        // Read after every gap: a page stored before a later refusal is not "nothing to reconcile".
-        var empty = issues.Count != 0 && await Task.Run(() =>
-            _archive.GetSelectedGroupRangeSummary([window.ScopeKey]).FirstMessageUtc is null, cancellationToken).ConfigureAwait(false);
-        var result = new ArchiveRangeReadiness(issues.Count == 0, issues.Distinct().ToArray())
-            { Warnings = warnings.Distinct().ToArray(), HasNoArchivedMessages = empty };
-        // Preserve the existing dispatched StatusChanged contract. All page
-        // count signals queued by the source must arrive before this window ends.
-        var dispatched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        _dispatch(() => dispatched.TrySetResult());
-        await dispatched.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        return result;
+        finally
+        {
+            EndStartupBackfillGroup(window.ScopeKey);
+        }
     }
 
     private void ObserveStartupPreparationStatus(DesktopSessionStatus status)

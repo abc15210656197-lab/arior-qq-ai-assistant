@@ -305,7 +305,7 @@ public sealed partial class AcademicWorkflowStore
 
     internal AcademicOfficialQueue AdvanceOfficialQuietWindow(DateTimeOffset now, int maximum,
         IReadOnlySet<string> availableGroupIds, bool bypassQuietWindow, bool archiveRefreshPending = false,
-        IReadOnlyList<DateTimeOffset>? manualFlushTimesUtc = null)
+        IReadOnlyList<DateTimeOffset>? manualFlushTimesUtc = null, IReadOnlySet<string>? deferDispatchGroupIds = null)
     {
         lock (_sync)
         {
@@ -313,14 +313,14 @@ public sealed partial class AcademicWorkflowStore
             return EvaluateOfficialQueue(now, maximum, availableGroupIds,
                 TimeSpan.FromMinutes(settings.OfficialGroupQuietWindowMinutes),
                 TimeSpan.FromMinutes(settings.OfficialGroupMaxAgeMinutes), bypassQuietWindow, sealDue: true,
-                archiveRefreshPending, manualFlushTimesUtc);
+                archiveRefreshPending, manualFlushTimesUtc, deferDispatchGroupIds);
         }
     }
 
     private AcademicOfficialQueue EvaluateOfficialQueue(DateTimeOffset now, int maximum,
         IReadOnlySet<string>? availableGroupIds, TimeSpan quietWindow, TimeSpan maxAgeWindow,
         bool bypassQuietWindow, bool sealDue, bool archiveRefreshPending = false,
-        IReadOnlyList<DateTimeOffset>? manualFlushTimesUtc = null)
+        IReadOnlyList<DateTimeOffset>? manualFlushTimesUtc = null, IReadOnlySet<string>? deferDispatchGroupIds = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maximum, 1);
         lock (_sync)
@@ -333,65 +333,148 @@ public sealed partial class AcademicWorkflowStore
                 (availableGroupIds is null || availableGroupIds.Contains(job.Source.GroupId))).ToArray();
             var ready = new List<AcademicJob>(eligible.Length);
             var updates = new List<AcademicJob>();
-            var quiet = new List<(AcademicQuietWaitingGroup Group, AcademicJob[] Jobs)>();
+            var quiet = new List<(AcademicQuietWaitingGroup Group, AcademicJob[] Jobs, bool Deferred)>();
             var retries = eligible.Where(job => job.Attempts > 0 || job.ManualRetryGranted).ToArray();
             var manualFlushes = manualFlushTimesUtc?.Order().ToArray() ?? [];
-            bool WaitsForQuiet(AcademicJob job) =>
-                NeedsQuietWindow(job) && !(archiveRefreshPending && job.ReceivedAtUtc is null) &&
+            var hasQueueCapacity = _pending.Count < MaximumPendingJobs;
+            var deferArchiveRefresh = archiveRefreshPending && hasQueueCapacity;
+            var deferStartupBackfill = deferDispatchGroupIds is { Count: > 0 } && hasQueueCapacity;
+            bool IsDeferredArchiveRefresh(AcademicJob job) =>
+                deferArchiveRefresh && NeedsQuietWindow(job) && job.ReceivedAtUtc is null &&
                 job.RetryAtUtc <= now && !(job.NotBeforeUtc > now);
+            bool IsQuietGroupMember(AcademicJob job) =>
+                !job.IsPreview && !job.ManualRetryGranted && job.Attempts == 0 &&
+                !job.ManuallyFlushedQuietBatch && !job.ReplacesEarlierResults &&
+                job.RetryAtUtc <= now && !(job.NotBeforeUtc > now) && !IsDeferredArchiveRefresh(job);
+            bool IsDeferredStartupGroup(string groupId) =>
+                deferStartupBackfill && deferDispatchGroupIds!.Contains(groupId);
             var effectiveMaxAge = maxAgeWindow > TimeSpan.Zero ? maxAgeWindow
                 : TimeSpan.FromMinutes(AcademicLearningSettings.DefaultOfficialGroupMaxAgeMinutes);
 
             if (quietWindow <= TimeSpan.Zero)
-                ready.AddRange(eligible);
+            {
+                ready.AddRange(eligible.Where(job => !IsDeferredArchiveRefresh(job) &&
+                    !(IsQuietGroupMember(job) && IsDeferredStartupGroup(job.Source.GroupId))));
+            }
             else
             {
-                // Preview, retry and already-sealed jobs do not extend a fresh group's quiet window.
-                ready.AddRange(eligible.Where(job => !WaitsForQuiet(job)));
-                foreach (var group in eligible.Where(WaitsForQuiet).GroupBy(job => job.Source.GroupId, StringComparer.Ordinal))
+                // Preview, retry, delayed, manually-flushed, and replacement jobs do not wait in or absorb into a group's quiet window.
+                ready.AddRange(eligible.Where(job => !IsDeferredArchiveRefresh(job) && !IsQuietGroupMember(job)));
+                foreach (var group in eligible.Where(IsQuietGroupMember).GroupBy(job => job.Source.GroupId, StringComparer.Ordinal))
                 {
-                    var batch = new List<AcademicJob>();
+                    var deferred = IsDeferredStartupGroup(group.Key);
+                    var sealedBatches = new List<(string BatchId, List<AcademicJob> Jobs)>();
+
+                    bool HasOpenSealedSlot() => sealedBatches.Count > 0 && sealedBatches[^1].Jobs.Count < maximum;
+
+                    void AppendToSealed(AcademicJob job, string? preferredBatchId = null)
+                    {
+                        if (!HasOpenSealedSlot())
+                        {
+                            var batchId = preferredBatchId is not null &&
+                                sealedBatches.All(batch => batch.BatchId != preferredBatchId)
+                                ? preferredBatchId : job.Source.MessageId;
+                            sealedBatches.Add((batchId, []));
+                        }
+                        var target = sealedBatches[^1];
+                        var updated = sealDue && (job.QuietBatchId != target.BatchId || job.ManuallyFlushedQuietBatch)
+                            ? job with { QuietBatchId = target.BatchId, ManuallyFlushedQuietBatch = false }
+                            : job;
+                        target.Jobs.Add(updated);
+                        if (sealDue && updated != job) updates.Add(updated);
+                    }
+
+                    var existingSealedGroups = group.Where(job => job.QuietBatchId is not null)
+                        .GroupBy(job => job.QuietBatchId!, StringComparer.Ordinal)
+                        .Select(existing =>
+                        {
+                            var entries = existing.Select(job => (Job: job, Anchor: QuietArrival(job, now)))
+                                .OrderBy(entry => entry.Anchor)
+                                .ThenBy(entry => entry.Job.Source.SentAtUtc)
+                                .ThenBy(entry => entry.Job.Source.MessageId, StringComparer.Ordinal)
+                                .ToArray();
+                            return (BatchId: existing.Key, FirstAnchor: entries[0].Anchor, FirstSentAtUtc: entries[0].Job.Source.SentAtUtc, Entries: entries);
+                        })
+                        .OrderBy(existing => existing.FirstAnchor)
+                        .ThenBy(existing => existing.FirstSentAtUtc)
+                        .ThenBy(existing => existing.BatchId, StringComparer.Ordinal);
+                    foreach (var existing in existingSealedGroups)
+                        foreach (var entry in existing.Entries)
+                            AppendToSealed(entry.Job, preferredBatchId: existing.BatchId);
+
+                    var openBatch = new List<AcademicJob>();
                     DateTimeOffset openedAt = default;
                     DateTimeOffset readyAt = default;
                     var flushIndex = 0;
-                    foreach (var entry in group.Select(job => (Job: job, Anchor: QuietArrival(job, now)))
-                        .OrderBy(entry => entry.Anchor).ThenBy(entry => entry.Job.Source.MessageId, StringComparer.Ordinal))
+
+                    void SealOpenBatch(bool manual)
                     {
+                        if (manual)
+                        {
+                            foreach (var chunk in openBatch.Chunk(maximum))
+                            {
+                                var batchId = chunk[0].Source.MessageId;
+                                foreach (var job in chunk)
+                                {
+                                    var sealedJob = sealDue ? job with
+                                    {
+                                        QuietBatchId = batchId,
+                                        ManuallyFlushedQuietBatch = true
+                                    } : job;
+                                    ready.Add(sealedJob);
+                                    if (sealDue) updates.Add(sealedJob);
+                                }
+                            }
+                            openBatch.Clear();
+                            return;
+                        }
+                        var naturalBatchId = openBatch[0].Source.MessageId;
+                        foreach (var job in openBatch)
+                            AppendToSealed(job, preferredBatchId: naturalBatchId);
+                        openBatch.Clear();
+                    }
+
+                    foreach (var entry in group.Where(job => job.QuietBatchId is null)
+                        .Select(job => (Job: job, Anchor: QuietArrival(job, now)))
+                        .OrderBy(entry => entry.Anchor)
+                        .ThenBy(entry => entry.Job.Source.SentAtUtc)
+                        .ThenBy(entry => entry.Job.Source.MessageId, StringComparer.Ordinal))
+                    {
+                        if (HasOpenSealedSlot())
+                        {
+                            while (flushIndex < manualFlushes.Length && entry.Anchor > manualFlushes[flushIndex])
+                                flushIndex++;
+                            AppendToSealed(entry.Job);
+                            continue;
+                        }
                         while (flushIndex < manualFlushes.Length && entry.Anchor > manualFlushes[flushIndex])
                         {
-                            if (batch.Count > 0) Seal(manualFlushes[flushIndex] < readyAt);
+                            if (openBatch.Count > 0) SealOpenBatch(manual: manualFlushes[flushIndex] < readyAt);
                             flushIndex++;
                         }
                         // Apply the boundary even when the timer could not run, for example while the app was closed.
-                        if (batch.Count > 0 && entry.Anchor >= readyAt) Seal();
-                        if (batch.Count == 0) openedAt = entry.Anchor;
-                        batch.Add(entry.Job);
+                        if (!deferred && openBatch.Count > 0 && entry.Anchor >= readyAt)
+                            SealOpenBatch(manual: false);
+                        if (HasOpenSealedSlot())
+                        {
+                            AppendToSealed(entry.Job);
+                            continue;
+                        }
+                        if (openBatch.Count == 0) openedAt = entry.Anchor;
+                        openBatch.Add(entry.Job);
                         var quietReadyAt = entry.Anchor + quietWindow;
                         var maxAgeReadyAt = openedAt + effectiveMaxAge;
                         readyAt = quietReadyAt <= maxAgeReadyAt ? quietReadyAt : maxAgeReadyAt;
-                        if (batch.Count >= maximum) Seal();
+                        if (!deferred && openBatch.Count >= maximum) SealOpenBatch(manual: false);
                     }
-                    if (batch.Count > 0)
+                    if (openBatch.Count > 0)
                     {
-                        if (flushIndex < manualFlushes.Length) Seal(manualFlushes[flushIndex] < readyAt);
-                        else if (bypassQuietWindow || now >= readyAt) Seal();
-                        else quiet.Add((new(group.Key, batch[^1].Source.GroupName, batch.Count, readyAt), batch.ToArray()));
+                        if (flushIndex < manualFlushes.Length) SealOpenBatch(manual: manualFlushes[flushIndex] < readyAt);
+                        else if (!deferred && (bypassQuietWindow || now >= readyAt)) SealOpenBatch(manual: false);
+                        else quiet.Add((new(group.Key, openBatch[^1].Source.GroupName, openBatch.Count, readyAt), openBatch.ToArray(), deferred));
                     }
-
-                    void Seal(bool manual = false)
-                    {
-                        foreach (var job in batch)
-                        {
-                            var sealedJob = sealDue ? job with
-                            {
-                                QuietBatchId = batch[0].Source.MessageId,
-                                ManuallyFlushedQuietBatch = manual
-                            } : job;
-                            ready.Add(sealedJob);
-                            if (sealDue) updates.Add(sealedJob);
-                        }
-                        batch.Clear();
-                    }
+                    foreach (var sealedBatch in sealedBatches)
+                        ready.AddRange(sealedBatch.Jobs);
                 }
             }
 
@@ -400,24 +483,79 @@ public sealed partial class AcademicWorkflowStore
 
             var waiting = quiet.OrderBy(item => item.Group.ReadyAtUtc)
                 .ThenBy(item => item.Group.GroupName, StringComparer.CurrentCulture).ToArray();
+            var nextQuietWakeUtc = waiting.Where(item => !item.Deferred || item.Group.ReadyAtUtc > now)
+                .Select(item => (DateTimeOffset?)item.Group.ReadyAtUtc).FirstOrDefault();
             var sealedGroups = sealDue ? ready.Where(job => !job.IsPreview && job.QuietBatchId is not null &&
                     job.Attempts == 0 && !job.ManualRetryGranted)
                 .GroupBy(job => job.Source.GroupId, StringComparer.Ordinal)
                 .Select(group => new AcademicSealedWaitingGroup(group.Key, group.Last().Source.GroupName, group.Count()))
                 .OrderBy(group => group.GroupName, StringComparer.CurrentCulture).ToArray() : [];
+            var dispatchable = serviceHeld ? [] : ready.Where(job => CanDispatchOfficial(job, now) &&
+                !(IsQuietGroupMember(job) && IsDeferredStartupGroup(job.Source.GroupId))).ToArray();
+            Dictionary<(string GroupId, string BatchId), (DateTimeOffset SortTime, int Rank)>? batchOrdering = null;
+            if (sealDue)
+            {
+                batchOrdering = [];
+                foreach (var group in dispatchable.Where(job => !job.IsPreview && job.QuietBatchId is not null &&
+                        job.Attempts == 0 && !job.ManualRetryGranted)
+                    .GroupBy(job => job.Source.GroupId, StringComparer.Ordinal))
+                {
+                    var orderedBatches = group.GroupBy(job => job.QuietBatchId!, StringComparer.Ordinal)
+                        .Select(batch => (BatchId: batch.Key,
+                            MinAnchor: batch.Min(job => QuietArrival(job, now)),
+                            MinSent: batch.Min(job => job.Source.SentAtUtc)))
+                        .OrderBy(entry => entry.MinAnchor)
+                        .ThenBy(entry => entry.MinSent)
+                        .ThenBy(entry => entry.BatchId, StringComparer.Ordinal)
+                        .ToArray();
+                    DateTimeOffset prevSortTime = default;
+                    for (var index = 0; index < orderedBatches.Length; index++)
+                    {
+                        var item = orderedBatches[index];
+                        var sortTime = index == 0 || item.MinSent > prevSortTime ? item.MinSent : prevSortTime;
+                        batchOrdering[(group.Key, item.BatchId)] = (sortTime, index);
+                        prevSortTime = sortTime;
+                    }
+                }
+            }
+            DateTimeOffset BatchSortTime(AcademicJob job) =>
+                batchOrdering is not null && job.QuietBatchId is { } batchId &&
+                batchOrdering.TryGetValue((job.Source.GroupId, batchId), out var order)
+                    ? order.SortTime : job.Source.SentAtUtc;
+            int BatchRank(AcademicJob job) =>
+                batchOrdering is not null && job.QuietBatchId is { } batchId &&
+                batchOrdering.TryGetValue((job.Source.GroupId, batchId), out var order)
+                    ? order.Rank : 0;
             return new(
-                serviceHeld ? [] : ready.Where(job => CanDispatchOfficial(job, now))
-                    .OrderBy(job => job.IsPreview).ThenByDescending(job => sealDue && job.IsFirstManualQuietDispatch)
+                dispatchable.OrderBy(job => job.IsPreview).ThenByDescending(job => sealDue && job.IsFirstManualQuietDispatch)
+                    .ThenBy(BatchSortTime)
+                    .ThenBy(BatchRank)
                     .ThenBy(job => job.Source.SentAtUtc)
                     .ThenBy(job => job.Source.MessageId, StringComparer.Ordinal).Take(maximum)
                     .Select(job => job with { AuthorizationVersion = _state.AuthorizationVersion }).ToArray(),
-                waiting.Length > 0 ? waiting[0].Group.ReadyAtUtc : null,
+                nextQuietWakeUtc,
                 waiting.Select(item => item.Group).ToArray(),
                 waiting.SelectMany(item => item.Jobs).ToArray(),
                 sealedGroups,
                 retries.Length,
                 retries.Select(job => job.NotBeforeUtc > job.RetryAtUtc ? job.NotBeforeUtc : job.RetryAtUtc)
                     .Where(retryAt => retryAt > now).Min());
+        }
+    }
+
+    internal bool HasAdditionalUnstartedBatchMembers(IReadOnlyList<AcademicJob> selected)
+    {
+        lock (_sync)
+        {
+            var selectedIds = selected.Select(job => job.Source.MessageId).ToHashSet(StringComparer.Ordinal);
+            var batches = selected.Where(job => job.QuietBatchId is not null && !job.IsPreview &&
+                    job.Attempts == 0 && !job.ManualRetryGranted && !job.ManuallyFlushedQuietBatch)
+                .Select(job => (job.Source.GroupId, BatchId: job.QuietBatchId!))
+                .ToHashSet();
+            if (batches.Count == 0) return false;
+            return _pending.Values.Any(job => !job.AttemptInProgress && !IsFailed(job) && !job.IsPreview &&
+                job.Attempts == 0 && !job.ManualRetryGranted && job.QuietBatchId is { } batchId &&
+                batches.Contains((job.Source.GroupId, batchId)) && !selectedIds.Contains(job.Source.MessageId));
         }
     }
 
