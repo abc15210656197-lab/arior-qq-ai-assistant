@@ -120,9 +120,19 @@ public sealed class LinkPresentationTests
         var view = new AnswerView(doc);
         Layout(view);
 
-        // [1] is inline -> no bottom [1] button. [2] is not inline -> fallback [2] button exists.
-        Assert.DoesNotContain(Descendants<Button>(view), button => Equals(button.Content, "[1]"));
-        Assert.Contains(Descendants<Button>(view), button => Equals(button.Content, "[2]"));
+        // Citations render as "来源" links, not numbered buttons (8eefd20). [1] is cited inline, so its link ends the
+        // paragraph; only [2], which no paragraph cites, gets the fallback link under the section.
+        Assert.DoesNotContain(Descendants<Button>(view), button => Equals(button.Content, "[1]") || Equals(button.Content, "[2]"));
+        var paragraph = Assert.Single(Descendants<RichTextBox>(view).Single().Document.Blocks.OfType<Paragraph>());
+        Assert.Equal("来源", LinkLabel(Assert.Single(paragraph.Inlines.OfType<Hyperlink>())));
+        var fallback = Assert.Single(Descendants<TextBlock>(view).SelectMany(block => block.Inlines.OfType<Hyperlink>()));
+        Assert.Equal("来源", LinkLabel(fallback));
+        Assert.DoesNotContain(Descendants<TextBox>(view), box => box.Text is "第一条原文" or "第二条原文");
+        fallback.RaiseEvent(new RoutedEventArgs(Hyperlink.ClickEvent));
+        Layout(view);
+        Assert.Equal("收起来源", LinkLabel(fallback));
+        Assert.Contains(Descendants<TextBox>(view), box => box.Text == "第二条原文");
+        Assert.DoesNotContain(Descendants<TextBox>(view), box => box.Text == "第一条原文");
 
         // Resource card strips the raw URL from its title and renders as a compact icon card.
         var card = Assert.Single(Descendants<Button>(view), button =>
@@ -283,6 +293,8 @@ public sealed class LinkPresentationTests
         element.Arrange(new Rect(0, 0, 680, element.DesiredSize.Height));
         element.UpdateLayout();
     }
+
+    private static string LinkLabel(Hyperlink link) => string.Concat(link.Inlines.OfType<Run>().Select(run => run.Text));
 
     private static IEnumerable<T> Descendants<T>(DependencyObject root) where T : DependencyObject
     {
