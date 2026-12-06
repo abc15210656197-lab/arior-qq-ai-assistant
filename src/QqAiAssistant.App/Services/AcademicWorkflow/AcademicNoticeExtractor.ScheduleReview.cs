@@ -117,8 +117,6 @@ public sealed partial class AcademicNoticeExtractor
         "带 previous 的事项要结合旧卡留存的原文摘录判断是否同一场。摘录是对照资料，不是当前通知的引文。比较同一用途的时间：开场与报到、签到、入座、领票、报名或联系截止分别处理。先核对原文各自指什么，再判断是否冲突。" +
         "如果是同一场、只是纯重申安排或纯补充说明，且未替换旧卡的地点、提交/参与方式、核心要求或任何报名场次时间，确认可并入旧卡时返回 consistent:true、supplement:true。发布方明确更改地点或提交方式（即使日期不变），或明确改期 previous.sessions 中的任一场次（即使报名截止不变），均属于实质变更，不得标 supplement:true（应 supplement:false）；子场次改期时在 rescheduled_session 填对应场次 id，并结合 selected:true 判断 schedule_change_affects_plans。活动时间已有依据时保留；如需更正提取字段，按下方格式引用当前材料。只有发布方确实用新安排取代旧安排时才确认改期。转述、传闻、其他场次不能确认改期。\n" +
         "若确认同一事项明确改期，结合新旧安排、适用对象和已知参与决定判断用户是否需要调整行动；确有影响时附 schedule_change_affects_plans:true。仅改写措辞或补齐原安排时不标，不能推定用户参加。\n" +
-        "旧卡有 previous.sessions 时，确认改期须指明新通知替代的原安排：rescheduled_session 填对应场次 id；若通知明确调整的是主活动本身，填 primary。根据通知所指对象、原安排及出处判断；无法区分时返回 consistent:false 并说明。\n" +
-        "user_set_time 表示用户自行设置的时间。判断发布方是否改期，应对照旧通知的依据与新通知；仅与用户时间不同不能证明群里改期，旧通知没有依据时不要补造。\n" +
         "只输出一个 JSON 数组，每个事项一项：{\"id\":\"r1\",\"consistent\":true,\"reason\":\"\"}。" +
         "原始提取 original 和程序疑点 concern 仅供对照，对照消息自行判断当前事项是否完整。特别留意已明确但遗漏的信息。" +
         "若能据原文补齐或更正日程，返回 consistent:true，另给 schedule（完整日期 date YYYY-MM-DD、time/end_time HH:mm 或 null、date_role start/deadline/unspecified、source 本次消息编号、quote 原文逐字短句）。" +
@@ -128,9 +126,12 @@ public sealed partial class AcademicNoticeExtractor
         "可另给 fields，形如 {\"location\":\"新地点\",\"source\":\"m1\",\"quote\":\"含新地点的原文逐字短句\"}：只列需订正的 title/location/course/audience/summary，值直接写字符串，共用一组 source 和 quote；地点摘录原文。场次仅可订正 schedule。" +
         "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern 或旧卡 previous.review_reason 中的疑点（如已补齐此前待定的地点或时间），可附 model_concern_resolved:true。" +
         "按通知实际表达核对。发布方给出具体计划日程，日期、时段和用途相符就可返回 consistent:true；保留计划语气，不把计划理解成保证举行，也不要仅因这类措辞判不一致。若已有合理的计划标注且没有别的疑点，可附 model_concern_resolved:true。\n" +
-        "材料不足或冲突仍无法消解则返回 consistent:false，reason 用160字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n" +
-        "带 readings 的事项，原文的日期或时刻有两种读法（读法一、读法二），各附所据原话，事项本身不另给日期和时刻。请对照原文判断哪一种符合原意：" +
-        "确认其中一种时返回 consistent:true 并附 reading:\"读法一\" 或 \"读法二\"，不另给 schedule；两种都不符合或无法确定时返回 consistent:false 并说明。\n";
+        "材料不足或冲突仍无法消解则返回 consistent:false，reason 用160字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n";
+    // Written after the fixed head only when a reviewed item carries the field they explain.
+    internal const string RescheduledSessionRule = "旧卡有 previous.sessions 时，确认改期须指明新通知替代的原安排：rescheduled_session 填对应场次 id；若通知明确调整的是主活动本身，填 primary。根据通知所指对象、原安排及出处判断；无法区分时返回 consistent:false 并说明。";
+    internal const string UserSetTimeRule = "user_set_time 表示用户自行设置的时间。判断发布方是否改期，应对照旧通知的依据与新通知；仅与用户时间不同不能证明群里改期，旧通知没有依据时不要补造。";
+    internal const string ReadingsRule = "带 readings 的事项，原文的日期或时刻有两种读法（读法一、读法二），各附所据原话，事项本身不另给日期和时刻。请对照原文判断哪一种符合原意：" +
+        "确认其中一种时返回 consistent:true 并附 reading:\"读法一\" 或 \"读法二\"，不另给 schedule；两种都不符合或无法确定时返回 consistent:false 并说明。";
     private const string AssignmentPartReviewRule =
         "同一 source 的 assignment_parts 行需要一起核对：同一次作业的一组要求，其他行返回 same_assignment_as 指向合并后保留的第一行 id；各行仍返回 consistent。按原文判断是否同一次布置的作业。同一份作业的预习、练习、提交等要求可合并，即使只有其中一项要上传。不同作业、独立截止或无法确认时省略 same_assignment_as。\n";
     internal const string FirstReadingLabel = "读法一";
@@ -146,15 +147,21 @@ public sealed partial class AcademicNoticeExtractor
     internal const string CancellationRule = "change 为 cancel 时，独立核对发布方的当前通知与旧卡。永久取消填 calendar_change:\"cancel\"；原时段延期且新时间未定填 calendar_change:\"postpone\"。calendar_change_quote 逐字摘录当前通知中能说明判断的原话。遇到转述、猜测、给出具体新时间的改期或其他安排，返回 consistent:false。整项给 cancellation_scope:\"whole\"；仅涉及部分场次给 cancellation_scope:\"sessions\" 和 cancelled_sessions，使用 previous.sessions 中对应的 id。延期未定不填 schedule。材料无法确定类型或范围时返回 consistent:false 并说明。" +
         "带 authority_check 的取消，发消息的人或所在群与原通知不同（original_sender 为原通知发送者，未知时为空）：结合原通知与这条消息各自的发送者和原话，判断它是否是对该安排的权威取消或延期。班委、助教等转达发布方的通知算；“听说取消了”之类的传闻、猜测或玩笑不算。算则附 authoritative:true，不算或无法判断附 authoritative:false。";
 
-    internal static string ReviewQuestion(AcademicAdvancedOptions advanced)
+    /// <summary>The review question head. Each conditional rule defaults to included; ReviewChunkAsync leaves out the
+    /// ones no item in the chunk needs.</summary>
+    internal static string ReviewQuestion(AcademicAdvancedOptions advanced, bool includeCancellationRule = true,
+        bool includeRescheduledSessionRule = true, bool includeUserSetTimeRule = true, bool includeReadingsRule = true)
     {
         var rules = new List<string>();
+        if (includeRescheduledSessionRule) rules.Add(RescheduledSessionRule);
+        if (includeUserSetTimeRule) rules.Add(UserSetTimeRule);
+        if (includeReadingsRule) rules.Add(ReadingsRule);
         if (advanced.ReviewTentativeDates) rules.Add(TentativeRule);
         if (advanced.ReviewSingleChosenOption) rules.Add(SingleOptionRule);
         if (advanced.ReviewSeparateOccurrences) rules.Add(SeparateOccurrenceRule);
         if (advanced.ReviewNoGuessedMinutes)
             rules.Add(advanced.NoonWording == AcademicNoonWording.Noon ? NoGuessedMinutesRule + NoonClockRule : NoGuessedMinutesRule);
-        rules.Add(CancellationRule);
+        if (includeCancellationRule) rules.Add(CancellationRule);
         return ScheduleReviewQuestion + "判断时遵守：\n" +
             string.Concat(rules.Select((rule, index) => $"{index + 1}. {rule}\n")) + "待核对事项：\n";
     }
@@ -361,7 +368,12 @@ public sealed partial class AcademicNoticeExtractor
         var sessionInstructions = claims.Any(claim => claim.VerifiedOccurrence == true)
             ? "verified_occurrence 的原文可以核验场次。若判断有实质冲突，除 reason 外提供 conflict 对象，包含 source（消息编号）和 quote（指出冲突的原句）。计划语气本身不构成冲突。"
             : "";
-        var question = ReviewQuestion(advanced) + assignmentInstructions + sessionInstructions + JsonSerializer.Serialize(claims, ReviewWireOptions);
+        var question = ReviewQuestion(advanced,
+            includeCancellationRule: claims.Any(claim => claim.Change == "cancel" || claim.AuthorityCheck is not null) ||
+                rows.Any(row => row.Candidate.Change == AcademicChange.Cancel || row.Candidate.CalendarCancellationTargetId is not null),
+            includeRescheduledSessionRule: claims.Any(claim => claim.Previous?.Sessions is { Length: > 0 }),
+            includeUserSetTimeRule: claims.Any(claim => claim.Previous?.UserSetTime is not null),
+            includeReadingsRule: claims.Any(claim => claim.Readings is { Count: > 0 })) + assignmentInstructions + sessionInstructions + JsonSerializer.Serialize(claims, ReviewWireOptions);
 
         if (question.Length > LocalAiClient.MaximumQuestionCharacters && chunk.Count > 1)
         {
