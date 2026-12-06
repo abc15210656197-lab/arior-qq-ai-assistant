@@ -178,14 +178,43 @@ public sealed partial class AcademicWorkflowStore
         var registration = next.Registration;
         if (previous.Registration is { } oldRegistration && registration is not null)
             registration = registration with { ActivityTitle = oldRegistration.ActivityTitle };
+        var applySessionChange = permitted && !KeepsHeldSchedule(stored) && next.ConfirmedScheduleChange &&
+            !next.NeedsReview && !stored.IsManual &&
+            stored.ContentSources().All(saved => saved.SentAtUtc < source.SentAtUtc) &&
+            RegistrationSchedulesConflict(previous.Registration, registration);
         var corroboration = IncludeConflictingSchedules(previous,
-            next with { Date = null, Time = null, EndTime = null, Location = null, Registration = registration }, source);
-        value = value with { Registration = MergeRegistration(previous.Registration, registration),
+            next with { Date = null, Time = null, EndTime = null, Location = null, Registration = applySessionChange ? null : registration }, source);
+        value = value with { Registration = MergeRegistration(previous.Registration, registration, replaceMatchingSchedule: applySessionChange),
             ScheduleProposals = MergeScheduleProposals(previous.ScheduleProposals,
                 (corroboration.ScheduleProposals ?? []).Concat(proposals).ToImmutableArray(), stored.ReviewedScheduleProposalIds) };
+        var filledLocation = !venueConflict && previous.Location is null && value.Location is not null;
+        var filledTiming = !timeConflict && HasNoTiming(previous) && !HasNoTiming(value);
+        var canResolveReview = (stored.Status == AcademicItemStatus.Review || previous.NeedsReview) &&
+            !stored.IsManual && !next.NeedsReview && !next.EvidenceUnverified &&
+            (!timeConflict || applyChange) && !venueConflict && proposals.Count == 0 &&
+            permitted && stored.ContentSources().All(saved => saved.SentAtUtc <= source.SentAtUtc) &&
+            (next.ResolvedSavedReviewConcern ||
+             (filledLocation || filledTiming) && previous.ReviewReasonOrigin == AcademicReviewReasonOrigin.Model && !HasNoTiming(value) ||
+             filledTiming && previous.ReviewReason == AcademicNoticeExtractor.UngroundedDateReviewReason);
+        var reviveDismissed = stored.Status == AcademicItemStatus.Dismissed && !stored.RemovedFromUnrelated &&
+            !stored.IsManual && !stored.IsCompleted && permitted && !next.NeedsReview && !next.EvidenceUnverified &&
+            (!timeConflict || applyChange) && !venueConflict && proposals.Count == 0 &&
+            stored.ContentSources().All(saved => saved.SentAtUtc <= source.SentAtUtc) &&
+            (HasNoTiming(previous) || previous.NeedsReview) &&
+            (!HasNoTiming(value) || next.ResolvedSavedReviewConcern);
+        if (canResolveReview || reviveDismissed)
+        {
+            value = value.ClearReview();
+            if (!string.IsNullOrWhiteSpace(next.Details))
+                value = value with { Details = next.Details };
+        }
         var updated = ApplyModelFollowUp(stored, value, incoming, source, now,
             rebuildCardText: (!timeConflict || applyChange) && !venueConflict);
-        items[index] = applyChange ? TrackReadScheduleUpdate(stored, updated, next, source) : updated;
+        if (reviveDismissed)
+            updated = updated with { Status = AcademicItemStatus.Active, Disposition = null, ReadReturnDisposition = null };
+        else if (canResolveReview && updated.Status == AcademicItemStatus.Review)
+            updated = updated with { Status = AcademicItemStatus.Active };
+        items[index] = applyChange && !reviveDismissed ? TrackReadScheduleUpdate(stored, updated, next, source) : updated;
         return true;
     }
 

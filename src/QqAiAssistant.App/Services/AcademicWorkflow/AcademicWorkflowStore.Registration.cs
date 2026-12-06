@@ -93,14 +93,36 @@ public sealed partial class AcademicWorkflowStore
         if (previous?.Value.Registration is { } oldRegistration && item.Value.Registration is { } registration)
         {
             var old = previous.GetRegistrationSessions();
-            foreach (var prior in old.Where(session => previous.IsRegistrationSessionSelected(session) &&
-                         confirmed.Contains(previous.RegistrationSessionId(session)) && !valid.Contains(previous.RegistrationSessionId(session))))
+            int?[]? matched = null;
+            for (var priorIndex = 0; priorIndex < old.Count; priorIndex++)
             {
+                var prior = old[priorIndex];
+                var priorId = previous.RegistrationSessionId(prior);
+                if (!previous.IsRegistrationSessionSelected(prior) || !confirmed.Contains(priorId) || valid.Contains(priorId))
+                    continue;
                 // A corrected caption can keep a choice only if the same source identifies the exact same slot both ways.
                 var replacements = sessions.Where(session => IsSessionTitleCorrection(prior, session, oldRegistration, registration)).Take(2).ToArray();
                 if (replacements is [var replacement] &&
                     old.Count(session => IsSessionTitleCorrection(session, replacement, oldRegistration, registration)) == 1)
+                {
                     selected.Add(item.RegistrationSessionId(replacement));
+                    continue;
+                }
+                // A rescheduled slot whose user did not set a manual time follows its uniquely matched replacement.
+                if (previous.UserTimeFor(priorId) is not null || !CompatibleRegistrationSubjects(oldRegistration, registration))
+                    continue;
+                matched ??= MatchRegistrationSessions(oldRegistration, registration);
+                var mapped = Enumerable.Range(0, matched.Length).Where(idx => matched[idx] == priorIndex).Take(2).ToArray();
+                if (mapped is [var replacementIndex])
+                {
+                    var rescheduled = sessions[replacementIndex];
+                    var priorIdentity = prior.TitleIdentity(oldRegistration.ActivityTitle);
+                    var rescheduledIdentity = rescheduled.TitleIdentity(registration.ActivityTitle);
+                    if (priorIdentity == rescheduledIdentity &&
+                        old.Count(session => session.TitleIdentity(oldRegistration.ActivityTitle) == priorIdentity) == 1 &&
+                        sessions.Count(session => session.TitleIdentity(registration.ActivityTitle) == rescheduledIdentity) == 1)
+                        selected.Add(item.RegistrationSessionId(rescheduled));
+                }
             }
         }
         return sessions.Select(item.RegistrationSessionId).Where(selected.Contains).Distinct().ToImmutableArray();
@@ -143,9 +165,16 @@ public sealed partial class AcademicWorkflowStore
         var wording = time is null ? old.ScheduleWording ?? next.ScheduleWording : null;
         var location = old.Location ?? next.Location;
         var hasNewTiming = time != old.Time || endTime != old.EndTime || wording != old.ScheduleWording;
+        var hasNewLocation = old.Location is null && location is not null;
         if (old.Evidence.Source.GroupId != next.Evidence.Source.GroupId)
-            return hasNewTiming && time == next.Time && endTime == next.EndTime && wording == next.ScheduleWording &&
-                location == next.Location ? next : old;
+        {
+            if (hasNewTiming && time == next.Time && endTime == next.EndTime && wording == next.ScheduleWording &&
+                location == next.Location)
+                return next;
+            if (!hasNewTiming && hasNewLocation && next.LocationEvidence is not null)
+                return old with { Location = location, LocationEvidence = next.LocationEvidence };
+            return old;
+        }
         var improvedTitle = IsSessionTitleCorrection(old, next, previous, incoming);
         return old with
         {
@@ -191,6 +220,39 @@ public sealed partial class AcademicWorkflowStore
         var b = next.TitleIdentity(candidate.ActivityTitle);
         return a != b && b != Normalize(candidate.ActivityTitle) &&
             (a == Normalize(previous.ActivityTitle) || a.Length >= 4 && b.Contains(a, StringComparison.Ordinal));
+    }
+
+    internal static bool IsCompatibleRegistrationActivityTitle(string? left, string? right)
+    {
+        if (string.IsNullOrWhiteSpace(left) || string.IsNullOrWhiteSpace(right)) return false;
+        var a = Normalize(left);
+        var b = Normalize(right);
+        return a == b || a.Length >= 4 && b.Length >= 4 &&
+            (a.Contains(b, StringComparison.Ordinal) || b.Contains(a, StringComparison.Ordinal));
+    }
+
+    internal static bool HasRegistrationSessionScheduleConflict(AcademicRegistration? previous, AcademicRegistration? candidate) =>
+        RegistrationSchedulesConflict(previous, candidate);
+
+    internal static bool HasRegistrationSessionCompletion(AcademicRegistration? previous, AcademicRegistration? candidate)
+    {
+        if (previous is null || candidate is null || !CompatibleRegistrationSubjects(previous, candidate)) return false;
+        var old = previous.GetSessions();
+        var next = candidate.GetSessions();
+        if (old.Count == 0 || next.Count == 0) return false;
+        var matches = MatchRegistrationSessions(previous, candidate);
+        for (var index = 0; index < next.Count; index++)
+        {
+            if (matches[index] is not { } prior) continue;
+            var existing = old[prior];
+            var incoming = next[index];
+            if (SessionSchedulesConflict(existing, incoming)) continue;
+            if (existing.Time is null && incoming.Time is not null ||
+                existing.EndTime is null && incoming.EndTime is not null ||
+                existing.Location is null && incoming.Location is not null)
+                return true;
+        }
+        return false;
     }
 
     private static bool RegistrationSchedulesConflict(AcademicRegistration? previous, AcademicRegistration? candidate)

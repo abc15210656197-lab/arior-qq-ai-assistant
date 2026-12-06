@@ -8,9 +8,9 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 public sealed partial class AcademicNoticeExtractor
 {
     private static RegistrationReply? ReadRegistrationReply(ReplyItem item, AcademicNotice notice,
-        IReadOnlyDictionary<string, AcademicNotice>? context, string sourceAlias)
+        IReadOnlyDictionary<string, AcademicNotice>? context, string sourceAlias, AcademicItem? targetItem = null)
     {
-        if (item.Change != "create" || item.Registration is not { ValueKind: JsonValueKind.Object } registration) return null;
+        if (item.Change is not ("create" or "update") || item.Registration is not { ValueKind: JsonValueKind.Object } registration) return null;
 
         RegistrationReply? reply;
         try { reply = registration.Deserialize<RegistrationReply>(JsonOptions); }
@@ -24,7 +24,10 @@ public sealed partial class AcademicNoticeExtractor
             AcademicHistoricalReference.IsPrimarySubject(linked.Text, activity) &&
             linked.Text.Contains("报名", StringComparison.Ordinal)).DistinctBy(linked => linked.Source.MessageId)
             .Take(2).ToArray() is [var original] ? original : null;
-        var grounded = replyOriginal is not null || ContainsTopic(notice.Text, activity) ||
+        var targetGrounded = item.Change == "update" && targetItem?.Value.Registration is { } savedRegistration &&
+            (AcademicQuoteGrounding.IsEquivalent(activity, savedRegistration.ActivityTitle) ||
+                AcademicWorkflowStore.IsCompatibleRegistrationActivityTitle(savedRegistration.ActivityTitle, activity));
+        var grounded = targetGrounded || replyOriginal is not null || ContainsTopic(notice.Text, activity) ||
             ReadDisplayTitleCitations(item, sourceAlias, notice, context)?.Any(citation => context?.GetValueOrDefault(citation.Source) is
             { LinkedMaterial: not null, LinkedMaterialUnread: false } linked && linked.Source.GroupId == notice.Source.GroupId &&
             linked.LinkedMaterialAnchorId == notice.Source.MessageId &&
@@ -34,12 +37,14 @@ public sealed partial class AcademicNoticeExtractor
 
     private static AcademicRegistration? ReadRegistration(RegistrationReply? reply, AcademicCandidate candidate,
         AcademicNotice notice, IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay,
-        List<AcademicScheduleProposal> review, AcademicEveningClock eveningClock, string? sourceAlias = null)
+        List<AcademicScheduleProposal> review, AcademicEveningClock eveningClock, string? sourceAlias = null,
+        AcademicRegistration? targetRegistration = null)
     {
         if (candidate.LearnedRelevance is not null || candidate.DateRole == AcademicDateRole.Start && candidate.Kind == AcademicItemKind.Task ||
             reply?.ActivityTitle is not { } activity) return null;
         var registration = new AcademicRegistration(activity);
         if (candidate.Kind != AcademicItemKind.Task) return reply.ActivityTitleGrounded ? registration : null;
+        var isUpdate = candidate.Change == AcademicChange.Update;
         var proposals = reply.Sessions ?? [reply.Session];
         var sessions = proposals.Select(ReadSession).OfType<AcademicRegistrationSession>()
             .DistinctBy(session => (session.Title, session.Date, session.Time, session.EndTime, session.Location))
@@ -70,7 +75,7 @@ public sealed partial class AcademicNoticeExtractor
             var shortEvening = false;
             var verified = reason is null
                 ? ReadRegistrationSession(proposed, activity, notice, source, context, sentDay, proposals, reply.ReplyOriginal,
-                    out reason, out shortEvening, sourceAlias)
+                    out reason, out shortEvening, sourceAlias, targetRegistration, isUpdate)
                 : null;
             if (verified is not null && shortEvening && eveningClock == AcademicEveningClock.Review)
             {
@@ -127,7 +132,8 @@ public sealed partial class AcademicNoticeExtractor
     private static AcademicRegistrationSession? ReadRegistrationSession(RegistrationSessionReply proposed, string activity,
         AcademicNotice notice, AcademicNotice source,
         IReadOnlyDictionary<string, AcademicNotice>? context, DateOnly sentDay, RegistrationSessionReply?[] siblings,
-        AcademicNotice? replyOriginal, out string reason, out bool shortEvening, string? sourceAlias = null)
+        AcademicNotice? replyOriginal, out string reason, out bool shortEvening, string? sourceAlias = null,
+        AcademicRegistration? targetRegistration = null, bool isUpdate = false)
     {
         shortEvening = false;
         reason = "模型给出的日期或时段无法与这场活动的原文逐项对应。";
@@ -142,7 +148,7 @@ public sealed partial class AcademicNoticeExtractor
             TimeQuote = ReadRegistrationQuote(quote, proposed.TimeQuote, 48),
             EndTimeQuote = ReadRegistrationQuote(quote, proposed.EndTimeQuote, 48)
         };
-        var sessionTitle = ReadSessionTitle(proposed, activity, source, siblings);
+        var sessionTitle = ReadSessionTitle(proposed, activity, source, siblings, targetRegistration);
         if (sessionTitle is null)
         {
             reason = "模型给出的题名无法与这段时间所在的小节对应。";
@@ -153,15 +159,65 @@ public sealed partial class AcademicNoticeExtractor
             ? proposed.NoticeTopic : activity;
         var sourceDay = DateOnly.FromDateTime(source.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime);
         if (source.LinkedMaterial is null && source != notice && !ContainsTopic(quote, topic)) return null;
-        ScheduleEvidence VerifySchedule(string excerpt) => source.LinkedMaterial is not null
-            ? ReadLinkedMaterialSchedule(notice, source, topic, excerpt, AcademicItemKind.Event)
-            : ReadSchedule(excerpt, excerpt == quote ? source.Text : excerpt, AcademicItemKind.Event, AcademicChange.Create, sourceDay, topic);
-        var listed = ReadListedIntervals(proposed, quote, VerifySchedule);
-        var schedule = listed is null ? VerifySchedule(quote) : listed.FirstOrDefault(interval =>
-            proposed.Time is not null && proposed.EndTime is not null &&
-            UseInferredTime(proposed.Time, proposed.TimeQuote, interval.Time, interval.TimeSource) is not null &&
-            UseInferredTime(proposed.EndTime, proposed.EndTimeQuote, interval.EndTime, interval.EndTimeSource) is not null);
-        if (UseInferredDate(proposed.Date, proposed.DateQuote, schedule) is not { } date || date < sentDay ||
+        ScheduleEvidence VerifyWithDay(string excerpt, DateOnly referenceDay)
+        {
+            if (source.LinkedMaterial is not null)
+                return ReadLinkedMaterialSchedule(notice, source, topic, excerpt, AcademicItemKind.Event);
+            var fullText = excerpt == quote ? source.Text : excerpt;
+            if (isUpdate && Reschedule.IsMatch(excerpt))
+            {
+                var updatedSchedule = ReadSchedule(excerpt, fullText, AcademicItemKind.Event, AcademicChange.Update, referenceDay, topic);
+                if (updatedSchedule.Date is not null) return updatedSchedule;
+            }
+            return ReadSchedule(excerpt, fullText, AcademicItemKind.Event, AcademicChange.Create, referenceDay, topic);
+        }
+        ScheduleEvidence ResolveSchedule(DateOnly referenceDay)
+        {
+            ScheduleEvidence VerifyExcerpt(string excerpt) => VerifyWithDay(excerpt, referenceDay);
+            var listedIntervals = ReadListedIntervals(proposed, quote, VerifyExcerpt);
+            if (listedIntervals is not null)
+                return listedIntervals.FirstOrDefault(interval =>
+                    proposed.Time is not null && proposed.EndTime is not null &&
+                    UseInferredTime(proposed.Time, proposed.TimeQuote, interval.Time, interval.TimeSource) is not null &&
+                    UseInferredTime(proposed.EndTime, proposed.EndTimeQuote, interval.EndTime, interval.EndTimeSource) is not null);
+            var primary = VerifyExcerpt(quote);
+            if (primary.Date is not null || primary.UnrepresentableRange is not null) return primary;
+            // When schedule_evidence spans multiple lines with sibling dates (e.g. a Wednesday line above a Thursday line),
+            // verify against the single line inside the already-grounded quote that carries the cited date and clocks.
+            if (quote.IndexOf('\n') >= 0)
+            {
+                var matchingLines = quote.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Where(line => line.Contains(proposed.DateQuote!, StringComparison.Ordinal) &&
+                        (proposed.TimeQuote is null || line.Contains(proposed.TimeQuote, StringComparison.Ordinal)) &&
+                        (proposed.EndTimeQuote is null || line.Contains(proposed.EndTimeQuote, StringComparison.Ordinal)))
+                    .Take(2).ToArray();
+                if (matchingLines is [var singleLine])
+                {
+                    var lineListed = ReadListedIntervals(proposed, singleLine, VerifyExcerpt);
+                    if (lineListed is not null)
+                        return lineListed.FirstOrDefault(interval =>
+                            proposed.Time is not null && proposed.EndTime is not null &&
+                            UseInferredTime(proposed.Time, proposed.TimeQuote, interval.Time, interval.TimeSource) is not null &&
+                            UseInferredTime(proposed.EndTime, proposed.EndTimeQuote, interval.EndTime, interval.EndTimeSource) is not null);
+                    return VerifyExcerpt(singleLine);
+                }
+            }
+            return primary;
+        }
+        var schedule = ResolveSchedule(sourceDay);
+        var resolvedDate = UseInferredDate(proposed.Date, proposed.DateQuote, schedule);
+        if (resolvedDate is null && source.LinkedMaterial is null && BareWeekdayQuote.IsMatch(proposed.DateQuote) &&
+            FindUniqueAnchoredWeekStart(source.Text, sourceDay) is { } anchoredWeek && anchoredWeek > sourceDay)
+        {
+            var anchoredSchedule = ResolveSchedule(anchoredWeek);
+            if (UseInferredDate(proposed.Date, proposed.DateQuote, anchoredSchedule) is { } anchoredDay &&
+                anchoredDay >= anchoredWeek && anchoredDay <= anchoredWeek.AddDays(6))
+            {
+                schedule = anchoredSchedule;
+                resolvedDate = anchoredDay;
+            }
+        }
+        if (resolvedDate is not { } date || date < sentDay ||
             schedule.UnrepresentableRange is not null ||
             ScheduleDateTokens(quote).Any(match => MatchesDateQuote(proposed.DateQuote, match.Value, null) && IsTaskDeadline(quote, match)) ||
             IsDoubtfulScheduleQuote(quote, source.Text)) return null;
@@ -178,7 +234,10 @@ public sealed partial class AcademicNoticeExtractor
         }
         var endTime = time is not null && proposed.EndTimeQuote is not null && proposed.EndTime is not null
             ? UseInferredTime(proposed.EndTime, proposed.EndTimeQuote, schedule.EndTime, schedule.EndTimeSource) : null;
-        if (time == AcademicClockTime.EndOfDay || time is null && (schedule.HasTimeClue || proposed.Time is not null) ||
+        var arrivalCutoffOnly = proposed.Time is null && proposed.TimeQuote is null &&
+            schedule.EndTime is null && schedule.TimeSource is { } clockSource &&
+            IsArrivalCutoffClock(quote, clockSource);
+        if (time == AcademicClockTime.EndOfDay || time is null && (!arrivalCutoffOnly && schedule.HasTimeClue || proposed.Time is not null) ||
             proposed.EndTime is not null && (endTime is null || endTime <= time)) return null;
 
         var conflictTopic = sessionTitle == activity ? topic : sessionTitle;
@@ -230,21 +289,28 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private static string? ReadSessionTitle(RegistrationSessionReply proposed, string activity, AcademicNotice source,
-        RegistrationSessionReply?[] siblings)
+        RegistrationSessionReply?[] siblings, AcademicRegistration? targetRegistration = null)
     {
         var modelHeading = proposed.TitleQuote ?? proposed.Title;
         if (string.IsNullOrWhiteSpace(modelHeading)) return activity;
         if (!IsText(modelHeading, 320, multiline: true)) return null;
+        var unwrappedHeading = UnwrapRegistrationHeading(modelHeading);
         var title = UnwrapRegistrationHeading(proposed.Title ?? modelHeading);
         if (!IsText(title, 160) || GenericTitle.IsMatch(title) || ContainsCitation(title) ||
-            !AcademicQuoteGrounding.IsEquivalent(UnwrapRegistrationHeading(modelHeading), title)) return null;
+            !IsGroundedSessionTitle(unwrappedHeading, title)) return null;
         if (AcademicQuoteGrounding.IsEquivalent(title, activity)) return title;
         // Identical schedule rows can occur under several headings. Locate the quoted row
         // inside its own section before accepting a title for that row.
         var heading = ReadRegistrationQuote(source.Text, modelHeading, 320, multiline: true);
         if (heading is null)
-            return proposed.TitleQuote is null && source.LinkedMaterial is { } material && ContainsTopic(material.Title, modelHeading)
-                ? title : null;
+        {
+            if (proposed.TitleQuote is null && source.LinkedMaterial is { } material && ContainsTopic(material.Title, modelHeading))
+                return title;
+            if (targetRegistration is not null && targetRegistration.GetSessions().Any(saved =>
+                    saved.Title is not null && AcademicQuoteGrounding.IsEquivalent(saved.Title, title)))
+                return title;
+            return null;
+        }
         var headings = siblings.OfType<RegistrationSessionReply>().Where(s => s.ScheduleSource == proposed.ScheduleSource)
             .Select(s => ReadRegistrationQuote(source.Text, s.TitleQuote ?? s.Title, 320, multiline: true)).OfType<string>()
             .Where(h => h != heading && !AcademicQuoteGrounding.IsEquivalent(h, activity)).Distinct(StringComparer.Ordinal).ToArray();
@@ -263,6 +329,72 @@ public sealed partial class AcademicNoticeExtractor
             return title;
         }
         return null;
+    }
+
+    private static readonly Regex SessionHeadingPrefix = Pattern(
+        @"^(?:[（(]\s*[一二三四五六七八九十百0-9]+\s*[）)]|[一二三四五六七八九十]+[、.．]|[0-9]+[、.．)）]|[①-⑳])\s*");
+    private static readonly Regex SessionSlotQualifierSuffix = Pattern(
+        @"^[\s·•\-—–:：/／]*(?:[（(]\s*)?(?:(?:周|星期|礼拜)[一二三四五六日天](?:上午|中午|下午|晚间|晚上|早|午|晚)?场?|(?:上午|中午|下午|晚间|晚上|早|午|晚)场|第[一二三四五六七八九十0-9]+(?:场|批|组|班)|[0-9]{1,2}月[0-9]{1,2}[日号]场?)(?:\s*[）)])?$");
+    private static readonly Regex BareWeekdayQuote = Pattern(@"^(?:周|星期|礼拜)[一二三四五六日天]$");
+    private static readonly Regex NextWeekAnnotation = Pattern(
+        @"^\s*[（(]\s*下(?:周|星期|礼拜)(?<day>[一二三四五六日天])\s*[）)]");
+    private static readonly Regex NextWeekBeforeDate = Pattern(
+        @"下(?:周|星期|礼拜)(?<day>[一二三四五六日天])\s*[（(]\s*$");
+    private static readonly Regex ArrivalCutoffAfterClock = Pattern(@"^\s*(?:之前|以前|前)");
+
+    private static bool IsGroundedSessionTitle(string unwrappedModelHeading, string title)
+    {
+        if (AcademicQuoteGrounding.IsEquivalent(unwrappedModelHeading, title)) return true;
+        var baseHeading = SessionHeadingPrefix.Replace(unwrappedModelHeading, "").Trim();
+        if (baseHeading.Length < 2) return false;
+        if (AcademicQuoteGrounding.IsEquivalent(baseHeading, title)) return true;
+        if (title.StartsWith(baseHeading, StringComparison.Ordinal))
+        {
+            var suffix = title[baseHeading.Length..];
+            return suffix.Length > 0 && SessionSlotQualifierSuffix.IsMatch(suffix);
+        }
+        return false;
+    }
+
+    private static DateOnly? FindUniqueAnchoredWeekStart(string text, DateOnly localDate)
+    {
+        DateOnly? anchoredMonday = null;
+        foreach (Match match in DateToken.Matches(text))
+        {
+            if (!AbsoluteDate.IsMatch(match.Value) || ParseDate(match.Value, localDate) is not { } parsed) continue;
+            char? annotatedDay = null;
+            var afterStart = match.Index + match.Length;
+            var after = NextWeekAnnotation.Match(text.Substring(afterStart, Math.Min(16, text.Length - afterStart)));
+            if (after.Success)
+                annotatedDay = after.Groups["day"].Value[0];
+            else
+            {
+                var prefixStart = Math.Max(0, match.Index - 12);
+                var before = NextWeekBeforeDate.Match(text.Substring(prefixStart, match.Index - prefixStart));
+                if (before.Success) annotatedDay = before.Groups["day"].Value[0];
+            }
+            if (annotatedDay is null) continue;
+            var expectedIndex = Math.Min(6, "一二三四五六日天".IndexOf(annotatedDay.Value));
+            var parsedIndex = ((int)parsed.DayOfWeek + 6) % 7;
+            if (expectedIndex != parsedIndex) continue;
+            var monday = parsed.AddDays(-parsedIndex);
+            if (anchoredMonday is not null && anchoredMonday != monday) return null;
+            anchoredMonday = monday;
+        }
+        return anchoredMonday;
+    }
+
+    private static bool IsArrivalCutoffClock(string quote, string clockSource)
+    {
+        var found = false;
+        for (var index = quote.IndexOf(clockSource, StringComparison.Ordinal); index >= 0;
+            index = quote.IndexOf(clockSource, index + clockSource.Length, StringComparison.Ordinal))
+        {
+            found = true;
+            if (!ArrivalCutoffAfterClock.IsMatch(quote.AsSpan(index + clockSource.Length)))
+                return false;
+        }
+        return found;
     }
 
     private static string? ReadRegistrationQuote(string original, string? quote, int maximumLength, bool multiline = false)

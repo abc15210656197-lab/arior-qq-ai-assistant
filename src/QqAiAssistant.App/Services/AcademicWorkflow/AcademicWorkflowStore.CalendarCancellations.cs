@@ -16,7 +16,8 @@ public sealed partial class AcademicWorkflowStore
         if (!IsSavedComparisonItem(target, LearningGroups(_state)) || target.IsCompleted) return false;
         if (value.CancelsWholeSchedule == (value.CancelledRegistrationSessionIds is { IsDefaultOrEmpty: false }))
         {
-            if (value.CalendarCancellationTargetId is null || !target.GetCalendarItems().Any()) return false;
+            if (value.CalendarCancellationTargetId is null ||
+                !target.GetCalendarItems().Any() && !(source.IsCommunity && IsCommunityOnly(target))) return false;
             AddReview(items, incoming with { Value = value.RequireReview(value.ReviewReason ?? "请核对被取消的活动或场次。") }, target.Id);
             return true;
         }
@@ -57,7 +58,26 @@ public sealed partial class AcademicWorkflowStore
         {
             if (!target.GetCalendarItems().Any())
             {
-                if (target.CalendarCancellations is not { IsDefaultOrEmpty: false }) return false;
+                if (target.CalendarCancellations is not { IsDefaultOrEmpty: false })
+                {
+                    if (source.IsCommunity && IsCommunityOnly(target) && !value.IsUndatedPostponement)
+                    {
+                        var cancelledValue = target.Value.ClearReview() with
+                        {
+                            Evidence = value.Evidence,
+                            Details = value.Details ?? target.Value.Details,
+                            ModelUnrelated = null,
+                            LearnedRelevance = null,
+                            ScheduleWording = null
+                        };
+                        items[index] = UpdateValue(target, cancelledValue, MergeSources(target.Sources, incoming.Sources), source.SentAtUtc) with
+                        {
+                            Status = AcademicItemStatus.Cancelled
+                        };
+                        return true;
+                    }
+                    return false;
+                }
                 items[index] = !value.IsUndatedPostponement && RemovedPostponements(target, null).Length > 0
                     ? RecordCalendarCancellation(target, incoming, null)
                     : target with { Sources = MergeSources(target.Sources, incoming.Sources) };

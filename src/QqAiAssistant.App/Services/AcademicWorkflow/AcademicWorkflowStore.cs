@@ -944,8 +944,19 @@ public sealed partial class AcademicWorkflowStore
             ? target.Value.ClearReview() with { Evidence = value.Evidence, Details = value.Details ?? target.Value.Details,
                 ModelUnrelated = null, LearnedRelevance = null, ScheduleWording = null }
             : ApplyUpdate(target.Value, value);
+        var resolvedReview = target.Status == AcademicItemStatus.Review && value.Change != AcademicChange.Cancel &&
+            value.ResolvedSavedReviewConcern && !value.NeedsReview && !value.EvidenceUnverified;
+        var reviveDismissed = target.Status == AcademicItemStatus.Dismissed && !target.RemovedFromUnrelated &&
+            !target.IsManual && !target.IsCompleted && value.Change == AcademicChange.Update &&
+            !value.NeedsReview && !value.EvidenceUnverified &&
+            (HasNoTiming(target.Value) || target.Value.NeedsReview) &&
+            (!HasNoTiming(updatedValue) || value.ResolvedSavedReviewConcern);
         if (target.Status == AcademicItemStatus.Review && value.Change != AcademicChange.Cancel)
-            updatedValue = updatedValue.RequireReview("这条消息补充了原事项的信息，原事项仍需确认后采用。");
+            updatedValue = resolvedReview
+                ? updatedValue.ClearReview()
+                : updatedValue.RequireReview("这条消息补充了原事项的信息，原事项仍需确认后采用。");
+        else if (reviveDismissed)
+            updatedValue = updatedValue.ClearReview();
         if (value.Change != AcademicChange.Cancel)
         {
             if (incoming.Sources.FirstOrDefault() is { } source) updatedValue = RetainUserSchedule(target, updatedValue, source);
@@ -956,10 +967,14 @@ public sealed partial class AcademicWorkflowStore
             : UpdateValue(target, updatedValue, MergeSources(target.Sources, incoming.Sources), now);
         var updated = saved with
         {
-            Status = value.Change == AcademicChange.Cancel ? AcademicItemStatus.Cancelled : target.Status,
+            Status = value.Change == AcademicChange.Cancel ? AcademicItemStatus.Cancelled
+                : resolvedReview || reviveDismissed ? AcademicItemStatus.Active
+                : target.Status,
+            Disposition = reviveDismissed ? null : saved.Disposition,
+            ReadReturnDisposition = reviveDismissed ? null : saved.ReadReturnDisposition,
             IsAdopted = target.IsAdopted || approved
         };
-        items[items.IndexOf(target)] = value.Change == AcademicChange.Update && incoming.Sources.FirstOrDefault() is { } changeSource
+        items[items.IndexOf(target)] = value.Change == AcademicChange.Update && !reviveDismissed && incoming.Sources.FirstOrDefault() is { } changeSource
             ? TrackReadScheduleUpdate(target, updated, value, changeSource) : updated;
     }
 

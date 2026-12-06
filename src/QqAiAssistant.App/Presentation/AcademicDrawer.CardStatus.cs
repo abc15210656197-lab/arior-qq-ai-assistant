@@ -77,13 +77,25 @@ internal partial class AcademicDrawer
             get
             {
                 if (Item.Timetable is not null) return null;
-                var details = ReadOriginalCardDetails(Item.Value) ?? ReadCardSummary(Item.Value);
+                var details = IsDetailsStaleAfterLayeredFollowUp(Item)
+                    ? string.Join("\n", LayeredCardKeyPoints.Select(point => point.Text))
+                    : ReadOriginalCardDetails(Item.Value) ?? ReadCardSummary(Item.Value);
                 if (details is null && HasLayeredCardKeyPoints)
                     details = string.Join("\n", LayeredCardKeyPoints.Select(point => point.Text));
                 return string.IsNullOrWhiteSpace(details) || CardTitle.Contains(details, StringComparison.Ordinal)
                     ? null : details;
             }
         }
+
+        private bool IsDetailsStaleAfterLayeredFollowUp(AcademicItem item) =>
+            CanUseLayeredCardText &&
+            ReadOriginalCardDetails(item.Value) is null &&
+            HasLayeredCardKeyPoints &&
+            item.PreviousValues is { Count: > 0 } revisions &&
+            revisions.Any(revision => revision.FollowUp is not null &&
+                revision.ResultValue?.LayeredText == item.Value.LayeredText &&
+                revision.Value.LayeredText != item.Value.LayeredText &&
+                revision.Value.Details == item.Value.Details);
 
         public bool HasCardDetails => CardDetails is not null;
 

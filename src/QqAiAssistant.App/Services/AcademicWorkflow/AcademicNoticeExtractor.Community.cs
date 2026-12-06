@@ -397,8 +397,23 @@ public sealed partial class AcademicNoticeExtractor
     {
         if (ReadCalendarCancellation(item, notice, targets: null, community: true) is { } cancellation)
             return ReadLayeredModel(item!, cancellation, notice, context, sourceAlias);
-        if (item is null || item.TargetItem is not null ||
-            item.Change != "create" && (item.Change != "update" || item.SameSavedItem is null))
+        if (item is null || item.TargetItem is not null)
+            throw Rejected(DiagnosticFailure.ExtractionCommunityShape, rawOutput);
+        if (item.Change == "cancel" && item.SameSavedItem is not null)
+        {
+            // A community rumor claiming to cancel an off-calendar official card cannot cancel that card;
+            // keep it as an isolated review-only lead instead of crashing the whole community batch.
+            var lead = item with
+            {
+                Change = "create",
+                SameSavedItem = null,
+                NeedsReview = true,
+                ReviewReason = string.IsNullOrWhiteSpace(item.ReviewReason) ? UnverifiedCancellationPublisherReason : item.ReviewReason
+            };
+            var downgraded = ValidateCandidate(lead, notice, context, targets: null, sourceAlias, relevanceRules, advanced);
+            return downgraded is null || downgraded.NeedsReview ? downgraded : downgraded.RequireReview(UnverifiedCancellationPublisherReason);
+        }
+        if (item.Change != "create" && (item.Change != "update" || item.SameSavedItem is null))
             throw Rejected(DiagnosticFailure.ExtractionCommunityShape, rawOutput);
         // Not every lead is sent to review: its other-group origin is shown on the item itself.
         if (item.Change == "update") item = item with { Change = "create", ScheduleCorrection = true };

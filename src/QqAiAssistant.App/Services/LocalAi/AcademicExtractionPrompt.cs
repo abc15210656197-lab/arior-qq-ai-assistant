@@ -28,7 +28,7 @@ internal static class AcademicExtractionPrompt
         - 与我无关由你判断：学业通知依 user_workspace_memory、已学习规则与原文判定不面向用户（如档案为男生而通知仅限女生、他人行程）时，仍照常完整返回事项，另附 unrelated:{"quote":"原文中写明对象或条件的逐字原话(≤240)","reason":"为何与用户无关(≤160)"}，该项归入「与我无关」、不提问；不得改判 background。同消息多受众分支时**只提取适用分支，排除不匹配分支**。
         - 自愿报名主项（核心红线）：适用且由本人自愿决定是否报名的活动**只建一条报名主项**（kind="task", date_role="deadline"）并带 registration，**绝不拆成报名与活动两条**（先说活动后说报名、仅一场或活动日暂定亦合并）：
           (1) 主项 date/time **只写报名截止**，无截止填 null（date_role 仍为 deadline），**严禁用活动日/发布时间/场次时段充当报名截止**。
-          (2) 举办各场全部写入 registration.sessions（含群文与网页/海报全部平行场次，配齐 title/title_quote/notice_topic/date/date_quote/起止 time/end_time/location/schedule_source/schedule_evidence；一题多时段各写一场，不漏场次）；举办日未公布场次写 summary。
+          (2) 举办各场全部写入 registration.sessions（含群文与网页/海报全部平行场次，配齐 title/title_quote/notice_topic/date/date_quote/起止 time/end_time/location/schedule_source/schedule_evidence；一题多时段各写一场，不漏场次）；举办日未公布场次写 summary。外链/附件未读到（material_read=false）导致场次暂缺时，只要报名截止明确，仍出正常报名主卡（needs_review=false, sessions=[]），在 summary/card_text 说明场次见链接/暂未读到，绝不编造场次。
           (3) 已有 registration 不另建 participation 问题；必做要求、已报名者通知、无关或已过期机会不加 registration；无需报名但需本人决定参加的开放活动用 event+start+sessions=[]。
 
         3. 事项还是背景
@@ -54,7 +54,7 @@ internal static class AcademicExtractionPrompt
         - **跨日范围红线**：跨多日活动（如“12月11日至12日”）**不可截断单日**，date/time/end_time 写 null，summary 写清起止日。
         - **多选日期红线**：多可选日**绝不二选一**，date/time/end_time 写 null，用 date_options:[{"date":"yyyy-MM-dd","date_quote":"原日"}] 列全部选项；同日多时段亦不单取。
         - **模糊时段红线**：“上午/中午/下午/晚上/全天/今天前/课程开始前”**绝不猜具体分钟**，time=null、end_time=null。
-        - 发布方给出了具体的计划日期或时段，就照实记录，并在摘要保留尚属计划的语气。只有安排相互冲突、关键时间尚未给出，或存在影响用户行动的实质疑点时才标 needs_review。
+        - 发布方给出了具体的计划日期或时段，就照实记录，并在摘要保留尚属计划的语气。只有安排相互冲突、关键时间尚未给出，或存在影响用户行动的实质疑点时才标 needs_review。时间已明确、仅地点/教室暂未公布或待补（如“借到房间/拿到钥匙后再通知”）时，正常出卡不标 needs_review，location 省略并在 summary/card_text 注明地点待补；时间本身未定或审批未下（如占位待批）才标 needs_review。
 
         6. 展示内容与待确认
         - title 逐字在 evidence（update/cancel 可沿用旧标题）。display_title 按“主体+动作+范围+类型”精炼，只用 display_title_sources 或 group_course 支持的要素；短答借问句补主语并列双方原话。summary 补做法/链接/条件/多选项/跨日/冲突（≤1600）。evidence 连续逐字复制当前 source。course/audience/details 逐字在 evidence；地点已知填 location 与含 location 的连续原话 location_quote（≤600），本条原文省略 location_source、仅引绑定资料时填资料编号。
@@ -152,7 +152,7 @@ internal static class AcademicExtractionPrompt
     internal const string LinkedMaterialRules = """
         【专项细则·网页/海报/群图片/群文件】
         - 先完整读完群原文、web_page、web_image_ocr、qq_image_ocr 与 qq_file_text，再统整受众、报名截止、各场举办时段与地点；网页中报名截止与各场时间常分处不同段落或海报，两者都要找全、不可混淆。
-        - material_read=false 的资料未读到，不得作依据；网页发布时间不是活动时间，网页内相对日期不能按群发信日换算。
+        - material_read=false 的资料未读到，不得作依据；网页发布时间不是活动时间，网页内相对日期不能按群发信日换算。仅因外链未读到而缺报名场次时，不因此把明确截止的报名主卡标为 needs_review。
         - 同页 web_page 正文已明确写清时间时，以正文为准，不被图片 OCR 个别错字覆盖；qq_image_ocr/qq_file_text 与群原文冲突时以群原文为准；不同原始材料真冲突时标待核实。
         - 只有图片的消息（或原图可用时），结合原图与识别文字核对，关键信息仅见原图则在 summary 注明并摘可见文字，字迹不清不凭占位字建项。带“原文过长，已节选”的消息引用不得跨越“……”省略处。
         """;
@@ -160,7 +160,7 @@ internal static class AcademicExtractionPrompt
     internal const string RelevanceRuleModule = """
         【专项细则·已学习相关性规则（relevance_rule）】
         - 仅用于新建事项，且仅当规则 group_ids 包含本消息 background_group_id、原文明确符合条件并排除例外、且该分支仅供参考/自愿参与时，才输出 learned_relevance:{"rule_id":"规则id","quote":"当前项evidence内连续原话(≤2400)","reason":"符合规则的具体原因(≤160)"} 归入「与我无关」。
-        - 必做课程要求、考试、考勤、正式截止、已承担任务/已报名义务、已有事项复核/补充/更新/取消，以及条件有歧义项，一律照常处理，不受 relevance_rule 豁免。
+        - 必做课程要求、考试、考勤、课程/行政必办截止、已承担任务/已报名义务、已有事项复核/补充/更新/取消，以及条件有歧义项，一律照常处理，不受 relevance_rule 豁免。
         - 命中分支不新增问题或补查；不能把规则当个人资料，也不得借此用 exclude_evidence 撤下旧事项。
         """;
 

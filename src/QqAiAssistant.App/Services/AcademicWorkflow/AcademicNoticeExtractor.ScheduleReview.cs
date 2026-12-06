@@ -48,6 +48,13 @@ public sealed partial record AcademicCandidate
     internal AcademicScheduleReadings? ScheduleReadings { get; init; }
 
     /// <summary>
+    /// The independent review confirmed that this message resolved the saved item's open review concern.
+    /// In memory only: a stored item never carries it.
+    /// </summary>
+    [JsonIgnore]
+    internal bool ResolvedSavedReviewConcern { get; init; }
+
+    /// <summary>
     /// The evidence is the model's quote, which was not found in the message; set only when program verification is off and
     /// the user chose to mark such quotes. Saved with the item so the drawer can say so.
     /// </summary>
@@ -108,7 +115,7 @@ public sealed partial class AcademicNoticeExtractor
         "以及另一个模型提取的事项。提取结果未经核实，不要假定它正确。\n" +
         "请结合该消息的原文、图片画面（有图时以画面为准，本机识别文字可能有错）及附带的上下文和资料，自行判断每条事项的标题、日期、时刻以及开始或截止是否与原意一致。" +
         "带 previous 的事项要结合旧卡留存的原文摘录判断是否同一场。摘录是对照资料，不是当前通知的引文。比较同一用途的时间：开场与报到、签到、入座、领票、报名或联系截止分别处理。先核对原文各自指什么，再判断是否冲突。" +
-        "如果是同一场、只是重申安排或补充资料，确认可并入旧卡时返回 consistent:true、supplement:true。活动时间已有依据时保留；如需更正提取字段，按下方格式引用当前材料。只有发布方确实用新安排取代旧安排时才确认改期。转述、传闻、其他场次不能确认改期。\n" +
+        "如果是同一场、只是纯重申安排或纯补充说明，且未替换旧卡的地点、提交/参与方式、核心要求或任何报名场次时间，确认可并入旧卡时返回 consistent:true、supplement:true。发布方明确更改地点或提交方式（即使日期不变），或明确改期 previous.sessions 中的任一场次（即使报名截止不变），均属于实质变更，不得标 supplement:true（应 supplement:false）；子场次改期时在 rescheduled_session 填对应场次 id，并结合 selected:true 判断 schedule_change_affects_plans。活动时间已有依据时保留；如需更正提取字段，按下方格式引用当前材料。只有发布方确实用新安排取代旧安排时才确认改期。转述、传闻、其他场次不能确认改期。\n" +
         "若确认同一事项明确改期，结合新旧安排、适用对象和已知参与决定判断用户是否需要调整行动；确有影响时附 schedule_change_affects_plans:true。仅改写措辞或补齐原安排时不标，不能推定用户参加。\n" +
         "旧卡有 previous.sessions 时，确认改期须指明新通知替代的原安排：rescheduled_session 填对应场次 id；若通知明确调整的是主活动本身，填 primary。根据通知所指对象、原安排及出处判断；无法区分时返回 consistent:false 并说明。\n" +
         "user_set_time 表示用户自行设置的时间。判断发布方是否改期，应对照旧通知的依据与新通知；仅与用户时间不同不能证明群里改期，旧通知没有依据时不要补造。\n" +
@@ -119,7 +126,7 @@ public sealed partial class AcademicNoticeExtractor
         "跨日范围（如某日至某日）或跨午夜时段不能截断为单日写入 schedule，应返回 consistent:false。" +
         "保留已确认的时段，未说明的字段留空。场次分别判断。事项本身的标题、地点、课程、对象或摘要如需补正，" +
         "可另给 fields（仅列需订正的 title/location/course/audience/summary，附 source 和 quote；地点摘录原文）。场次仅可订正 schedule。" +
-        "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern，可附 model_concern_resolved:true。" +
+        "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern 或旧卡 previous.review_reason 中的疑点（如已补齐此前待定的地点或时间），可附 model_concern_resolved:true。" +
         "按通知实际表达核对。发布方给出具体计划日程，日期、时段和用途相符就可返回 consistent:true；保留计划语气，不把计划理解成保证举行，也不要仅因这类措辞判不一致。若已有合理的计划标注且没有别的疑点，可附 model_concern_resolved:true。\n" +
         "材料不足或冲突仍无法消解则返回 consistent:false，reason 用160字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n" +
         "带 readings 的事项，原文的日期或时刻有两种读法（读法一、读法二），各附所据原话，事项本身不另给日期和时刻。请对照原文判断哪一种符合原意：" +
@@ -518,14 +525,21 @@ public sealed partial class AcademicNoticeExtractor
         var time = timedProposal ? proposal!.Time : (candidate.Date is not null ? candidate.Time : proposal?.Time);
         var end = timedProposal ? proposal!.EndTime : (candidate.Date is not null ? candidate.EndTime : proposal?.EndTime);
         var role = proposal?.DateRole ?? candidate.DateRole;
+        var previous = PreviousOf(candidate, notice, includeMatching: true);
+        IReadOnlyList<ProposedSessionWire>? proposedSessions = candidate.Kind == AcademicItemKind.Task &&
+            previous?.Sessions is not null && candidate.Registration?.GetSessions() is { Count: > 0 } sessions
+            ? sessions.Select(session => new ProposedSessionWire(session.Title,
+                session.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                FormatReviewClock(session.Time), FormatReviewClock(session.EndTime), session.Location)).ToArray()
+            : null;
         var claim = new ReviewClaimWire(id, source, candidate.DisplayTitle ?? candidate.Title, candidate.Kind switch { AcademicItemKind.Task => "task", AcademicItemKind.Notice => "notice", _ => "event" },
             candidate.Change switch { AcademicChange.Update => "update", AcademicChange.Cancel => "cancel", _ => null },
             role switch { AcademicDateRole.Deadline => "deadline", AcademicDateRole.Start => "start", _ => null },
             date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatReviewClock(time), FormatReviewClock(end),
-            candidate.Evidence.Length <= 1200 ? candidate.Evidence : candidate.Evidence[..1200], PreviousOf(candidate, notice, includeMatching: true), candidate.ReviewReason, candidate.ExtractionClaim,
+            candidate.Evidence.Length <= 1200 ? candidate.Evidence : candidate.Evidence[..1200], previous, candidate.ReviewReason, candidate.ExtractionClaim,
             proposal?.Location ?? candidate.Location, candidate.Details, candidate.Audience, candidate.Course,
             ModelConcern: candidate.ModelReason, SignupActivity: candidate.Kind == AcademicItemKind.Task ? candidate.Registration?.ActivityTitle : null,
-            AuthorityCheck: CancellationAuthorityCheck(candidate, notice));
+            AuthorityCheck: CancellationAuthorityCheck(candidate, notice), ProposedSessions: proposedSessions);
         if (candidate.ScheduleReadings is not { } readings) return claim;
         // Both readings, and neither marked as the item's own: the item's date, clock and original timing are left out.
         var (first, second) = readings.Ordered;
@@ -568,9 +582,13 @@ public sealed partial class AcademicNoticeExtractor
         var waiting = candidate.AwaitsScheduleReview;
         var onlyClock = candidate.OnlyClockAwaitsReview;
         var previous = PreviousOf(candidate, notice);
+        var savedTargetId = candidate.Change == AcademicChange.Update ? candidate.TargetItemId : candidate.SameSavedItemId;
+        var savedTarget = savedTargetId is null ? null
+            : notice.CatalogSavedItems.Concat(notice.ExistingItems ?? []).FirstOrDefault(item => item.Id == savedTargetId);
         candidate = candidate with
         {
             AwaitsScheduleReview = false, OnlyClockAwaitsReview = false, ExtractionClaim = null,
+            ResolvedSavedReviewConcern = verdict.Consistent == true && verdict.ModelConcernResolved == true && previous is not null,
             ScheduleChangeAffectsPlans = verdict.Consistent == true && verdict.Supplement != true &&
                 verdict.ScheduleChangeAffectsPlans == true && previous is not null && candidate.Change != AcademicChange.Cancel,
             ExplicitScheduleCorrection = candidate.ExplicitScheduleCorrection && verdict.Consistent == true && verdict.Supplement != true
@@ -597,8 +615,16 @@ public sealed partial class AcademicNoticeExtractor
         if (verdict.Consistent == true)
         {
             // Shown the saved item, the review agrees this message is its new schedule: the store may apply it.
+            var effectiveLocation = verdict.Fields?.Location ?? candidate.Location;
+            var hasLocationEvidence = verdict.Fields?.Location is not null || candidate.LocationEvidence is not null;
+            var replacesSavedLocation = previous?.Location is not null && effectiveLocation is not null && hasLocationEvidence &&
+                !string.Equals(previous.Location, effectiveLocation, StringComparison.Ordinal);
+            var hasSessionScheduleConflict = savedTarget?.Value.Registration is { } oldReg && candidate.Registration is { } newReg &&
+                AcademicWorkflowStore.HasRegistrationSessionScheduleConflict(oldReg, newReg);
+            var completesSessionFields = savedTarget?.Value.Registration is { } priorReg && candidate.Registration is { } incomingReg &&
+                AcademicWorkflowStore.HasRegistrationSessionCompletion(priorReg, incomingReg);
             if (verdict.Supplement == true && candidate is { Change: AcademicChange.Update, TargetItemId: { } targetId } &&
-                previous is not null)
+                previous is not null && !replacesSavedLocation && !hasSessionScheduleConflict && !completesSessionFields)
                 candidate = candidate with { Change = AcademicChange.Create, TargetItemId = null, SameSavedItemId = targetId };
             else if (verdict.Supplement != true && previous is not null && candidate.Change == AcademicChange.Create)
                 candidate = candidate with { ConfirmedScheduleChange = true };
@@ -785,11 +811,14 @@ public sealed partial class AcademicNoticeExtractor
         };
     }
 
+    private sealed record ProposedSessionWire(string? Title, string Date, string? Time, string? EndTime, string? Location);
+
     private sealed record ReviewClaimWire(string Id, string Source, string Title, string Kind, string? Change, string? DateRole, string? Date,
         string? Time, string? EndTime, string Evidence, PreviousWire? Previous, string? Concern,
         AcademicExtractionClaim? Original = null, string? Location = null, string? Summary = null, string? Audience = null,
         string? Course = null, string? OriginalTiming = null, string? ModelConcern = null, string? SignupActivity = null,
-        IReadOnlyList<ReviewReadingWire>? Readings = null, AuthorityCheckWire? AuthorityCheck = null, bool? AssignmentParts = null, bool? VerifiedOccurrence = null);
+        IReadOnlyList<ReviewReadingWire>? Readings = null, AuthorityCheckWire? AuthorityCheck = null, bool? AssignmentParts = null, bool? VerifiedOccurrence = null,
+        IReadOnlyList<ProposedSessionWire>? ProposedSessions = null);
 
     private sealed record ReviewReadingWire(string Reading, string Date, string? Time, string? EndTime, string? DateQuote,
         string? TimeQuote);
@@ -807,6 +836,7 @@ public sealed partial class AcademicNoticeExtractor
     {
         public SavedSessionWire[]? Sessions { get; init; }
         public UserTimeWire? UserSetTime { get; init; }
+        public string? ReviewReason { get; init; }
     }
 
     // The saved item the model said this message changes or repeats, as the review is shown it.
@@ -829,7 +859,9 @@ public sealed partial class AcademicNoticeExtractor
         if (target is not null)
         {
             var value = target.Value;
-            var showSessions = candidate.CalendarCancellationTargetId is not null || SavedSessionParent(candidate, notice) is not null;
+            var showSessions = candidate.CalendarCancellationTargetId is not null ||
+                SavedSessionParent(candidate, notice) is not null ||
+                (target.Value.Registration?.GetSessions().Count > 0 && candidate.Registration?.GetSessions().Count > 0);
             if (!showSessions && !includeMatching && candidate.Change == AcademicChange.Create &&
                 SameArrangement(value.Date, value.Time, value.EndTime, value.Location)) return null;
             var evidence = EarlierEvidence(target, notice);
@@ -838,7 +870,8 @@ public sealed partial class AcademicNoticeExtractor
                 target.Participation switch { AcademicParticipationDecision.Participating => "participating", AcademicParticipationDecision.Declined => "declined", _ => null })
             {
                 Sessions = showSessions ? SavedReviewSessions(target, notice) : null,
-                UserSetTime = ReviewUserTime(target.UserTimeFor())
+                UserSetTime = ReviewUserTime(target.UserTimeFor()),
+                ReviewReason = target.Status == AcademicItemStatus.Review || value.NeedsReview ? value.ReviewReason : null
             };
         }
         if (notice.SavedItemsForComparison.FirstOrDefault(item => item.ItemId == id) is { } saved &&

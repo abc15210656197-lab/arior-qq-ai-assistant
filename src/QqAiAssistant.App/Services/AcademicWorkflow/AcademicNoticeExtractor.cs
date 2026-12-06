@@ -908,7 +908,7 @@ public sealed partial class AcademicNoticeExtractor
                 ? !string.IsNullOrWhiteSpace(target.Item.Value.Evidence)
                 : target.Source.Text.Contains(item.Title, StringComparison.Ordinal) ||
                   target.Item.Value.Evidence is { Length: > 0 } oldQuote && target.Source.Text.Contains(oldQuote, StringComparison.Ordinal)));
-        var registration = ReadRegistrationReply(item, notice, context, sourceAlias);
+        var registration = ReadRegistrationReply(item, notice, context, sourceAlias, target?.Item);
         var contextClaimed = item.ScheduleSource is not null || item.ScheduleEvidence is not null;
         var invalidScheduleReference = contextClaimed && FindScheduleContext(item, context) is null;
         var update = change == AcademicChange.Update ? Reschedule.Match(quote) : Match.Empty;
@@ -937,7 +937,7 @@ public sealed partial class AcademicNoticeExtractor
         var groundedDate = verifiedDayEnd ? inferred.Date : GroundedDate(item.Date, item.DateQuote, newTiming, localDate);
         var date = groundedDate;
         if (!item.DateWasLeftBlank || restated.Date is not null)
-            date ??= contextClaimed ? inferred.Date : UseInferredDate(item.Date, item.DateQuote, inferred);
+            date ??= contextClaimed ? UseInferredDate(item.Date, null, inferred) : UseInferredDate(item.Date, item.DateQuote, inferred);
         // Where the local reading finds no date at all, a date the model cites verbatim is accepted pending an independent
         // review of the claim: a wording the reader does not know ("周天，22号") is not a failed verification. Where the
         // local reading finds a different date, a date the model cites verbatim goes to the same review, which is shown both
@@ -974,13 +974,13 @@ public sealed partial class AcademicNoticeExtractor
             time is not null && date == inferred.Date && time != inferred.Time)
             time = null;
         if (!reviewEvening && time is null && (!item.TimeWasLeftBlank || restated.Time is not null) && date is not null && date == inferred.Date)
-            time = contextClaimed ? inferred.Time : UseInferredTime(item.Time, item.TimeQuote, inferred.Time, inferred.TimeSource);
+            time = contextClaimed ? UseInferredTime(item.Time, null, inferred.Time, inferred.TimeSource) : UseInferredTime(item.Time, item.TimeQuote, inferred.Time, inferred.TimeSource);
         var endTime = time is null ? null : GroundedTime(item.EndTime, item.EndTimeQuote, newTiming);
         if ((change == AcademicChange.Create || update.Success || supplement) &&
             endTime is not null && date == inferred.Date && endTime != inferred.EndTime)
             endTime = null;
         if (endTime is null && !item.EndTimeWasLeftBlank && time is not null && time == inferred.Time)
-            endTime = contextClaimed ? inferred.EndTime : UseInferredTime(item.EndTime, item.EndTimeQuote, inferred.EndTime, inferred.EndTimeSource);
+            endTime = contextClaimed ? UseInferredTime(item.EndTime, null, inferred.EndTime, inferred.EndTimeSource) : UseInferredTime(item.EndTime, item.EndTimeQuote, inferred.EndTime, inferred.EndTimeSource);
         // The model's clock comes first. One the local reader confirms stands. One it cannot confirm (a wording it does not
         // know, or a conflict with its own reading) is kept only when cited verbatim as a clock, and goes to the
         // independent review with the date. An end time is kept only when confirmed locally against a local date.
@@ -1132,7 +1132,12 @@ public sealed partial class AcademicNoticeExtractor
             reviewRule = "模型给出的标题引用无法定位，请对照原文。";
         else if (IsText(item.Course, 64) && course is null || IsText(item.Audience, 96) && audience is null)
             reviewRule = "课程或适用对象未能从引用的原文直接核实，请确认。";
-        else if (details is not null && HasUnverifiedSummaryTiming(details, notice.Text, contextEvidence?.Quote, approximatePeriod))
+        else if (details is not null && HasUnverifiedSummaryTiming(details, notice.Text, contextEvidence?.Quote, approximatePeriod,
+            target?.Item ?? (resolvedSameSavedItemId is { } referencedId
+                ? notice.CatalogSavedItems.Concat(notice.ExistingItems ?? []).FirstOrDefault(saved => saved.Id == referencedId) : null),
+            resolvedSameSavedItemId is { } comparedId
+                ? notice.SavedItemsForComparison.FirstOrDefault(saved => saved.ItemId == comparedId) : null,
+            localDate))
             reviewRule = "模型摘要中的时间表述未能从引用的原文直接核实，请确认。";
         // Keep the identity of the referenced event, but preserve the model's wording for display.
         var title = titleGrounded ? replySubject?.Title ?? sourcedTaskTitle ?? item.Title : item.Title;
@@ -1171,7 +1176,7 @@ public sealed partial class AcademicNoticeExtractor
         if (advanced.NoonWording == AcademicNoonWording.Noon && candidate is { Date: not null, Time: null, ScheduleWording: { } noonWording } &&
             noonWording.Contains("中午", StringComparison.Ordinal))
             candidate = candidate with { Time = new TimeOnly(12, 0), ScheduleWording = null };
-        candidate = AttachModelScheduleProposals(item, candidate, registration, notice, context, localDate, titleGrounded, invalidScheduleReference, reviewRule, advanced.EveningClock, sourceAlias);
+        candidate = AttachModelScheduleProposals(item, candidate, registration, notice, context, localDate, titleGrounded, invalidScheduleReference, reviewRule, advanced.EveningClock, sourceAlias, target?.Item);
         if (candidate.ReviewReasonOrigin == AcademicReviewReasonOrigin.Rule)
             candidate = candidate with { ExtractionClaim = OriginalClaim(item) };
         if (reviewedCancel)
@@ -1391,8 +1396,8 @@ public sealed partial class AcademicNoticeExtractor
         if (item.Registration is not null && sourceAlias is not null)
         {
             var proposals = new List<AcademicScheduleProposal>();
-            var registration = ReadRegistration(ReadRegistrationReply(item, notice, context, sourceAlias), candidate, notice, context,
-                DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime), proposals, advanced.EveningClock, sourceAlias);
+            var registration = ReadRegistration(ReadRegistrationReply(item, notice, context, sourceAlias, target?.Item), candidate, notice, context,
+                DateOnly.FromDateTime(notice.Source.SentAtUtc.ToOffset(BeijingOffset).DateTime), proposals, advanced.EveningClock, sourceAlias, target?.Item.Value.Registration);
             candidate = candidate with { Registration = registration,
                 ScheduleProposals = proposals.Count == 0 ? null : proposals.ToImmutableArray() };
         }
@@ -1549,15 +1554,95 @@ public sealed partial class AcademicNoticeExtractor
         action == "提交" && (evidence.Contains("上交", StringComparison.Ordinal) || evidence.Contains("上传", StringComparison.Ordinal)) ||
         action == "报名参加" && evidence.Contains("报名", StringComparison.Ordinal);
 
-    private static bool HasUnverifiedSummaryTiming(string summary, string original, string? context, string? approximatePeriod)
+    private static bool HasUnverifiedSummaryTiming(string summary, string original, string? context, string? approximatePeriod,
+        AcademicItem? referencedSavedItem = null, AcademicSavedItemComparison? referencedComparison = null, DateOnly localDate = default)
     {
         var preciseTokens = DateToken.Matches(summary).Concat(TimeToken.Matches(summary)).Select(match => match.Value);
         var broadTokens = BroadSchedulePeriod.Matches(DateToken.Replace(summary, "")).Select(match => match.Value);
         return preciseTokens.Any(token => AcademicQuoteGrounding.Find(original, token, 64) is null &&
-                   (context is null || AcademicQuoteGrounding.Find(context, token, 64) is null)) ||
+                   (context is null || AcademicQuoteGrounding.Find(context, token, 64) is null) &&
+                   !MatchesReferencedSavedTiming(token, referencedSavedItem, referencedComparison, localDate)) ||
             broadTokens.Any(token => !original.Contains(token, StringComparison.Ordinal) &&
                 context?.Contains(token, StringComparison.Ordinal) != true &&
-                approximatePeriod?.Contains(token, StringComparison.Ordinal) != true);
+                approximatePeriod?.Contains(token, StringComparison.Ordinal) != true &&
+                !MatchesReferencedSavedBroadTiming(token, referencedSavedItem, referencedComparison));
+    }
+
+    private static bool MatchesReferencedSavedTiming(string token, AcademicItem? savedItem,
+        AcademicSavedItemComparison? comparison, DateOnly localDate)
+    {
+        if (savedItem is null && comparison is null) return false;
+        if (savedItem is not null)
+        {
+            var value = savedItem.Value;
+            foreach (var text in SavedItemTimingTexts(value))
+                if (AcademicQuoteGrounding.Find(text, token, 64) is not null)
+                    return true;
+        }
+        var anchorDay = localDate == default && savedItem?.Sources.FirstOrDefault() is { } firstSource
+            ? DateOnly.FromDateTime(firstSource.SentAtUtc.ToOffset(BeijingOffset).DateTime)
+            : localDate;
+        if (anchorDay != default && AbsoluteDate.IsMatch(token) && ParseDate(token, anchorDay) is { } parsedDate)
+        {
+            if (savedItem is not null && SavedItemHasDate(savedItem, parsedDate)) return true;
+            if (comparison is not null && (comparison.Date == parsedDate || comparison.Session?.Date == parsedDate ||
+                    comparison.UserTimedSessions.Any(session => session.Date == parsedDate)))
+                return true;
+        }
+        if (ParseTime(token, allowEndOfDay: true) is { } parsedTime)
+        {
+            if (savedItem is not null && SavedItemHasTime(savedItem, parsedTime)) return true;
+            if (comparison is not null && (comparison.Time == parsedTime || comparison.EndTime == parsedTime ||
+                    comparison.Session is { } session && (session.Time == parsedTime || session.EndTime == parsedTime) ||
+                    comparison.UserTimedSessions.Any(s => s.Time == parsedTime || s.EndTime == parsedTime)))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool MatchesReferencedSavedBroadTiming(string token, AcademicItem? savedItem,
+        AcademicSavedItemComparison? comparison)
+    {
+        if (savedItem is not null)
+        {
+            foreach (var text in SavedItemTimingTexts(savedItem.Value))
+                if (text.Contains(token, StringComparison.Ordinal))
+                    return true;
+        }
+        return comparison?.TimeWording?.Contains(token, StringComparison.Ordinal) == true;
+    }
+
+    private static IEnumerable<string> SavedItemTimingTexts(AcademicCandidate value)
+    {
+        if (!value.EvidenceUnverified && !string.IsNullOrWhiteSpace(value.Evidence)) yield return value.Evidence;
+        if (value.ScheduleEvidence is { Quote.Length: > 0 } scheduleEvidence) yield return scheduleEvidence.Quote;
+        if (!string.IsNullOrWhiteSpace(value.Details)) yield return value.Details;
+        if (!string.IsNullOrWhiteSpace(value.ScheduleWording)) yield return value.ScheduleWording;
+        if (value.Registration is { } registration)
+        {
+            foreach (var session in registration.GetSessions())
+            {
+                if (!string.IsNullOrWhiteSpace(session.Evidence.Quote)) yield return session.Evidence.Quote;
+                if (!string.IsNullOrWhiteSpace(session.ScheduleWording)) yield return session.ScheduleWording;
+            }
+        }
+    }
+
+    private static bool SavedItemHasDate(AcademicItem item, DateOnly date)
+    {
+        var value = item.Value;
+        if (value.Date == date) return true;
+        if (value.DateOptions is { IsDefaultOrEmpty: false } options && options.Contains(date)) return true;
+        if (value.LayeredText is { KeyDates.IsDefaultOrEmpty: false } layered &&
+            layered.KeyDates.Any(entry => entry.Date == date)) return true;
+        return item.GetRegistrationSessions().Any(session => session.Date == date);
+    }
+
+    private static bool SavedItemHasTime(AcademicItem item, TimeOnly time)
+    {
+        var value = item.Value;
+        if (value.Time == time || value.EndTime == time) return true;
+        return item.GetRegistrationSessions().Any(session => session.Time == time || session.EndTime == time);
     }
 
     private static ContextSchedule? ReadContextSchedule(ReplyItem item, AcademicNotice notice,
@@ -2628,7 +2713,13 @@ public sealed partial class AcademicNoticeExtractor
             hour = afternoon ? hour % 12 + 12 : hour % 12;
             return minute is >= 0 and < 60 ? new TimeOnly(hour, minute) : null;
         }
-        if (period is "下午" or "傍晚" or "晚上" or "中午")
+        if (period == "中午")
+        {
+            if (hour is < 1 or > 23) return null;
+            // "中午11:10" is 11:10 before noon, never 23:10 at night; only 1..9 after "中午" shift to PM.
+            if (hour < 10) hour += 12;
+        }
+        else if (period is "下午" or "傍晚" or "晚上")
         {
             if (hour is < 1 or > 23) return null;
             // "晚上12点" is midnight, never noon; it is ambiguous about the day, so it is not taken as a time.

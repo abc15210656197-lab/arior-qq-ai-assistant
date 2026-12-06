@@ -71,7 +71,8 @@ public sealed partial class AcademicWorkflowStore
             saved.Value.DateRole == AcademicDateRole.Start && change.DateRole == AcademicDateRole.Deadline);
         if (mismatchedRole) return false;
         var manual = TimeToCompare(saved, sessionId, out var sourceUnrecorded);
-        if (manual is null && TryQueueCalendarReplacement(items, index, incoming, source, sessionId, authorized)) return true;
+        var autoMoveSession = sessionId is not null && manual is null && postponed is null && !KeepsHeldSchedule(saved);
+        if (manual is null && !autoMoveSession && TryQueueCalendarReplacement(items, index, incoming, source, sessionId, authorized)) return true;
         if (change.NeedsReview || change.EvidenceUnverified || change.Date is null) return false;
         if (!authorized) return false;
         if (contentSources.Any(prior => prior.SentAtUtc > source.SentAtUtc))
@@ -124,7 +125,7 @@ public sealed partial class AcademicWorkflowStore
         // An untouched primary item takes the normal merge route.
         if (sessionId is null && !saved.IsManual && saved.UserConfirmedScheduleSource is null) return false;
         if (slot is null ? saved.GetCalendarItem() is not null :
-            saved.GetDisposition() == AcademicItemDisposition.Held && saved.IsRegistrationSessionSelected(slot)) return false;
+            !autoMoveSession && saved.GetDisposition() == AcademicItemDisposition.Held && saved.IsRegistrationSessionSelected(slot)) return false;
         if (saved.Sources.Count == 0) return false;
         if (KeepsHeldSchedule(saved))
         {

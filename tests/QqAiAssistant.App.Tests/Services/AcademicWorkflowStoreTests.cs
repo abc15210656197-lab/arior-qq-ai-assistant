@@ -496,7 +496,7 @@ public sealed class AcademicWorkflowStoreTests
     }
 
     [Fact]
-    public void ReschedulingAConfirmedSessionRequiresAnotherChoiceWithoutClearingItsSibling()
+    public void ReschedulingAConfirmedSessionKeepsItsSelectionSiblingAndRegistrationDeadline()
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
@@ -520,9 +520,12 @@ public sealed class AcademicWorkflowStoreTests
         store = fixture.Open();
         var refreshed = Assert.Single(store.Snapshot().Items);
         Assert.Contains(moved, refreshed.GetRegistrationSessions());
-        Assert.False(refreshed.IsRegistrationSessionSelected(moved));
+        Assert.True(refreshed.IsRegistrationSessionSelected(moved));
         Assert.True(refreshed.IsRegistrationSessionSelected(sessions[1]));
-        Assert.Equal(sessions[1].Date, Assert.Single(refreshed.GetCalendarItems(), card => card.RegistrationItemId == id).Value.Date);
+        Assert.Collection(refreshed.GetCalendarItems().Where(card => card.RegistrationItemId == id).OrderBy(card => card.Value.Date),
+            card => Assert.Equal((moved.Date, moved.Time), (card.Value.Date, card.Value.Time)),
+            card => Assert.Equal((sessions[1].Date, sessions[1].Time), (card.Value.Date, card.Value.Time)));
+        Assert.Equal(candidate.Date, Assert.Single(refreshed.GetCalendarItems(), card => card.Id == id).Value.Date);
         Assert.Throws<InvalidOperationException>(() => store.SetRegistrationSession(id, sessions[0], true));
 
         var reversal = Source("restored-workshop", Start.AddMinutes(3)) with { PublisherKey = publisher };
@@ -535,11 +538,12 @@ public sealed class AcademicWorkflowStoreTests
         store = fixture.Open();
         var reverted = Assert.Single(store.Snapshot().Items);
         Assert.Contains(originalTime, reverted.GetRegistrationSessions());
-        Assert.False(reverted.IsRegistrationSessionSelected(originalTime));
+        Assert.True(reverted.IsRegistrationSessionSelected(originalTime));
         Assert.True(reverted.IsRegistrationSessionSelected(sessions[1]));
-        Assert.Equal(sessions[1].Date, Assert.Single(reverted.GetCalendarItems(), card => card.RegistrationItemId == id).Value.Date);
-        store.SetRegistrationSession(id, originalTime, true);
-        Assert.Contains(Assert.Single(fixture.Open().Snapshot().Items).GetCalendarItems(), card => card.Value.Date == originalTime.Date);
+        Assert.Collection(reverted.GetCalendarItems().Where(card => card.RegistrationItemId == id).OrderBy(card => card.Value.Date),
+            card => Assert.Equal((originalTime.Date, originalTime.Time), (card.Value.Date, card.Value.Time)),
+            card => Assert.Equal((sessions[1].Date, sessions[1].Time), (card.Value.Date, card.Value.Time)));
+        Assert.Equal(candidate.Date, Assert.Single(reverted.GetCalendarItems(), card => card.Id == id).Value.Date);
     }
 
     [Fact]

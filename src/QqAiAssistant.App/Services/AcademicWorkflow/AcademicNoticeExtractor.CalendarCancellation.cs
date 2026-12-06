@@ -79,9 +79,13 @@ public sealed partial class AcademicNoticeExtractor
             : notice.CatalogSavedItems.FirstOrDefault(saved => saved.Id == savedId);
         if (item.SameSavedItem is not null && target?.Id != savedId) return null;
         if (target is null || target.IsManual || target.IsCompleted || target.RemovedFromUnrelated ||
-            target.Value.Change != AcademicChange.Create || target.Timetable is not null ||
-            target.Value.Kind != AcademicItemKind.Event && target.Value.Registration is null ||
-            !target.GetCalendarItems().Any() && target.CalendarCancellations is not { IsDefaultOrEmpty: false }) return null;
+            target.Value.Change != AcademicChange.Create || target.Timetable is not null) return null;
+        var isCommunityOnlyTarget = target.Sources.Count != 0 && target.Sources.All(saved => saved.IsCommunity);
+        var onCalendar = target.GetCalendarItems().Any() || target.CalendarCancellations is { IsDefaultOrEmpty: false };
+        var canCancelCommunityCard = community && !postponed && isCommunityOnlyTarget &&
+            target.Status is AcademicItemStatus.Active or AcademicItemStatus.Review;
+        if (!onCalendar && !canCancelCommunityCard) return null;
+        if (!canCancelCommunityCard && target.Value.Kind != AcademicItemKind.Event && target.Value.Registration is null) return null;
 
         if (!target.ContentSources().Any(saved => saved.SentAtUtc < notice.Source.SentAtUtc)) return null;
 
@@ -98,7 +102,8 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private sealed record SavedSessionWire(string Id, string Title, string Date, string? Time,
-        string? EndTime, string? Location, PreviousEvidenceWire? Evidence, UserTimeWire? UserSetTime);
+        string? EndTime, string? Location, PreviousEvidenceWire? Evidence, UserTimeWire? UserSetTime,
+        bool? Selected = null);
 
     private static SavedSessionWire[] SavedReviewSessions(AcademicItem target, AcademicNotice notice) =>
         target.GetRegistrationSessions().Select((session, index) => new SavedSessionWire(
@@ -106,7 +111,8 @@ public sealed partial class AcademicNoticeExtractor
             session.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), FormatReviewClock(session.Time),
             FormatReviewClock(session.EndTime), session.Location,
             IsEarlierReviewEvidence(session.Evidence, notice) ? ReviewEvidence(session.Evidence) : null,
-            ReviewUserTime(target.UserTimeFor(target.RegistrationSessionId(session))))).ToArray();
+            ReviewUserTime(target.UserTimeFor(target.RegistrationSessionId(session))),
+            target.IsRegistrationSessionSelected(session) ? true : null)).ToArray();
 
     private static AcademicCandidate ApplyCancellationVerdict(AcademicCandidate candidate, AcademicNotice notice,
         ReviewVerdict verdict, AcademicAdvancedOptions? advanced)

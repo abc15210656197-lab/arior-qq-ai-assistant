@@ -44,10 +44,12 @@ public sealed partial class AcademicNoticeExtractor
 
     private static AcademicCandidate AttachModelScheduleProposals(ReplyItem item, AcademicCandidate candidate,
         RegistrationReply? registration, AcademicNotice notice, IReadOnlyDictionary<string, AcademicNotice>? context,
-        DateOnly localDate, bool titleGrounded, bool invalidScheduleReference, string? reviewRule, AcademicEveningClock eveningClock, string? sourceAlias = null)
+        DateOnly localDate, bool titleGrounded, bool invalidScheduleReference, string? reviewRule, AcademicEveningClock eveningClock,
+        string? sourceAlias = null, AcademicItem? targetItem = null)
     {
         var proposals = new List<AcademicScheduleProposal>();
-        var confirmedRegistration = ReadRegistration(registration, candidate, notice, context, localDate, proposals, eveningClock, sourceAlias);
+        var confirmedRegistration = ReadRegistration(registration, candidate, notice, context, localDate, proposals, eveningClock,
+            sourceAlias, targetItem?.Value.Registration);
         candidate = candidate with { Registration = confirmedRegistration };
 
         var date = DateOnly.TryParseExact(item.Date, "yyyy-MM-dd", CultureInfo.InvariantCulture,
