@@ -140,7 +140,9 @@ public sealed partial class AcademicNoticeExtractor
     internal const string TentativeRule = "只有实质的不确定性影响用户行动时才提出疑点，并说明缺了哪一项安排或有哪些相互冲突的说法。";
     internal const string SingleOptionRule = "原文给出几个可选日期或时刻（例如“周六或周日”），而事项只取了其中一个，算不一致。";
     internal const string SeparateOccurrenceRule = "判断 previous 时，不同章节、不同周次或不同场次的作业和活动是两件事，不算同一件事改期或取消。";
-    internal const string NoGuessedMinutesRule = "原文只说“中午”“下午”“晚上”这类时段时，只有通常对应的时刻（中午即12:00）算一致，猜成具体几点几分算不一致。";
+    internal const string NoGuessedMinutesRule = "原文只说“中午”“下午”“晚上”这类时段时，时刻留空才算一致，猜成具体几点几分算不一致。";
+    // Only where the user chose to record "中午" as 12:00 (the conversion runs before this review).
+    internal const string NoonClockRule = "用户已选择把“中午”记成12:00，所以中午对应12:00也算一致。";
     internal const string CancellationRule = "change 为 cancel 时，独立核对发布方的当前通知与旧卡。永久取消填 calendar_change:\"cancel\"；原时段延期且新时间未定填 calendar_change:\"postpone\"。calendar_change_quote 逐字摘录当前通知中能说明判断的原话。遇到转述、猜测、给出具体新时间的改期或其他安排，返回 consistent:false。整项给 cancellation_scope:\"whole\"；仅涉及部分场次给 cancellation_scope:\"sessions\" 和 cancelled_sessions，使用 previous.sessions 中对应的 id。延期未定不填 schedule。材料无法确定类型或范围时返回 consistent:false 并说明。" +
         "带 authority_check 的取消，发消息的人或所在群与原通知不同（original_sender 为原通知发送者，未知时为空）：结合原通知与这条消息各自的发送者和原话，判断它是否是对该安排的权威取消或延期。班委、助教等转达发布方的通知算；“听说取消了”之类的传闻、猜测或玩笑不算。算则附 authoritative:true，不算或无法判断附 authoritative:false。";
 
@@ -150,7 +152,8 @@ public sealed partial class AcademicNoticeExtractor
         if (advanced.ReviewTentativeDates) rules.Add(TentativeRule);
         if (advanced.ReviewSingleChosenOption) rules.Add(SingleOptionRule);
         if (advanced.ReviewSeparateOccurrences) rules.Add(SeparateOccurrenceRule);
-        if (advanced.ReviewNoGuessedMinutes) rules.Add(NoGuessedMinutesRule);
+        if (advanced.ReviewNoGuessedMinutes)
+            rules.Add(advanced.NoonWording == AcademicNoonWording.Noon ? NoGuessedMinutesRule + NoonClockRule : NoGuessedMinutesRule);
         rules.Add(CancellationRule);
         return ScheduleReviewQuestion + "判断时遵守：\n" +
             string.Concat(rules.Select((rule, index) => $"{index + 1}. {rule}\n")) + "待核对事项：\n";

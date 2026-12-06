@@ -541,9 +541,7 @@ public sealed partial class AcademicWorkflowStore
         if (rules.Length == 0) return null;
         var result = new StringBuilder(
             "【用户手动拒收规则——最高优先，来自用户本人设置】\n" +
-            "以下 manual_reject_rule 是用户亲手写下的「不要」，属于可信用户规则，优先于其余任何「倾向建 / 宁误录入」取向：\n" +
-            "- 明确命中以下任一规则描述的消息：照常完整填写事项，但每个 item 都附 unrelated（quote 逐字摘录命中规则的原文，reason 写命中哪条规则），归入「与我无关」；行级 rejected_rule_id 填对应规则的 id，decision_reason 说明命中哪条规则；questions=[]，不附 knowledge，不新增提问或待确认。\n" +
-            "- 只拒用户点名提及的类型，绝不外推：例如用户说「别记拼多多链接」绝不等于拒绝一切链接；未被点名的消息一律照常判断。\n");
+            "以下 manual_reject_rule 是用户亲手写下的「不要」，按第 3 节最高优先硬闸处理（rejected_rule_id 填规则 id）；只拒点名类型，绝不外推。\n");
         foreach (var rule in rules)
         {
             result.AppendLine(JsonSerializer.Serialize(new { kind = "manual_reject_rule", id = rule.Id, text = rule.Text }, JsonOptions));
@@ -602,9 +600,7 @@ public sealed partial class AcademicWorkflowStore
             var latest = LatestIndependentFeedback(state.Records).ToDictionary(record => record.Id, StringComparer.Ordinal);
             var memory = state.Memories.Where(entry => IsCurrentRelevanceRule(entry, latest) && entry.GroupIds.All(authorized.Contains))
                 .OrderByDescending(entry => entry.UpdatedAtUtc);
-            var result = new StringBuilder("relevance_rule 是根据用户明确处理过的反馈形成的已启用规则，用于判断同群未来的新事项是否归入「与我无关」。" +
-                "只在注明的群和具体条件吻合时参考，原文、用户已确认资料和当前待办优先。规则不改变日期、地点、事实、适用对象或读取范围，" +
-                "不能删除候选事项、屏蔽群聊或推断身份。原文证据核验、冲突、时间核对和变更限制照常生效。\n");
+            var result = new StringBuilder("relevance_rule 是根据用户明确处理过的反馈形成的已启用规则，适用边界见专项细则；规则不改变日期、地点、事实或读取范围。\n");
             var bytes = Encoding.UTF8.GetByteCount(result.ToString());
             var added = false;
             foreach (var entry in memory)

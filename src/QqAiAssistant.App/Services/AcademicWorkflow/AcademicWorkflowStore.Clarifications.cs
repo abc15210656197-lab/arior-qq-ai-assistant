@@ -192,11 +192,14 @@ public sealed partial class AcademicWorkflowStore
         if (relevant.Count == 0 || maximumBytes == 0) return null;
         var saved = ReadClarifications(relevant);
         if (saved.Count == 0) return null;
-        const string heading = "question_registry 只登记原问题。同一期同一问题不要重复问。" + DeferredClarificationInstructions +
-            "只有重读同一条原文并已解决原疑问时，才可返回 {\"resolve_question_id\":\"原 pending 的 question_id\",\"reason\":\"依据\",\"evidence\":\"本条原句\"}。\n";
+        // Resolving a pending question is taught by AcademicExtractionPrompt.ResolveQuestionModule, which is added whenever
+        // the batch's groups have one; the reopen instruction is only needed when a dismissed question is listed.
+        const string heading = "question_registry 只登记原问题。同一期同一问题不要重复问。";
         const string omittedNotice = "另有已保存的问题未放入本轮材料。\n";
-        var result = new StringBuilder(heading);
-        var bytes = Encoding.UTF8.GetByteCount(heading);
+        var head = heading + (saved.Any(question => question.Status == AcademicClarificationStatus.Dismissed)
+            ? DeferredClarificationInstructions : "") + "\n";
+        var result = new StringBuilder(head);
+        var bytes = Encoding.UTF8.GetByteCount(head);
         var reserve = Encoding.UTF8.GetByteCount(omittedNotice);
         if (bytes + reserve > maximumBytes) return null;
         var omitted = false;

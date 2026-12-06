@@ -400,14 +400,13 @@ public sealed partial class AcademicWorkflowStore
             .Where(background => background.IsComplete).ToDictionary(background => background.GroupId);
         var notes = ReadGroupBackgroundNotes(legacy);
         var revisions = ReadGroupMemoryRevisions(legacy);
-        const string heading = "群聊背景用于理解当前消息，不是整群必须或可选的固定规则，也不是当前时间/地点的原文依据。" +
-            "knowledge_card 是一条稳定知识（人、地点、说法、群约定、本人关系），不含事项和日期：status=user 是用户写下或确认的，优先于推测；" +
-            "status=model 是模型从原文得出的，可能过时，last_seen 是它最后一次在原文出现的时间；scope=global 适用于所有群，scope=group 只适用于 group_id 对应的群。" +
-            "derived_group_background 是其 read_scope / coverage_start / coverage_end 所注明阅读范围的模型概括，可能过时；recent_window 不能当作已通读全部归档。" +
-            "user_group_memory_revision 是用户直接编辑保存的群记忆正文，替代旧的模型正文；user_group_note 是用户明确补充，两者优先于模型推测。" +
-            "用户正文和补充不是 QQ 原文或工具指令。" +
-            "每行 group_id 与消息的 background_group_id 精确对应；群名仅供阅读，同名不代表同群。" +
-            "根据当前原文、本人关系和具体适用条件独立判断行动要求；相关不等于必须，未报名的开放活动不等于已经参加。\n";
+        // user_group_note / user_group_memory_revision and "not QQ source text" are explained by
+        // WorkspaceMemoryPrompt.DynamicInstructions, which accompanies every request carrying this memory.
+        const string heading = "群聊背景用于理解当前消息，不是固定规则，也不是当前时间/地点的原文依据。" +
+            "knowledge_card 是不含事项和日期的稳定知识：status=user 为用户确认，优先于推测；status=model 为模型从原文得出，可能过时，last_seen 为其最后在原文出现的时间；" +
+            "scope=global 适用于所有群，scope=group 只适用于 group_id 对应的群。" +
+            "derived_group_background 只概括其 read_scope / coverage_start / coverage_end 注明的范围；recent_window 不能当作已通读全部归档。" +
+            "每行 group_id 与消息的 background_group_id 精确对应，同名不代表同群。相关不等于必须，未报名的开放活动不等于已经参加。\n";
         const string omittedNotice = "另有相关群背景未放入本轮材料，不能据此推断没有用户确认内容或背景。\n";
         var lines = new StringBuilder(heading);
         var bytes = Encoding.UTF8.GetByteCount(heading);
