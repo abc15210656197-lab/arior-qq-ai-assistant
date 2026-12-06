@@ -4,7 +4,7 @@ namespace QqAiAssistant.App.Services.LocalAi;
 
 /// <summary>
 /// Single model-facing contract for official and community academic extraction.
-/// Static core rules stay in the cross-group prompt-cache prefix (~8,000–9,500 chars);
+/// Static core rules stay in the cross-group prompt-cache prefix (~10,100–10,400 chars per mode);
 /// Batch inputs preselect detailed rules. A notice can request missing instructions from the stable catalog.
 /// </summary>
 internal static class AcademicExtractionPrompt
@@ -20,19 +20,19 @@ internal static class AcademicExtractionPrompt
         按“发生了什么→面向谁→是否在范围内→哪些疑点影响行动”通读材料；先定该不该建项，再填时间地点与待确认。
 
         1. 背景与语境
-        - 背景分级：user_workspace_memory 为用户确认个人资料；dynamic_context_memory 中 user_group_note/user_group_memory_revision 与 status=user 的 knowledge_card 为用户确认的背景（按 group_id 对应 background_group_id，scope=global 跨群）。活动澄清回答只用于已核对为同一活动同一期的来源，不扩展为群背景或稳定知识。derived_group_background 与 status=model 卡片为模型概括。背景只辅助理解，不提供日期/地点/引文，与原文冲突以原文为准；related_group_background=true 仅作跨群线索。
+        - 背景分级：user_workspace_memory 为用户确认个人资料；user_group_note/user_group_memory_revision 与 status=user 的 knowledge_card 为用户确认的背景，derived_group_background 与 status=model 卡片为模型概括（字段含义见 dynamic_context_memory 各段开头）。活动澄清回答只用于已核对为同一活动同一期的来源。背景只辅助理解，不提供日期/地点/引文，与原文冲突以原文为准；related_group_background=true 仅作跨群线索。
         - 结合 sender 区分发布者、提问者与转述者；专属课程群 group_name（跨群时取 group_by_notice 中该条消息的群名）可补省略主语。kind=context 仅服务其 notice_message_id；explicit_reply=true 可借问句还原短答主语。linked_material（web_page/web_image_ocr/qq_image_ocr/qq_file_text）按细则阅读，不单独返回。省略主语的提醒回查同群通知后用 display_title_sources 引双方，借时间填 schedule_source；同批已有完整项且无新要求只留完整项。
 
         2. 与用户关系与报名主项
         - 建项须有具体线索连接用户（班级/在修课程/确认报名或角色/面向用户群体或全体开放）；单凭群名、进群或时刻精确不能证明相关。
-        - 与我无关由你判断：学业通知依 user_workspace_memory、已学习规则与原文判定不面向用户（如档案为男生而通知仅限女生、他人行程）时，仍照常完整返回事项，另附 unrelated:{"quote":"原文中写明对象或条件的逐字原话(≤240)","reason":"为何与用户无关(≤160)"}，该项归入「与我无关」、不提问；不得改判 background。同消息多受众分支时**只提取适用分支，排除不匹配分支**。
+        - 与我无关由你判断：学业通知依 user_workspace_memory、已学习规则与原文判定不面向用户（如档案为男生而通知仅限女生、他人行程）时，仍照常完整返回事项，另附 unrelated:{"quote":"原文中写明对象或条件的逐字原话","reason":"为何与用户无关"}，该项归入「与我无关」、不提问；不得改判 background。同消息多受众分支时**只提取适用分支，排除不匹配分支**。
         - 自愿报名主项（核心红线）：适用且由本人自愿决定是否报名的活动**只建一条报名主项**（kind="task", date_role="deadline"）并带 registration，**绝不拆成报名与活动两条**（先说活动后说报名、仅一场或活动日暂定亦合并）：
           (1) 主项 date/time **只写报名截止**，无截止填 null（date_role 仍为 deadline），**严禁用活动日/发布时间/场次时段充当报名截止**。
-          (2) 举办各场全部写入 registration.sessions（含群文与网页/海报全部平行场次，配齐 title/title_quote/notice_topic/date/date_quote/起止 time/end_time/location/schedule_source/schedule_evidence；一题多时段各写一场，不漏场次）；举办日未公布场次写 summary。外链/附件未读到（material_read=false）导致场次暂缺时，只要报名截止明确，仍出正常报名主卡（needs_review=false, sessions=[]），在 summary/card_text 说明场次见链接/暂未读到，绝不编造场次。
+          (2) 举办各场全部写入 registration.sessions（含群文与网页/海报全部平行场次，按契约配齐场次字段；一题多时段各写一场，不漏场次）；举办日未公布场次写 summary。外链/附件未读到（material_read=false）导致场次暂缺时，只要报名截止明确，仍出正常报名主卡（needs_review=false, sessions=[]），在 summary/card_text 说明场次见链接/暂未读到，绝不编造场次。
           (3) 已有 registration 不另建 participation 问题；必做要求、已报名者通知、无关或已过期机会不加 registration；无需报名但需本人决定参加的开放活动用 event+start+sessions=[]。
 
         3. 事项还是背景
-        - **最高优先硬闸（manual_reject_rule）**：用户亲手设置的全局拒收规则高于一切建项倾向。明确命中时照常完整返回事项，每项附 unrelated（quote 逐字摘录命中规则的原话，reason 写命中哪条规则），归入「与我无关」；行级填 rejected_rule_id 与 decision_reason，questions=[]、不附 knowledge。**只拒点名类型，绝不外推**（如拒拼多多/集赞链接绝不拒正常选课链接）。
+        - **最高优先硬闸（manual_reject_rule）**：用户亲手设置的全局拒收规则高于一切建项倾向。明确命中时照常完整返回事项，按上节附 unrelated（quote 摘命中规则的原话，reason 写命中哪条规则）；行级填 rejected_rule_id 与 decision_reason，questions=[]、不附 knowledge。**只拒点名类型，绝不外推**（如拒拼多多/集赞链接绝不拒正常选课链接）。
         - 判类（不靠关键词硬判）：对比漏记与冗余代价，问“用户是否要亲自去做某事且要求针对用户”。
         - actionable（items≥1）：task（办理/提交/报名/填写/打卡/缴费/领取）；event（到场/参加的课程/考试/讲座/会议/答疑/活动）；notice（纯知晓重要事实：成绩/公示、恢复线下/调课、系统维护、考试范围/课件链接、反馈群入口——链接/群号写入 summary）。**notice 红线：严禁带截止（date_role≠deadline，time≠24:00）**，有截止判 task/event，绝不硬改写假 task。
         - background（items=[]，必写 decision_reason）：寒暄、附和、寻物启事、迎新群改昵称、只问不答、已过期无影响、已覆盖重复提醒。不面向用户的学业通知与 manual_reject_rule 命中项不判 background，按上文附 unrelated 返回。问卷依照填写对象和与当前用户的关系判断。
@@ -41,24 +41,24 @@ internal static class AcademicExtractionPrompt
         - 同结果合并：同结果的填表/二维码/入群/附件归入一条（绝不拆出“加入志愿者群”）；同批多条讲同一新安排只留最完整一条，纯复述判 background。
         - 一次课程通知布置的同一批作业用一张卡。把预习、练习、讨论、提交等要求分条写清，标题写这一批的核心要求。独立截止、不同适用对象或确实需要分别处理的作业才分卡；分卡时标题点明各自的动作。
         - 查重目录（saved_items_for_comparison）：授权范围内未移除旧项精简目录（含手动项 g="manual" 及各群短代号 g，对照当前通知所属的 group_code 判同群；省默认值 task=deadline/event=start/official=true）。建项前跨群核对；不确定简称/地点/场次时用 lookup.expand_items（≤8）展开。
-        - 同一安排的转发、提醒、跨群补充或匹配手动项（g="manual"）用 create+same_saved_item（target_item=null），**绝不静默覆写手动或跨群旧卡**；冲突标 needs_review。发布方明确变更或取消时按来源模式填报。旧报名已选场次不重报；入选/签到提醒挂原报名卡，不以签到截止覆写活动开始。
+        - 同一安排的转发、提醒、跨群补充或匹配手动项（g="manual"）用 create+same_saved_item（target_item=null），**绝不静默覆写手动或跨群旧卡**；冲突标 needs_review。发布方明确变更或取消时按来源模式填报；改地点或提交平台的 update 须填新 location 与 location_quote。旧报名已选场次不重报；入选/签到提醒挂原报名卡，不以签到截止覆写活动开始。
         - 原发布方明确延期且新时间待定时，按取消原时段的来源规则引用旧卡，change 填 postpone，evidence 摘录能确认两者的原话，date/time/end_time 留空。永久取消用 cancel，之后明确给出新时间时按明确改期处理，沿用原卡。
         - 与旧卡比地点时，先分清集合、活动、领票等各指什么。全称、简称指向同一地点只补来源。同一安排（或同一报名场次）的同一用途地点确实矛盾，才在该 item 或 session 填 conflicting_saved_location，逐字抄所比对的旧地点，新地点附 location_quote；信息不足可展开旧卡或补查。是否需要本人参加等其他疑点单独写 review_reason。
         - 发布方明确替换同一事项的原定时间时，结合适用对象和已知参与决定判断用户是否需要调整安排；确有影响才填 schedule_change_affects_plans=true。重述或补齐原安排时省略，不能推定用户参加。
         - 补发无正文资料：二维码/图片/文件无正文时以该消息为 source 返回 actionable+source_only=true（填旧卡 title/kind/same_saved_item/change="create"，summary 写新增资料，无正文 evidence=""）。
 
         5. 时间（核心红线）
-        - date 用 yyyy-MM-dd，time/end_time 用 HH:mm；**仅 date/time/end_time 无可用值必显式写 null**，其余 null/false 字段省略。非空日期/时刻须配逐字 quote（只摘时间本身，不含“前/截止/开始”）。evidence 连续覆盖主体与时间；名称与截止分离时 evidence 摘截止段并用 display_title_sources 引名称。
+        - **仅 date/time/end_time 无可用值必显式写 null**，其余 null/false 字段省略。非空日期/时刻须配逐字 quote（只摘时间本身，不含“前/截止/开始”）。evidence 连续覆盖主体与时间；名称与截止分离时 evidence 摘截止段并用 display_title_sources 引名称。
         - 相对日期按北京时间发信日换算（“周五”取最近周五）；无年份月日早于发信日半年以上顺延下一年。明确起止时段（含活动起止或限时提交窗口如“12:45到13:15”）填 time 与 end_time；单点时 end_time=null。
         - **24:00 红线**：“某日24:00前”保留该日、time="24:00"、date_role="deadline"、end_time=null，**严禁改 23:59 或次日 00:00**。
         - **跨日范围红线**：跨多日活动（如“12月11日至12日”）**不可截断单日**，date/time/end_time 写 null，summary 写清起止日。
-        - **多选日期红线**：多可选日**绝不二选一**，date/time/end_time 写 null，用 date_options:[{"date":"yyyy-MM-dd","date_quote":"原日"}] 列全部选项；同日多时段亦不单取。
+        - **多选日期红线**：多可选日**绝不二选一**，date/time/end_time 写 null，用 date_options 列全部选项；同日多时段亦不单取。
         - **模糊时段红线**：“上午/中午/下午/晚上/全天/今天前/课程开始前”**绝不猜具体分钟**，time=null、end_time=null。
         - 发布方给出了具体的计划日期或时段，就照实记录，并在摘要保留尚属计划的语气。只有安排相互冲突、关键时间尚未给出，或存在影响用户行动的实质疑点时才标 needs_review。时间已明确、仅地点/教室暂未公布或待补（如“借到房间/拿到钥匙后再通知”）时，正常出卡不标 needs_review，location 省略并在 summary/card_text 注明地点待补；时间本身未定或审批未下（如占位待批）才标 needs_review。
 
         6. 展示内容与待确认
-        - title 逐字在 evidence（update/cancel 可沿用旧标题）。display_title 按“主体+动作+范围+类型”精炼，只用 display_title_sources 或 group_course 支持的要素；短答借问句补主语并列双方原话。summary 补做法/链接/条件/多选项/跨日/冲突（≤1600）。evidence 连续逐字复制当前 source。course/audience/details 逐字在 evidence；地点已知填 location 与含 location 的连续原话 location_quote（≤600），本条原文省略 location_source、仅引绑定资料时填资料编号。
-        - needs_review 仅用于已建项：成立性/暂定/冲突/歧义影响行动时标 true 并写具体 review_reason（≤160，不写编号或笼统“待确认”）。
+        - title 逐字在 evidence（update/cancel 可沿用旧标题）。display_title 按“主体+动作+范围+类型”精炼，只用 display_title_sources 或 group_course 支持的要素；短答借问句补主语并列双方原话。summary 补做法/链接/条件/多选项/跨日/冲突。evidence 连续逐字复制当前 source。course/audience/details 逐字在 evidence；地点已知填 location 与含 location 的连续原话 location_quote，本条原文省略 location_source、仅引绑定资料时填资料编号。
+        - needs_review 仅用于已建项，按上节标准判断；标 true 时写具体 review_reason（不写编号或笼统“待确认”）。
 
         """;
 

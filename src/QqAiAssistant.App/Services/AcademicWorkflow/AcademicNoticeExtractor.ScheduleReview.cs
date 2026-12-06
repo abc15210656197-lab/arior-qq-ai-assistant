@@ -125,7 +125,7 @@ public sealed partial class AcademicNoticeExtractor
         "报名主项的 schedule 只填有原文依据的报名截止。没有明确截止时保留未知，照常确认报名；举办时段属于报名场次，即使只有一场，也不能写到报名主项。" +
         "跨日范围（如某日至某日）或跨午夜时段不能截断为单日写入 schedule，应返回 consistent:false。" +
         "保留已确认的时段，未说明的字段留空。场次分别判断。事项本身的标题、地点、课程、对象或摘要如需补正，" +
-        "可另给 fields（仅列需订正的 title/location/course/audience/summary，附 source 和 quote；地点摘录原文）。场次仅可订正 schedule。" +
+        "可另给 fields，形如 {\"location\":\"新地点\",\"source\":\"m1\",\"quote\":\"含新地点的原文逐字短句\"}：只列需订正的 title/location/course/audience/summary，值直接写字符串，共用一组 source 和 quote；地点摘录原文。场次仅可订正 schedule。" +
         "consistent:true 表示核实当前事项或已给出有依据的订正。若也查清了初稿中单列的 model_concern 或旧卡 previous.review_reason 中的疑点（如已补齐此前待定的地点或时间），可附 model_concern_resolved:true。" +
         "按通知实际表达核对。发布方给出具体计划日程，日期、时段和用途相符就可返回 consistent:true；保留计划语气，不把计划理解成保证举行，也不要仅因这类措辞判不一致。若已有合理的计划标注且没有别的疑点，可附 model_concern_resolved:true。\n" +
         "材料不足或冲突仍无法消解则返回 consistent:false，reason 用160字以内说明具体是哪个字段、各来源怎么说或缺了哪条依据。reason 不写消息编号，不写笼统的「与原文不一致」。不要猜。\n" +
