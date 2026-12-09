@@ -92,6 +92,8 @@ internal partial class ModelMonitorView : UserControl
     internal bool CanOpenAcademicSettings => !_detached && (IsDemoMode || _openAcademicSettings is not null);
     internal bool CanOpenMainChat => !_detached && (IsDemoMode || _focusMainChat is not null);
     internal bool LedgerHasKeyboardFocus => MonitorLedgerHost.IsKeyboardFocusWithin;
+    internal Func<DateTimeOffset>? UtcNowOverride { get; set; }
+    internal void RefreshForTest() => RefreshView();
 
     public ModelMonitorView()
     {
@@ -789,14 +791,17 @@ internal partial class ModelMonitorView : UserControl
 
     private void RefreshView()
     {
-        var now = DateTimeOffset.UtcNow;
+        var now = UtcNowOverride?.Invoke() ?? DateTimeOffset.UtcNow;
         var (act, acad) = ResolveSnapshots(now);
         var liveAcad = acad?.ProcessingLiveState;
         var workflow = acad?.Workflow;
 
         var pendingCount = Math.Max(liveAcad?.PendingCount ?? 0, workflow?.Pending ?? 0);
-        var quietWaitingCount = liveAcad?.QuietWaitingGroups.Sum(g => g.MessageCount) ?? 0;
-        var sealedWaitingCount = liveAcad?.SealedWaitingGroups.Sum(g => g.MessageCount) ?? 0;
+        var quietWaitingCount = Math.Max(liveAcad?.QuietWaitingGroups.Sum(g => g.MessageCount) ?? 0,
+            liveAcad?.OfficialBuffer?.MessageCount ?? 0);
+        var sealedWaitingCount = Math.Max(liveAcad?.SealedWaitingGroups.Sum(g => g.MessageCount) ?? 0,
+            liveAcad?.OfficialSealed?.MessageCount ?? 0);
+        var retryWaitingCount = liveAcad?.RetryWaitingCount ?? 0;
         var serviceRetryUtc = workflow?.ServiceRetryAtUtc is { } sr && sr > now ? sr : (DateTimeOffset?)null;
         var isRateLimited = act.IsRateLimited || serviceRetryUtc is not null;
         var isAccountQuota = act.IsAccountQuotaLimited || serviceRetryUtc is not null;
@@ -892,10 +897,12 @@ internal partial class ModelMonitorView : UserControl
         UpdateStatusLane(MemoryLane, MemoryIndicator, MemoryStatusSummary, ModelPlanetKind.Memory, memoryActive, memorySub, activeMemoryCalls);
         UpdateStatusLane(ChatLane, ChatIndicator, ChatStatusSummary, ModelPlanetKind.Chat, chatActive, chatSub,
             hasConcurrentLocalPreparation ? [] : activeChatCalls);
-        RenderControlPanel(acad, now, paused, pendingCount, quietWaitingCount, isRateLimited, isAccountQuota, effectiveRetryUtc);
+        RenderControlPanel(acad, now, paused, pendingCount, quietWaitingCount, sealedWaitingCount, retryWaitingCount,
+            isRateLimited, isAccountQuota, effectiveRetryUtc);
 
         var showLedger = MonitorLedgerHost.Visibility == Visibility.Visible;
-        var needsSecondTick = quietWaitingCount > 0 || (!showLedger && (totalVisualActive > 0 || (IsDemoMode && isRateLimited)));
+        var needsSecondTick = quietWaitingCount > 0 || liveAcad?.OfficialBuffer is { MessageCount: > 0, IsDeferred: false } ||
+            (!showLedger && (totalVisualActive > 0 || (IsDemoMode && isRateLimited)));
         UpdateMonitorTimer(needsSecondTick, isRateLimited ? effectiveRetryUtc : null, now);
         if (showLedger) return;
 
@@ -1158,6 +1165,8 @@ internal partial class ModelMonitorView : UserControl
         bool paused,
         int pendingCount,
         int quietWaitingCount,
+        int sealedWaitingCount,
+        int retryWaitingCount,
         bool isRateLimited,
         bool isAccountQuota,
         DateTimeOffset? retryUtc)
@@ -1173,22 +1182,59 @@ internal partial class ModelMonitorView : UserControl
         QqAutoReceiveToggle.IsChecked = IsDemoMode || _workspaceViewModel?.AutoReceiveEnabled == true;
         QqAutoReceiveToggle.ToolTip = IsDemoMode ? "测试中" : QqAutoReceiveToggle.IsChecked == true ? "暂停自动收件" : "开启自动收件";
 
-        QueueCountText.Text = FormatQueueCountLabel(pendingCount, quietWaitingCount);
+        QueueCountText.Text = FormatQueueCountLabel(pendingCount, quietWaitingCount, sealedWaitingCount, retryWaitingCount);
         var buildingMemory = acad?.IsBuildingGroupBackgrounds == true;
         var live = acad?.ProcessingLiveState;
+        var isServiceRateLimited = workflow?.ServiceRetryAtUtc > now;
         if (live?.OfficialBuffer is { MessageCount: > 0 } buffer)
         {
-            var (headline, bufferStatus, times) = FormatOfficialBufferDisplay(buffer, now);
-            BufferHeadlineText.Text = headline;
-            BufferStatusText.Text = bufferStatus;
-            BufferTimesText.Text = times;
+            var display = FormatOfficialBufferDisplay(buffer, now);
+            BufferHeadlineText.Text = display.Headline;
+            BufferStatusText.Text = display.Status;
+            if (display.ShowTimeline)
+            {
+                BufferEtaMainRun.Text = display.EtaMain;
+                BufferEtaNoteRun.Text = display.EtaNote;
+                BufferEtaText.Visibility = Visibility.Visible;
+                BufferProgressBar.CooldownFraction = display.CooldownFraction;
+                BufferProgressBar.NowFraction = display.NowFraction;
+                BufferProgressBar.ExpectedFraction = display.ExpectedFraction;
+                BufferTickStartText.Text = display.TickStart;
+                BufferTickCooldownText.Text = display.TickCooldown;
+                BufferTickLatestText.Text = display.TickLatest;
+                BufferProgressPanel.Visibility = Visibility.Visible;
+                BufferDetailText.Visibility = Visibility.Collapsed;
+                BufferDetailText.Text = "";
+            }
+            else
+            {
+                BufferEtaMainRun.Text = "";
+                BufferEtaNoteRun.Text = "";
+                BufferEtaText.Visibility = Visibility.Collapsed;
+                BufferProgressPanel.Visibility = Visibility.Collapsed;
+                BufferDetailText.Text = display.DetailText;
+                BufferDetailText.Visibility = Visibility.Visible;
+            }
+            OfficialBufferCard.Visibility = Visibility.Visible;
+        }
+        else if (ResolveOfficialSealed(live) is { MessageCount: > 0 } sealedState)
+        {
+            var display = FormatOfficialSealedDisplay(sealedState, now, isRateLimited || isServiceRateLimited);
+            BufferHeadlineText.Text = display.Headline;
+            BufferStatusText.Text = display.Status;
+            BufferEtaMainRun.Text = "";
+            BufferEtaNoteRun.Text = "";
+            BufferEtaText.Visibility = Visibility.Collapsed;
+            BufferProgressPanel.Visibility = Visibility.Collapsed;
+            BufferDetailText.Text = display.DetailText;
+            BufferDetailText.Visibility = Visibility.Visible;
             OfficialBufferCard.Visibility = Visibility.Visible;
         }
         else
         {
             OfficialBufferCard.Visibility = Visibility.Collapsed;
         }
-        var sealedStatus = workflow?.ServiceRetryAtUtc > now ? "已封批 · 等待限流结束" : "已封批 · 等待整理";
+        var sealedStatus = isServiceRateLimited ? "已封批 · 等待限流结束" : "已封批";
         var waiting = (live?.SealedWaitingGroups ?? []).Select(group => new QuietGroupRow(group.GroupName,
                 $"{group.MessageCount} 条 · {sealedStatus}"))
             .Concat((live?.QuietWaitingGroups ?? []).Select(group => new QuietGroupRow(group.GroupName,
@@ -1216,13 +1262,14 @@ internal partial class ModelMonitorView : UserControl
 
         GroupMemoryActionButton.IsEnabled = !_busy && !_groupMemoryStarting && !IsDemoMode && _academicSource is not null;
         GroupMemoryActionButton.Content = buildingMemory ? "暂停群记忆更新" : "立即更新群记忆";
-        GroupMemoryActionButton.Foreground = buildingMemory ? RailDangerBrush : RailInkBrush;
-        GroupMemoryActionButton.BorderBrush = buildingMemory ? RailDangerBorderBrush : RailButtonBorderBrush;
+        GroupMemoryActionButton.SetResourceReference(ForegroundProperty, buildingMemory ? "RailDanger" : "RailInk");
+        GroupMemoryActionButton.SetResourceReference(BorderBrushProperty, buildingMemory ? "RailDangerBorder" : "RailButtonBorder");
 
         RetryRateLimitButton.Visibility = isRateLimited || failedCount > 0 ? Visibility.Visible : Visibility.Collapsed;
         RetryRateLimitButton.IsEnabled = !_busy && (IsDemoMode || (_academicSource is not null && hasWorkflow && !paused));
-        ClearQueueButton.Visibility = pendingCount > 0 || quietWaitingCount > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ClearQueueButton.IsEnabled = !_busy && !IsDemoMode && _academicSource is not null && (pendingCount > 0 || quietWaitingCount > 0);
+        var hasAnyQueued = pendingCount > 0 || quietWaitingCount > 0 || sealedWaitingCount > 0 || retryWaitingCount > 0;
+        ClearQueueButton.Visibility = hasAnyQueued ? Visibility.Visible : Visibility.Collapsed;
+        ClearQueueButton.IsEnabled = !_busy && !IsDemoMode && _academicSource is not null && hasAnyQueued;
 
         var fragments = acad?.OpenFragments ?? [];
         if (!_railFragments.SequenceEqual(fragments))
@@ -1585,35 +1632,109 @@ internal partial class ModelMonitorView : UserControl
         _ => "主对话"
     };
 
-    internal static string FormatQueueCountLabel(int pendingCount, int quietWaitingCount)
+    internal sealed record OfficialBufferDisplay(
+        string Headline,
+        string Status,
+        bool ShowTimeline,
+        string EtaMain,
+        string EtaNote,
+        double CooldownFraction,
+        double NowFraction,
+        double ExpectedFraction,
+        string TickStart,
+        string TickCooldown,
+        string TickLatest,
+        string DetailText);
+
+    internal sealed record OfficialSealedDisplay(
+        string Headline,
+        string Status,
+        string PackSummaryLine,
+        string DetailText);
+
+    internal static string FormatQueueCountLabel(int pendingCount, int quietWaitingCount,
+        int sealedWaitingCount = 0, int retryWaitingCount = 0)
     {
-        var total = Math.Max(pendingCount, quietWaitingCount);
-        if (quietWaitingCount <= 0) return $"待处理 {total} 条";
-        return quietWaitingCount >= total
-            ? $"待处理 {total} 条（均在缓冲）"
-            : $"待处理 {total} 条（含缓冲 {quietWaitingCount}）";
+        var breakdown = Math.Max(0, quietWaitingCount) + Math.Max(0, sealedWaitingCount) + Math.Max(0, retryWaitingCount);
+        var total = Math.Max(Math.Max(0, pendingCount), breakdown);
+        return $"共 {total:N0} 条";
     }
 
-    internal static (string Headline, string Status, string Times) FormatOfficialBufferDisplay(
+    internal static AcademicOfficialSealedState? ResolveOfficialSealed(AcademicProcessingLiveState? live)
+    {
+        if (live?.OfficialSealed is { MessageCount: > 0 } sealedState) return sealedState;
+        if (live?.SealedWaitingGroups is not { Count: > 0 } groups) return null;
+        var count = groups.Sum(group => group.MessageCount);
+        return count <= 0
+            ? null
+            : new AcademicOfficialSealedState(count, groups.Count, null, AcademicOfficialSealReason.Unknown,
+                AcademicLearningSettings.DefaultOfficialQuietSettleSeconds);
+    }
+
+    internal static OfficialBufferDisplay FormatOfficialBufferDisplay(
         AcademicOfficialBufferState buffer, DateTimeOffset nowUtc)
     {
-        var headline = $"缓冲区共 {buffer.MessageCount:N0} 条 · 来自 {buffer.GroupCount:N0} 个群";
-        var status = buffer.IsDeferred ? "当前状态：启动补查中，完成后打包"
-            : nowUtc >= buffer.ExpectedPackAtUtc ? "当前状态：即将打包"
-            : nowUtc < buffer.EarliestPackAtUtc ? "当前状态：冷静期中"
-            : $"当前状态：有人还在发，等安静 {FormatQuietSettleDuration(buffer.QuietSettleSeconds)}";
-        var latestStamp = FormatBeijingStamp(buffer.LatestPackAtUtc, nowUtc);
-        var expectedLine = buffer.IsDeferred
-            ? "预计打包：待启动补查完成"
-            : buffer.ExpectedPackAtUtc >= buffer.LatestPackAtUtc
-                ? $"预计打包：{FormatBeijingStamp(buffer.ExpectedPackAtUtc, nowUtc, includeSeconds: true)}（已达最长跨度，不再顺延）"
-                : $"预计打包：{FormatBeijingStamp(buffer.ExpectedPackAtUtc, nowUtc, includeSeconds: true)}（再有人发会顺延，最晚 {latestStamp}）";
-        var times =
-            $"第一条到达：{FormatBeijingStamp(buffer.FirstMessageAtUtc, nowUtc)}\n" +
-            $"最早打包：{FormatBeijingStamp(buffer.EarliestPackAtUtc, nowUtc)}（冷静期到点）\n" +
-            $"{expectedLine}\n" +
-            $"最晚打包：{latestStamp}（最长跨度）";
-        return (headline, status, times);
+        var headline = $"缓冲区 {buffer.MessageCount:N0} 条 · 来自 {buffer.GroupCount:N0} 个群";
+        if (buffer.IsDeferred)
+        {
+            var deferredStatus = "启动补查中，补查完成后一起打包";
+            var detail = $"补查期间不打包，也不按最长跨度截断\n第一条到达：{FormatBeijingStamp(buffer.FirstMessageAtUtc, nowUtc)}";
+            return new OfficialBufferDisplay(headline, deferredStatus, false, "", "", 0.0, 0.0, 0.0, "", "", "", detail);
+        }
+
+        var isCooling = nowUtc < buffer.EarliestPackAtUtc;
+        var isPackingSoon = nowUtc >= buffer.ExpectedPackAtUtc;
+        var status = isPackingSoon ? "即将打包"
+            : isCooling ? "冷静期中"
+            : $"有人还在发，等安静 {FormatQuietSettleDuration(buffer.QuietSettleSeconds)}";
+        var etaMain = $"预计 {FormatBeijingStamp(buffer.ExpectedPackAtUtc, nowUtc, includeSeconds: true)} 打包";
+        var etaNote = isPackingSoon ? " 即将封批"
+            : buffer.ExpectedPackAtUtc >= buffer.LatestPackAtUtc ? " 已达最长跨度，不再顺延"
+            : isCooling ? " 若之后无人再发"
+            : " 再有人发会顺延";
+
+        var totalTicks = (buffer.LatestPackAtUtc - buffer.FirstMessageAtUtc).Ticks;
+        static double Fraction(DateTimeOffset target, DateTimeOffset start, long spanTicks) =>
+            spanTicks <= 0 ? 1.0 : Math.Clamp((target - start).Ticks / (double)spanTicks, 0.0, 1.0);
+
+        return new OfficialBufferDisplay(
+            headline,
+            status,
+            ShowTimeline: true,
+            etaMain,
+            etaNote,
+            CooldownFraction: Fraction(buffer.EarliestPackAtUtc, buffer.FirstMessageAtUtc, totalTicks),
+            NowFraction: Fraction(nowUtc, buffer.FirstMessageAtUtc, totalTicks),
+            ExpectedFraction: Fraction(buffer.ExpectedPackAtUtc, buffer.FirstMessageAtUtc, totalTicks),
+            TickStart: $"{FormatBeijingStamp(buffer.FirstMessageAtUtc, nowUtc)} 第一条",
+            TickCooldown: $"{FormatBeijingStamp(buffer.EarliestPackAtUtc, nowUtc)} 冷静期到",
+            TickLatest: $"{FormatBeijingStamp(buffer.LatestPackAtUtc, nowUtc)} 最晚",
+            DetailText: "");
+    }
+
+    internal static OfficialSealedDisplay FormatOfficialSealedDisplay(
+        AcademicOfficialSealedState sealedState, DateTimeOffset nowUtc, bool isRateLimited)
+    {
+        var headline = $"已打包 {sealedState.MessageCount:N0} 条 · 来自 {sealedState.GroupCount:N0} 个群";
+        var status = isRateLimited ? "等待限流结束" : "正在送去整理";
+        var reasonLabel = sealedState.Reason switch
+        {
+            AcademicOfficialSealReason.QuietSettled => $"安静满 {FormatQuietSettleDuration(sealedState.QuietSettleSeconds)}",
+            AcademicOfficialSealReason.MaxSpanReached => "最长跨度到点",
+            AcademicOfficialSealReason.ManualFlush => "手动封批",
+            AcademicOfficialSealReason.BypassRefresh => "全面刷新",
+            _ => null
+        };
+        var packSummary = sealedState.SealedAtUtc is { } atUtc
+            ? (reasonLabel is null
+                ? $"{FormatBeijingStamp(atUtc, nowUtc, includeSeconds: true)} 打包"
+                : $"{FormatBeijingStamp(atUtc, nowUtc, includeSeconds: true)} 打包（{reasonLabel}）")
+            : (reasonLabel is null ? "已完成打包" : $"已完成打包（{reasonLabel}）");
+        return new OfficialSealedDisplay(
+            headline,
+            status,
+            packSummary,
+            $"{packSummary}\n之后来的消息会进入新的缓冲区");
     }
 
     internal static string FormatQuietSettleDuration(int seconds) => seconds switch

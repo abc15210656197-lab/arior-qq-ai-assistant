@@ -30,6 +30,7 @@
     <SolidColorBrush x:Key="RailGoldCardBg" Color="#1EF1DDA8"/>
     <SolidColorBrush x:Key="RailDanger" Color="#FFB8B0"/>
     <SolidColorBrush x:Key="RailDangerBorder" Color="#66FFB8B0"/>
+    <SolidColorBrush x:Key="RailButtonBorder" Color="#38FFFFFF"/>
 
     <Style x:Key="MonitorRailBackButton" TargetType="Button">
       <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
@@ -98,14 +99,14 @@
 
     <Style x:Key="MonitorRailHairlineAction" TargetType="Button">
       <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
-      <Setter Property="Background" Value="{StaticResource RailCardBg}"/>
-      <Setter Property="BorderBrush" Value="#38FFFFFF"/>
+      <Setter Property="Background" Value="{DynamicResource RailCardBg}"/>
+      <Setter Property="BorderBrush" Value="{DynamicResource RailButtonBorder}"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="Padding" Value="10,5"/>
       <Setter Property="MinHeight" Value="27"/>
       <Setter Property="FontSize" Value="11.5"/>
       <Setter Property="FontWeight" Value="Normal"/>
-      <Setter Property="Foreground" Value="{StaticResource RailInk}"/>
+      <Setter Property="Foreground" Value="{DynamicResource RailInk}"/>
       <Setter Property="Cursor" Value="Hand"/>
       <Setter Property="Template">
         <Setter.Value>
@@ -119,7 +120,7 @@
             <ControlTemplate.Triggers>
               <Trigger Property="IsMouseOver" Value="True">
                 <Setter TargetName="Chrome" Property="Background" Value="#2AFFFFFF"/>
-                <Setter TargetName="Chrome" Property="BorderBrush" Value="{StaticResource RailGold}"/>
+                <Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource RailGold}"/>
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter Property="Opacity" Value="0.38"/>
@@ -312,25 +313,52 @@
               </DockPanel>
             </Border>
 
-            <StackPanel Margin="0,14,0,0">
+            <StackPanel x:Name="QueueSectionPanel" Margin="0,14,0,0">
               <DockPanel Margin="0,0,0,6">
-                <TextBlock x:Name="QueueCountText" DockPanel.Dock="Right" Text="待处理 0 条" FontSize="11"
-                           Foreground="{StaticResource RailMuted}"/>
-                <TextBlock Text="待处理队列" FontSize="11.5" FontWeight="SemiBold" Foreground="{StaticResource RailGold}"/>
+                <TextBlock x:Name="QueueCountText" DockPanel.Dock="Right" Text="共 0 条" FontSize="11"
+                           Foreground="{DynamicResource RailMuted}" Typography.NumeralAlignment="Tabular"/>
+                <TextBlock Text="待处理队列" FontSize="11.5" FontWeight="SemiBold" Foreground="{DynamicResource RailGold}"/>
               </DockPanel>
-              <TextBlock x:Name="QueueDetailText" FontSize="11.5" Foreground="{StaticResource RailMuted}"
+              <TextBlock x:Name="QueueDetailText" FontSize="11.5" Foreground="{DynamicResource RailMuted}"
                          TextWrapping="Wrap" LineHeight="18"/>
               <Border x:Name="OfficialBufferCard" Visibility="Collapsed"
-                      Background="{StaticResource RailCardBg}" BorderBrush="{StaticResource RailGoldLine}"
+                      Background="{DynamicResource RailCardBg}" BorderBrush="{DynamicResource RailGoldLine}"
                       BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,4,0,6">
                 <StackPanel>
                   <TextBlock x:Name="BufferHeadlineText" FontSize="11.5" FontWeight="SemiBold"
-                             Foreground="{StaticResource RailInk}" TextWrapping="Wrap"/>
-                  <TextBlock x:Name="BufferStatusText" FontSize="11.5" Foreground="{StaticResource RailGold}"
+                             Foreground="{DynamicResource RailInk}" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="BufferStatusText" FontSize="11.5" Foreground="{DynamicResource RailGold}"
                              Margin="0,3,0,0" TextWrapping="Wrap"/>
-                  <TextBlock x:Name="BufferTimesText" FontSize="11" Foreground="{StaticResource RailMuted}"
-                             Margin="0,4,0,0" LineHeight="17" TextWrapping="Wrap"
-                             Typography.NumeralAlignment="Tabular"/>
+                  <TextBlock x:Name="BufferEtaText" Margin="0,6,0,0" TextWrapping="Wrap"
+                             Typography.NumeralAlignment="Tabular" Visibility="Collapsed"><Run x:Name="BufferEtaMainRun" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource RailInk}"/><Run x:Name="BufferEtaNoteRun" FontSize="11" FontWeight="Normal" Foreground="{DynamicResource RailMuted}"/></TextBlock>
+                  <StackPanel x:Name="BufferProgressPanel" Margin="0,6,0,0" Visibility="Collapsed">
+                    <p:BufferProgressTimeline x:Name="BufferProgressBar" Height="14"
+                                              TrackBrush="{DynamicResource RailLine}"
+                                              CooldownBrush="{DynamicResource RailGoldLine}"
+                                              NowBrush="{DynamicResource RailInk}"
+                                              ExpectedBrush="{DynamicResource RailGold}"
+                                              CardSurfaceBrush="{DynamicResource RailCardBg}"
+                                              BackdropBrush="{DynamicResource WorkspaceShellTintBrush}"/>
+                    <Grid Margin="0,2,0,0">
+                      <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                      </Grid.ColumnDefinitions>
+                      <TextBlock x:Name="BufferTickStartText" Grid.Column="0" FontSize="10"
+                                 Foreground="{DynamicResource RailDim}" Typography.NumeralAlignment="Tabular"
+                                 HorizontalAlignment="Left"/>
+                      <TextBlock x:Name="BufferTickCooldownText" Grid.Column="1" FontSize="10"
+                                 Foreground="{DynamicResource RailDim}" Typography.NumeralAlignment="Tabular"
+                                 HorizontalAlignment="Center" Margin="4,0"/>
+                      <TextBlock x:Name="BufferTickLatestText" Grid.Column="2" FontSize="10"
+                                 Foreground="{DynamicResource RailDim}" Typography.NumeralAlignment="Tabular"
+                                 HorizontalAlignment="Right"/>
+                    </Grid>
+                  </StackPanel>
+                  <TextBlock x:Name="BufferDetailText" FontSize="11" Foreground="{DynamicResource RailMuted}"
+                             Margin="0,6,0,0" LineHeight="17" TextWrapping="Wrap"
+                             Typography.NumeralAlignment="Tabular" Visibility="Collapsed"/>
                 </StackPanel>
               </Border>
               <ItemsControl x:Name="QuietQueueList" AutomationProperties.Name="正在缓冲的群聊">
@@ -343,11 +371,11 @@
                         <ColumnDefinition Width="Auto"/>
                       </Grid.ColumnDefinitions>
                       <Path Data="M7,1 A6,6 0 1 1 6.99,1 M7,3.5 V7 L9.5,8.5"
-                            Stroke="{StaticResource RailGold}" StrokeThickness="1.3" VerticalAlignment="Center"/>
+                            Stroke="{DynamicResource RailGold}" StrokeThickness="1.3" VerticalAlignment="Center"/>
                       <TextBlock Grid.Column="1" Text="{Binding Name}" ToolTip="{Binding Name}" TextTrimming="CharacterEllipsis"
-                                 Foreground="{StaticResource RailInk}" VerticalAlignment="Center" FontSize="11.5"/>
+                                 Foreground="{DynamicResource RailInk}" VerticalAlignment="Center" FontSize="11.5"/>
                       <TextBlock Grid.Column="2" Text="{Binding Status}" Margin="6,0,0,0" VerticalAlignment="Center"
-                                 Typography.NumeralAlignment="Tabular" Foreground="{StaticResource RailGold}" FontSize="11"/>
+                                 Typography.NumeralAlignment="Tabular" Foreground="{DynamicResource RailGold}" FontSize="11"/>
                     </Grid>
                   </DataTemplate>
                 </ItemsControl.ItemTemplate>
@@ -363,8 +391,8 @@
                 <Button x:Name="RetryRateLimitButton" Content="立即探活重试" Click="ControlRetry_OnClick"
                         Style="{StaticResource MonitorRailHairlineAction}" Margin="0,0,6,7"/>
                 <Button x:Name="ClearQueueButton" Content="清空待处理" Click="ControlClearQueue_OnClick"
-                        Style="{StaticResource MonitorRailHairlineAction}" Foreground="{StaticResource RailDanger}"
-                        BorderBrush="{StaticResource RailDangerBorder}" Margin="0,0,6,7"/>
+                        Style="{StaticResource MonitorRailHairlineAction}" Foreground="{DynamicResource RailDanger}"
+                        BorderBrush="{DynamicResource RailDangerBorder}" Margin="0,0,6,7"/>
               </WrapPanel>
             </StackPanel>
 

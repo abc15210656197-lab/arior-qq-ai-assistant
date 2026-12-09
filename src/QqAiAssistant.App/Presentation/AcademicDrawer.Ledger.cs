@@ -198,22 +198,17 @@ internal partial class AcademicDrawer
             LedgerHeroDot.Fill = LedgerHeroProcessingBrush;
             if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerProcessing;
             SetHeroDotBreathing(true);
-            var (_, bufferStatus, _) = ModelMonitorView.FormatOfficialBufferDisplay(buffer, now);
+            var display = ModelMonitorView.FormatOfficialBufferDisplay(buffer, now);
             var groupSummary = string.Join("、", live.QuietWaitingGroups.Take(4)
                 .Select(group => $"{group.GroupName} {group.MessageCount} 条")) +
                 (live.QuietWaitingGroups.Count > 4 ? $" 等 {live.QuietWaitingGroups.Count} 个群" : "");
-            var expectedPart = buffer.IsDeferred
-                ? "预计打包 待启动补查完成"
-                : $"预计打包 {ModelMonitorView.FormatBeijingStamp(buffer.ExpectedPackAtUtc, now, includeSeconds: true)}";
-            var timeSummary =
-                $"第一条 {ModelMonitorView.FormatBeijingStamp(buffer.FirstMessageAtUtc, now)} · " +
-                $"最早打包 {ModelMonitorView.FormatBeijingStamp(buffer.EarliestPackAtUtc, now)} · " +
-                $"{expectedPart} · " +
-                $"最晚打包 {ModelMonitorView.FormatBeijingStamp(buffer.LatestPackAtUtc, now)}";
-            LedgerHeroTitle.Text = "官方群缓冲区等待中";
+            var timeSummary = buffer.IsDeferred
+                ? $"补查期间不打包，也不按最长跨度截断 · 第一条到达 {ModelMonitorView.FormatBeijingStamp(buffer.FirstMessageAtUtc, now)}"
+                : $"{display.EtaMain}（{display.EtaNote.Trim()}） · {display.TickStart} · {display.TickCooldown} · {display.TickLatest}";
+            LedgerHeroTitle.Text = buffer.IsDeferred ? "启动补查中" : "官方群缓冲区等待中";
             LedgerHeroMeta.Text = JoinLedgerStatus(
-                $"共 {buffer.MessageCount:N0} 条（{buffer.GroupCount:N0} 个群）· {bufferStatus}",
-                sealedCount > 0 ? $"已封批 {sealedCount} 条等待整理" : null);
+                $"{display.Headline} · {display.Status}",
+                sealedCount > 0 ? $"已打包 {sealedCount:N0} 条" : null);
             LedgerHeroSubtitle.Text = JoinLedgerStatus(timeSummary, JoinLedgerStatus(groupSummary, live.ArchiveStatus));
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Visible;
@@ -256,15 +251,23 @@ internal partial class AcademicDrawer
                 if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerProcessing;
                 SetHeroDotBreathing(true);
             }
-            var sealedCount = live?.SealedWaitingGroups.Sum(group => group.MessageCount) ?? 0;
+            var sealedState = ModelMonitorView.ResolveOfficialSealed(live);
+            var sealedDisplay = sealedState is { MessageCount: > 0 } s && !(retryCount > 0 && queued == 0)
+                ? ModelMonitorView.FormatOfficialSealedDisplay(s, now, isRateLimited: false)
+                : null;
             LedgerHeroTitle.Text = retryCount > 0 && queued == 0 ? "队列中有失败通知待手动重试"
-                : sealedCount > 0 ? "学业通知已封批，等待整理" : "学业通知待处理";
-            LedgerHeroMeta.Text = JoinLedgerStatus(queued > 0 ? $"排队 {queued:N0} 条" : null,
-                retryCount > 0 ? $"失败待手动重试 {retryCount:N0} 条" : null);
-            LedgerHeroSubtitle.Text = JoinLedgerStatus(live?.ArchiveStatus,
-                latestNoticeRun is { Status: AcademicProcessingRunStatus.Succeeded }
-                    ? $"最近已完成整理 · {latestNoticeRun.GroupName} · {BuildRunSummary(latestNoticeRun)}"
-                    : latestNoticeRun?.ErrorSummary);
+                : sealedDisplay is not null ? "已打包，正在送去整理" : "学业通知待处理";
+            LedgerHeroMeta.Text = sealedDisplay is not null
+                ? JoinLedgerStatus(sealedDisplay.Headline, retryCount > 0 ? $"失败待手动重试 {retryCount:N0} 条" : null)
+                : JoinLedgerStatus(queued > 0 ? $"排队 {queued:N0} 条" : null,
+                    retryCount > 0 ? $"失败待手动重试 {retryCount:N0} 条" : null);
+            LedgerHeroSubtitle.Text = sealedDisplay is not null
+                ? JoinLedgerStatus(sealedDisplay.PackSummaryLine,
+                    JoinLedgerStatus("之后来的消息会进入新的缓冲区", live?.ArchiveStatus))
+                : JoinLedgerStatus(live?.ArchiveStatus,
+                    latestNoticeRun is { Status: AcademicProcessingRunStatus.Succeeded }
+                        ? $"最近已完成整理 · {latestNoticeRun.GroupName} · {BuildRunSummary(latestNoticeRun)}"
+                        : latestNoticeRun?.ErrorSummary);
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Collapsed;
             LedgerHeroRefreshButton.Visibility = Visible(_snapshot.Workflow?.Enabled == true);

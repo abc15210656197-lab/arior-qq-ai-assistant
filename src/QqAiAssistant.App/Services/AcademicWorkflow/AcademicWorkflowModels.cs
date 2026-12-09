@@ -540,6 +540,12 @@ public sealed record AcademicJob(AcademicSource Source, bool IsPreview, int Atte
     public string? QuietBatchId { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
     public bool ManuallyFlushedQuietBatch { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? SealedAtUtc { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public AcademicOfficialSealReason? SealReason { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public int SealedQuietSettleSeconds { get; init; }
     internal bool IsFirstManualQuietDispatch => ManuallyFlushedQuietBatch && Attempts == 0 && !ManualRetryGranted;
     public bool TracksAttempts { get; init; }
     public bool AttemptInProgress { get; init; }
@@ -566,6 +572,7 @@ internal sealed record AcademicOfficialQueue(
     DateTimeOffset? NextRetryUtc)
 {
     public AcademicOfficialBufferState? OfficialBuffer { get; init; }
+    public AcademicOfficialSealedState? OfficialSealed { get; init; }
 }
 
 public sealed record AcademicWorkflowSnapshot(bool Enabled, DateTimeOffset? EnabledAtUtc, IReadOnlyList<string> GroupIds,

@@ -58,42 +58,88 @@ public sealed class ModelMonitorTests
     [Fact]
     public void OfficialBufferDisplay_formats_all_states_and_Beijing_timestamps()
     {
-        Assert.Equal("待处理 0 条", ModelMonitorView.FormatQueueCountLabel(0, 0));
-        Assert.Equal("待处理 2 条", ModelMonitorView.FormatQueueCountLabel(2, 0));
-        Assert.Equal("待处理 5 条（均在缓冲）", ModelMonitorView.FormatQueueCountLabel(5, 5));
-        Assert.Equal("待处理 7 条（含缓冲 5）", ModelMonitorView.FormatQueueCountLabel(7, 5));
+        Assert.Equal("共 0 条", ModelMonitorView.FormatQueueCountLabel(0, 0));
+        Assert.Equal("共 2 条", ModelMonitorView.FormatQueueCountLabel(2, 0));
+        Assert.Equal("共 5 条", ModelMonitorView.FormatQueueCountLabel(5, 5));
+        Assert.Equal("共 7 条", ModelMonitorView.FormatQueueCountLabel(7, 5));
+        Assert.Equal("共 8 条", ModelMonitorView.FormatQueueCountLabel(0, 5, 2, 1));
+        Assert.Equal("共 12 条", ModelMonitorView.FormatQueueCountLabel(12, 12, 0, 0));
 
-        var now = new DateTimeOffset(2026, 11, 28, 4, 24, 0, TimeSpan.Zero); // 12:24 Beijing
-        var first = now.AddMinutes(-5); // 12:19
-        var earliest = first.AddMinutes(10); // 12:29
-        var latest = first.AddMinutes(20); // 12:39
+        // 10:02:40 Beijing = 02:02:40 UTC
+        var first = new DateTimeOffset(2026, 11, 28, 2, 2, 40, TimeSpan.Zero);
+        var earliest = first.AddMinutes(10); // 10:12:40
+        var latest = first.AddMinutes(20);   // 10:22:40
 
-        var cooling = new AcademicOfficialBufferState(3, 2, first, now.AddMinutes(-1), earliest, latest, earliest, 60);
-        var (h1, s1, t1) = ModelMonitorView.FormatOfficialBufferDisplay(cooling, now);
-        Assert.Equal("缓冲区共 3 条 · 来自 2 个群", h1);
-        Assert.Equal("当前状态：冷静期中", s1);
-        Assert.Contains("第一条到达：12:19", t1, StringComparison.Ordinal);
-        Assert.Contains("最早打包：12:29（冷静期到点）", t1, StringComparison.Ordinal);
-        Assert.Contains("预计打包：12:29:00（再有人发会顺延，最晚 12:39）", t1, StringComparison.Ordinal);
-        Assert.Contains("最晚打包：12:39（最长跨度）", t1, StringComparison.Ordinal);
+        // State 1: Cooldown (10:06:00 Beijing)
+        var coolingNow = new DateTimeOffset(2026, 11, 28, 2, 6, 0, TimeSpan.Zero);
+        var cooling = new AcademicOfficialBufferState(7, 3, first, coolingNow.AddMinutes(-1), earliest, latest, earliest, 60);
+        var d1 = ModelMonitorView.FormatOfficialBufferDisplay(cooling, coolingNow);
+        Assert.Equal("缓冲区 7 条 · 来自 3 个群", d1.Headline);
+        Assert.Equal("冷静期中", d1.Status);
+        Assert.True(d1.ShowTimeline);
+        Assert.Equal("预计 10:12:40 打包", d1.EtaMain);
+        Assert.Equal(" 若之后无人再发", d1.EtaNote);
+        Assert.Equal(0.5, d1.CooldownFraction, 3);
+        Assert.InRange(d1.NowFraction, 0.16, 0.18);
+        Assert.Equal(0.5, d1.ExpectedFraction, 3);
+        Assert.Equal("10:02 第一条", d1.TickStart);
+        Assert.Equal("10:12 冷静期到", d1.TickCooldown);
+        Assert.Equal("10:22 最晚", d1.TickLatest);
 
-        var waitingSettle = cooling with { LastMessageAtUtc = earliest.AddSeconds(-20), ExpectedPackAtUtc = earliest.AddSeconds(40) };
-        var (_, s2, t2) = ModelMonitorView.FormatOfficialBufferDisplay(waitingSettle, earliest.AddSeconds(5));
-        Assert.Equal("当前状态：有人还在发，等安静 1 分钟", s2);
-        Assert.Contains("预计打包：12:29:40（再有人发会顺延，最晚 12:39）", t2, StringComparison.Ordinal);
+        // State 2: Still sending after cooldown (10:13:20 Beijing, expected 10:14:05)
+        var activeNow = new DateTimeOffset(2026, 11, 28, 2, 13, 20, TimeSpan.Zero);
+        var activeExpected = new DateTimeOffset(2026, 11, 28, 2, 14, 5, TimeSpan.Zero);
+        var waitingSettle = new AcademicOfficialBufferState(12, 3, first, activeExpected.AddMinutes(-1),
+            earliest, latest, activeExpected, 60);
+        var d2 = ModelMonitorView.FormatOfficialBufferDisplay(waitingSettle, activeNow);
+        Assert.Equal("缓冲区 12 条 · 来自 3 个群", d2.Headline);
+        Assert.Equal("有人还在发，等安静 1 分钟", d2.Status);
+        Assert.True(d2.ShowTimeline);
+        Assert.Equal("预计 10:14:05 打包", d2.EtaMain);
+        Assert.Equal(" 再有人发会顺延", d2.EtaNote);
+        Assert.InRange(d2.NowFraction, 0.53, 0.54);
+        Assert.InRange(d2.ExpectedFraction, 0.56, 0.58);
 
-        var cappedAtMaxSpan = waitingSettle with { ExpectedPackAtUtc = latest };
-        var (_, _, tCap) = ModelMonitorView.FormatOfficialBufferDisplay(cappedAtMaxSpan, earliest.AddSeconds(5));
-        Assert.Contains("预计打包：12:39:00（已达最长跨度，不再顺延）", tCap, StringComparison.Ordinal);
+        // Capped at max span
+        var capped = waitingSettle with { ExpectedPackAtUtc = latest };
+        var dCap = ModelMonitorView.FormatOfficialBufferDisplay(capped, activeNow);
+        Assert.Equal("预计 10:22:40 打包", dCap.EtaMain);
+        Assert.Equal(" 已达最长跨度，不再顺延", dCap.EtaNote);
 
-        var packingSoon = waitingSettle with { ExpectedPackAtUtc = earliest };
-        var (_, s3, _) = ModelMonitorView.FormatOfficialBufferDisplay(packingSoon, earliest);
-        Assert.Equal("当前状态：即将打包", s3);
+        // About to pack boundary
+        var dSoon = ModelMonitorView.FormatOfficialBufferDisplay(waitingSettle with { ExpectedPackAtUtc = activeNow }, activeNow);
+        Assert.Equal("即将打包", dSoon.Status);
 
-        var deferred = cooling with { IsDeferred = true };
-        var (_, s4, t4) = ModelMonitorView.FormatOfficialBufferDisplay(deferred, earliest);
-        Assert.Equal("当前状态：启动补查中，完成后打包", s4);
-        Assert.Contains("预计打包：待启动补查完成", t4, StringComparison.Ordinal);
+        // State 3: Packed / sending (10:14:06 Beijing)
+        var packedNow = new DateTimeOffset(2026, 11, 28, 2, 14, 6, TimeSpan.Zero);
+        var sealedQuiet = new AcademicOfficialSealedState(12, 3, activeExpected, AcademicOfficialSealReason.QuietSettled, 60);
+        var d3 = ModelMonitorView.FormatOfficialSealedDisplay(sealedQuiet, packedNow, isRateLimited: false);
+        Assert.Equal("已打包 12 条 · 来自 3 个群", d3.Headline);
+        Assert.Equal("正在送去整理", d3.Status);
+        Assert.Equal("10:14:05 打包（安静满 1 分钟）\n之后来的消息会进入新的缓冲区", d3.DetailText);
+
+        var d3Max = ModelMonitorView.FormatOfficialSealedDisplay(
+            sealedQuiet with { Reason = AcademicOfficialSealReason.MaxSpanReached }, packedNow, isRateLimited: true);
+        Assert.Equal("等待限流结束", d3Max.Status);
+        Assert.Contains("10:14:05 打包（最长跨度到点）", d3Max.DetailText, StringComparison.Ordinal);
+
+        var d3Manual = ModelMonitorView.FormatOfficialSealedDisplay(
+            sealedQuiet with { Reason = AcademicOfficialSealReason.ManualFlush }, packedNow, isRateLimited: false);
+        Assert.Contains("手动封批", d3Manual.DetailText, StringComparison.Ordinal);
+
+        var d3Bypass = ModelMonitorView.FormatOfficialSealedDisplay(
+            sealedQuiet with { Reason = AcademicOfficialSealReason.BypassRefresh }, packedNow, isRateLimited: false);
+        Assert.Contains("全面刷新", d3Bypass.DetailText, StringComparison.Ordinal);
+
+        // State 4: Deferred startup backfill
+        var backfillFirst = new DateTimeOffset(2026, 11, 28, 1, 41, 0, TimeSpan.Zero); // 09:41
+        var deferred = new AcademicOfficialBufferState(46, 5, backfillFirst, packedNow,
+            backfillFirst.AddMinutes(10), backfillFirst.AddMinutes(20), backfillFirst.AddMinutes(10), 60, IsDeferred: true);
+        var d4 = ModelMonitorView.FormatOfficialBufferDisplay(deferred, packedNow);
+        Assert.Equal("缓冲区 46 条 · 来自 5 个群", d4.Headline);
+        Assert.Equal("启动补查中，补查完成后一起打包", d4.Status);
+        Assert.False(d4.ShowTimeline);
+        Assert.Equal("补查期间不打包，也不按最长跨度截断\n第一条到达：09:41", d4.DetailText);
     }
 
     [Fact]
@@ -920,7 +966,7 @@ public sealed class ModelMonitorTests
 
             var queue = Assert.IsType<TextBlock>(monitor.FindName("QueueCountText"));
             monitor.Visibility = Visibility.Visible;
-            Assert.True(WaitForMonitorState(() => queue.Text == "待处理 2 条"));
+            Assert.True(WaitForMonitorState(() => queue.Text == "共 2 条"));
 
             monitor.Visibility = Visibility.Collapsed;
             var readsBeforeChange = source.SnapshotReads;
@@ -929,12 +975,21 @@ public sealed class ModelMonitorTests
             Assert.False(WaitForMonitorState(() => source.SnapshotReads > readsBeforeChange, 250));
 
             monitor.Visibility = Visibility.Visible;
-            Assert.True(WaitForMonitorState(() => queue.Text == "待处理 7 条"));
+            Assert.True(WaitForMonitorState(() => queue.Text == "共 7 条"));
 
             var bufferCard = Assert.IsType<Border>(monitor.FindName("OfficialBufferCard"));
             var headlineText = Assert.IsType<TextBlock>(monitor.FindName("BufferHeadlineText"));
             var statusText = Assert.IsType<TextBlock>(monitor.FindName("BufferStatusText"));
-            var timesText = Assert.IsType<TextBlock>(monitor.FindName("BufferTimesText"));
+            var etaText = Assert.IsType<TextBlock>(monitor.FindName("BufferEtaText"));
+            var etaMainRun = Assert.IsType<System.Windows.Documents.Run>(monitor.FindName("BufferEtaMainRun"));
+            var etaNoteRun = Assert.IsType<System.Windows.Documents.Run>(monitor.FindName("BufferEtaNoteRun"));
+            var progressPanel = Assert.IsType<StackPanel>(monitor.FindName("BufferProgressPanel"));
+            var progressBar = Assert.IsType<BufferProgressTimeline>(monitor.FindName("BufferProgressBar"));
+            var tickStart = Assert.IsType<TextBlock>(monitor.FindName("BufferTickStartText"));
+            var tickCooldown = Assert.IsType<TextBlock>(monitor.FindName("BufferTickCooldownText"));
+            var tickLatest = Assert.IsType<TextBlock>(monitor.FindName("BufferTickLatestText"));
+            var detailText = Assert.IsType<TextBlock>(monitor.FindName("BufferDetailText"));
+            var flushButton = Assert.IsType<Button>(monitor.FindName("FlushQuietButton"));
             var quietList = Assert.IsType<ItemsControl>(monitor.FindName("QuietQueueList"));
             Assert.Equal(Visibility.Collapsed, bufferCard.Visibility);
 
@@ -960,18 +1015,24 @@ public sealed class ModelMonitorTests
                 ProcessingLiveState = live
             })).GetAwaiter().GetResult();
             Assert.True(WaitForMonitorState(() => bufferCard.Visibility == Visibility.Visible
-                && headlineText.Text == "缓冲区共 5 条 · 来自 2 个群"));
-            Assert.Equal("待处理 7 条（含缓冲 5）", queue.Text);
-            Assert.Equal("当前状态：冷静期中", statusText.Text);
-            Assert.Contains("第一条到达：", timesText.Text, StringComparison.Ordinal);
-            Assert.Contains("最早打包：", timesText.Text, StringComparison.Ordinal);
-            Assert.Contains("预计打包：", timesText.Text, StringComparison.Ordinal);
-            Assert.Contains("最晚打包：", timesText.Text, StringComparison.Ordinal);
+                && headlineText.Text == "缓冲区 5 条 · 来自 2 个群"));
+            Assert.Equal("共 7 条", queue.Text);
+            Assert.Equal("冷静期中", statusText.Text);
+            Assert.Equal(Visibility.Visible, etaText.Visibility);
+            Assert.Equal(Visibility.Visible, progressPanel.Visibility);
+            Assert.Equal(Visibility.Collapsed, detailText.Visibility);
+            Assert.Equal($"预计 {ModelMonitorView.FormatBeijingStamp(buffer.ExpectedPackAtUtc, nowUtc, includeSeconds: true)} 打包", etaMainRun.Text);
+            Assert.Equal(" 若之后无人再发", etaNoteRun.Text);
+            Assert.Contains("第一条", tickStart.Text, StringComparison.Ordinal);
+            Assert.Contains("冷静期到", tickCooldown.Text, StringComparison.Ordinal);
+            Assert.Contains("最晚", tickLatest.Text, StringComparison.Ordinal);
+            Assert.InRange(progressBar.NowFraction, 0.05, 0.25);
+            Assert.Equal(Visibility.Visible, flushButton.Visibility);
             var rows = quietList.ItemsSource!.Cast<object>().ToArray();
             Assert.Equal(2, rows.Length);
             Assert.DoesNotContain(rows, row => row.ToString()!.Contains("封批", StringComparison.Ordinal));
 
-            // When all pending items are inside the buffer, QueueCountText avoids duplicating the count.
+            // When all pending items are inside the buffer, QueueCountText shows a single non-duplicated count.
             var shiftedExpected = buffer.ExpectedPackAtUtc.AddSeconds(45);
             Task.Run(() => source.PublishSnapshot(initial with
             {
@@ -982,10 +1043,10 @@ public sealed class ModelMonitorTests
                     OfficialBuffer = buffer with { ExpectedPackAtUtc = shiftedExpected }
                 }
             })).GetAwaiter().GetResult();
-            Assert.True(WaitForMonitorState(() => queue.Text == "待处理 5 条（均在缓冲）"
-                && timesText.Text.Contains(ModelMonitorView.FormatBeijingStamp(shiftedExpected, nowUtc, includeSeconds: true), StringComparison.Ordinal)));
+            Assert.True(WaitForMonitorState(() => queue.Text == "共 5 条"
+                && etaMainRun.Text.Contains(ModelMonitorView.FormatBeijingStamp(shiftedExpected, nowUtc, includeSeconds: true), StringComparison.Ordinal)));
 
-            // Startup backfill hold state updates both status and expected-time display immediately.
+            // Startup backfill hold state hides timeline & ETA and explains why packing holds.
             Task.Run(() => source.PublishSnapshot(initial with
             {
                 Workflow = workflow with { Pending = 5 },
@@ -995,15 +1056,38 @@ public sealed class ModelMonitorTests
                     OfficialBuffer = buffer with { IsDeferred = true }
                 }
             })).GetAwaiter().GetResult();
-            Assert.True(WaitForMonitorState(() => statusText.Text == "当前状态：启动补查中，完成后打包"
-                && timesText.Text.Contains("预计打包：待启动补查完成", StringComparison.Ordinal)));
+            Assert.True(WaitForMonitorState(() => statusText.Text == "启动补查中，补查完成后一起打包"
+                && etaText.Visibility == Visibility.Collapsed
+                && progressPanel.Visibility == Visibility.Collapsed
+                && detailText.Visibility == Visibility.Visible
+                && detailText.Text.Contains("补查期间不打包", StringComparison.Ordinal)));
+
+            // State 3: Packed batch shows sealed card, group rows "N 条 · 已封批", and hides manual flush.
+            Task.Run(() => source.PublishSnapshot(initial with
+            {
+                Workflow = workflow with { Pending = 5 },
+                ProcessingLiveState = new AcademicProcessingLiveState(false, null, null, null, 5, [])
+                {
+                    SealedWaitingGroups = [new("g1", "测试甲群", 3), new("g2", "测试乙群", 2)],
+                    OfficialSealed = new AcademicOfficialSealedState(5, 2, nowUtc.AddSeconds(-1),
+                        AcademicOfficialSealReason.QuietSettled, 60)
+                }
+            })).GetAwaiter().GetResult();
+            Assert.True(WaitForMonitorState(() => headlineText.Text == "已打包 5 条 · 来自 2 个群"
+                && statusText.Text == "正在送去整理"
+                && etaText.Visibility == Visibility.Collapsed
+                && progressPanel.Visibility == Visibility.Collapsed
+                && detailText.Visibility == Visibility.Visible
+                && flushButton.Visibility == Visibility.Collapsed));
+            var sealedRows = quietList.ItemsSource!.Cast<object>().ToArray();
+            Assert.All(sealedRows, row => Assert.Contains("条 · 已封批", row.ToString()!, StringComparison.Ordinal));
 
             Task.Run(() => source.PublishSnapshot(initial with
             {
                 Workflow = workflow with { Pending = 2 },
                 ProcessingLiveState = null
             })).GetAwaiter().GetResult();
-            Assert.True(WaitForMonitorState(() => bufferCard.Visibility == Visibility.Collapsed && queue.Text == "待处理 2 条"));
+            Assert.True(WaitForMonitorState(() => bufferCard.Visibility == Visibility.Collapsed && queue.Text == "共 2 条"));
 
             var ledgerTab = Assert.IsType<RadioButton>(monitor.FindName("MonitorLedgerPageTab"));
             ledgerTab.IsChecked = true;
@@ -1018,13 +1102,275 @@ public sealed class ModelMonitorTests
             monitor.Configure(hub, replacement, workspaceViewModel: null);
             Assert.False(WaitForMonitorState(() => replacement.SnapshotReads > 0, 250));
             monitor.Visibility = Visibility.Visible;
-            Assert.True(WaitForMonitorState(() => queue.Text == "待处理 2 条"));
+            Assert.True(WaitForMonitorState(() => queue.Text == "共 2 条"));
         }
         finally
         {
             monitor.Detach();
             window.Close();
         }
+    }
+
+    internal static void AssertQueueStatesRenderAndCapture()
+    {
+        var hub = new ModelActivityHub();
+        var workflow = new AcademicWorkflowSnapshot(true, DateTimeOffset.UnixEpoch, ["g1", "g2", "g3", "g4", "g5"],
+            [], 7, 0, true, true, null, 1);
+        var groups = new AcademicDrawerGroup[]
+        {
+            new("g1", "微积分课程群"),
+            new("g2", "书院通知群"),
+            new("g3", "班级通知群"),
+            new("g4", "英语课程群"),
+            new("g5", "工作坊通知群")
+        };
+        var initial = new AcademicDrawerSnapshot(workflow, groups, "", false);
+        var source = new MonitorTestDrawerSource(initial);
+        var monitor = new ModelMonitorView();
+        var window = new Window
+        {
+            Content = monitor,
+            Width = 280,
+            Height = 680,
+            WindowStyle = WindowStyle.None,
+            ResizeMode = ResizeMode.NoResize,
+            WindowStartupLocation = WindowStartupLocation.Manual,
+            Left = -10000,
+            Top = -10000,
+            ShowInTaskbar = false,
+            ShowActivated = false
+        };
+        window.Resources["WorkspaceShellTintBrush"] = new SolidColorBrush(Color.FromRgb(0x6A, 0x00, 0x5E));
+        window.Resources["WorkspaceRailWidth"] = new GridLength(280);
+
+        var captureDir = Environment.GetEnvironmentVariable("ARIOR_CAPTURE_QUEUE_STATES_DIR");
+        var captured = new List<(string Label, BitmapSource Image)>();
+        var currentNow = new DateTimeOffset(2026, 11, 28, 2, 6, 0, TimeSpan.Zero); // 10:06:00 Beijing
+
+        try
+        {
+            monitor.Configure(hub, source, workspaceViewModel: null);
+            window.Show();
+            FlushDispatcher();
+
+            var queue = Assert.IsType<TextBlock>(monitor.FindName("QueueCountText"));
+            var card = Assert.IsType<Border>(monitor.FindName("OfficialBufferCard"));
+            var headline = Assert.IsType<TextBlock>(monitor.FindName("BufferHeadlineText"));
+            var status = Assert.IsType<TextBlock>(monitor.FindName("BufferStatusText"));
+            var etaText = Assert.IsType<TextBlock>(monitor.FindName("BufferEtaText"));
+            var progressBar = Assert.IsType<BufferProgressTimeline>(monitor.FindName("BufferProgressBar"));
+            var detailText = Assert.IsType<TextBlock>(monitor.FindName("BufferDetailText"));
+            var flushBtn = Assert.IsType<Button>(monitor.FindName("FlushQuietButton"));
+
+            void RenderState(string fileName, string label, DateTimeOffset nowUtc, int pending,
+                AcademicProcessingLiveState liveState, string expectedHeadline, string expectedStatus, bool capture = true)
+            {
+                currentNow = nowUtc;
+                monitor.UtcNowOverride = () => currentNow;
+                source.PublishSnapshot(initial with
+                {
+                    Workflow = workflow with { Pending = pending },
+                    ProcessingLiveState = liveState
+                });
+                Assert.True(WaitForMonitorState(() =>
+                    card.Visibility == Visibility.Visible &&
+                    headline.Text == expectedHeadline &&
+                    status.Text == expectedStatus));
+                monitor.RefreshForTest();
+                window.UpdateLayout();
+                FlushDispatcher();
+
+                if (!capture || string.IsNullOrWhiteSpace(captureDir)) return;
+                var queuePanel = Assert.IsType<StackPanel>(monitor.FindName("QueueSectionPanel"));
+                var bmp = CaptureQueueSectionBitmap(monitor, queuePanel, (Brush)window.Resources["WorkspaceShellTintBrush"]);
+                SaveBitmapPng(bmp, Path.Combine(captureDir, fileName));
+                captured.Add((label, bmp));
+            }
+            var first = new DateTimeOffset(2026, 11, 28, 2, 2, 40, TimeSpan.Zero);   // 10:02:40
+            var earliest = first.AddMinutes(10);                                     // 10:12:40
+            var latest = first.AddMinutes(20);                                       // 10:22:40
+
+            // State 1: Cooldown (10:06:00)
+            var state1Live = new AcademicProcessingLiveState(false, null, null, null, 7,
+                [new("g1", "微积分课程群", 4, earliest), new("g2", "书院通知群", 2, earliest), new("g3", "班级通知群", 1, earliest)])
+            {
+                OfficialBuffer = new AcademicOfficialBufferState(7, 3, first, currentNow.AddMinutes(-1), earliest, latest, earliest, 60)
+            };
+            RenderState("actual-1-cooling.png", "① 冷静期中（10:06:00）", currentNow, 7, state1Live,
+                "缓冲区 7 条 · 来自 3 个群", "冷静期中");
+            Assert.Equal("共 7 条", queue.Text);
+            Assert.Equal(Visibility.Visible, card.Visibility);
+            Assert.Equal("预计 10:12:40 打包 若之后无人再发", etaText.Text);
+            var fracAt1006 = progressBar.NowFraction;
+
+            // Advance now by 2 minutes to verify live timeline needle movement.
+            RenderState("", "", currentNow.AddMinutes(2), 7, state1Live,
+                "缓冲区 7 条 · 来自 3 个群", "冷静期中", capture: false);
+            Assert.True(progressBar.NowFraction > fracAt1006 + 0.08);
+
+            // State 2: Still sending after cooldown (10:13:20, expected 10:14:05)
+            var t2Now = new DateTimeOffset(2026, 11, 28, 2, 13, 20, TimeSpan.Zero);
+            var t2Expected = new DateTimeOffset(2026, 11, 28, 2, 14, 5, TimeSpan.Zero);
+            var state2Live = new AcademicProcessingLiveState(false, null, null, null, 12,
+                [new("g1", "微积分课程群", 6, t2Expected), new("g2", "书院通知群", 5, t2Expected), new("g3", "班级通知群", 1, t2Expected)])
+            {
+                OfficialBuffer = new AcademicOfficialBufferState(12, 3, first, t2Expected.AddMinutes(-1), earliest, latest, t2Expected, 60)
+            };
+            RenderState("actual-2-active.png", "② 有人还在发（10:13:20）", t2Now, 12, state2Live,
+                "缓冲区 12 条 · 来自 3 个群", "有人还在发，等安静 1 分钟");
+            Assert.Equal("共 12 条", queue.Text);
+            Assert.Equal("预计 10:14:05 打包 再有人发会顺延", etaText.Text);
+            Assert.Equal(Visibility.Visible, flushBtn.Visibility);
+
+            // State 3: Packed / sending (10:14:06)
+            var t3Now = t2Expected.AddSeconds(1);
+            var state3Live = new AcademicProcessingLiveState(false, null, null, null, 12, [])
+            {
+                SealedWaitingGroups = [new("g1", "微积分课程群", 6), new("g2", "书院通知群", 5), new("g3", "班级通知群", 1)],
+                OfficialSealed = new AcademicOfficialSealedState(12, 3, t2Expected, AcademicOfficialSealReason.QuietSettled, 60)
+            };
+            RenderState("actual-3-packed.png", "③ 到点打包（10:14:06）", t3Now, 12, state3Live,
+                "已打包 12 条 · 来自 3 个群", "正在送去整理");
+            Assert.Equal("共 12 条", queue.Text);
+            Assert.Equal("10:14:05 打包（安静满 1 分钟）\n之后来的消息会进入新的缓冲区", detailText.Text);
+            Assert.Equal(Visibility.Collapsed, flushBtn.Visibility);
+
+            // State 4: Deferred startup backfill (46 msgs / 5 groups)
+            var t4Now = new DateTimeOffset(2026, 11, 28, 1, 50, 0, TimeSpan.Zero);
+            var t4First = new DateTimeOffset(2026, 11, 28, 1, 41, 0, TimeSpan.Zero);
+            var state4Live = new AcademicProcessingLiveState(false, null, null, null, 46,
+                [
+                    new("g2", "书院通知群", 18, t4First.AddMinutes(10)),
+                    new("g1", "微积分课程群", 13, t4First.AddMinutes(10)),
+                    new("g3", "班级通知群", 9, t4First.AddMinutes(10)),
+                    new("g4", "英语课程群", 5, t4First.AddMinutes(10)),
+                    new("g5", "工作坊通知群", 1, t4First.AddMinutes(10))
+                ])
+            {
+                OfficialBuffer = new AcademicOfficialBufferState(46, 5, t4First, t4Now,
+                    t4First.AddMinutes(10), t4First.AddMinutes(20), t4First.AddMinutes(10), 60, IsDeferred: true)
+            };
+            RenderState("actual-4-backfill.png", "④ 启动补查中（09:50:00）", t4Now, 46, state4Live,
+                "缓冲区 46 条 · 来自 5 个群", "启动补查中，补查完成后一起打包");
+            Assert.Equal("共 46 条", queue.Text);
+            Assert.Equal("补查期间不打包，也不按最长跨度截断\n第一条到达：09:41", detailText.Text);
+            Assert.Equal(Visibility.Visible, flushBtn.Visibility);
+
+            if (!string.IsNullOrWhiteSpace(captureDir) && captured.Count == 4)
+            {
+                SaveContactSheetPng(captured, Path.Combine(captureDir, "actual-all-states.png"),
+                    background: Color.FromRgb(0x36, 0x05, 0x31), labelColor: Color.FromRgb(0xF1, 0xDD, 0xA8));
+
+                // Also verify light theme resource swap renders cleanly and stays legible.
+                var lightBackdrop = new SolidColorBrush(Color.FromRgb(0xF3, 0xED, 0xE3));
+                window.Resources["WorkspaceShellTintBrush"] = lightBackdrop;
+                monitor.Resources["RailInk"] = new SolidColorBrush(Color.FromRgb(0x30, 0x27, 0x1E));
+                monitor.Resources["RailGold"] = new SolidColorBrush(Color.FromRgb(0x7A, 0x55, 0x1F));
+                monitor.Resources["RailMuted"] = new SolidColorBrush(Color.FromRgb(0x69, 0x58, 0x44));
+                monitor.Resources["RailDim"] = new SolidColorBrush(Color.FromRgb(0x79, 0x69, 0x4F));
+                monitor.Resources["RailLine"] = new SolidColorBrush(Color.FromRgb(0xE4, 0xD7, 0xC2));
+                monitor.Resources["RailGoldLine"] = new SolidColorBrush(Color.FromRgb(0xD8, 0xBF, 0x95));
+                monitor.Resources["RailCardBg"] = new SolidColorBrush(Color.FromRgb(0xF7, 0xEF, 0xE1));
+                monitor.Resources["RailGoldCardBg"] = new SolidColorBrush(Color.FromRgb(0xF7, 0xEF, 0xE1));
+                monitor.Resources["RailDanger"] = new SolidColorBrush(Color.FromRgb(0x93, 0x3A, 0x32));
+                monitor.Resources["RailDangerBorder"] = new SolidColorBrush(Color.FromRgb(0xE3, 0xB5, 0xAE));
+                monitor.Resources["RailButtonBorder"] = new SolidColorBrush(Color.FromRgb(0xC9, 0xB6, 0x91));
+
+                var lightCaptured = new List<(string Label, BitmapSource Image)>();
+                foreach (var (name, nUtc, pend, state, expHeadline, expStatus) in new (string, DateTimeOffset, int, AcademicProcessingLiveState, string, string)[]
+                {
+                    ("① 冷静期（浅色）", new DateTimeOffset(2026, 11, 28, 2, 6, 0, TimeSpan.Zero), 7, state1Live, "缓冲区 7 条 · 来自 3 个群", "冷静期中"),
+                    ("② 还在发（浅色）", t2Now, 12, state2Live, "缓冲区 12 条 · 来自 3 个群", "有人还在发，等安静 1 分钟"),
+                    ("③ 已打包（浅色）", t3Now, 12, state3Live, "已打包 12 条 · 来自 3 个群", "正在送去整理"),
+                    ("④ 补查中（浅色）", t4Now, 46, state4Live, "缓冲区 46 条 · 来自 5 个群", "启动补查中，补查完成后一起打包")
+                })
+                {
+                    currentNow = nUtc;
+                    source.PublishSnapshot(initial with { Workflow = workflow with { Pending = pend }, ProcessingLiveState = state });
+                    Assert.True(WaitForMonitorState(() =>
+                        card.Visibility == Visibility.Visible &&
+                        headline.Text == expHeadline &&
+                        status.Text == expStatus));
+                    monitor.RefreshForTest();
+                    window.UpdateLayout();
+                    FlushDispatcher();
+                    var queuePanel = Assert.IsType<StackPanel>(monitor.FindName("QueueSectionPanel"));
+                    lightCaptured.Add((name, CaptureQueueSectionBitmap(monitor, queuePanel, lightBackdrop)));
+                }
+                SaveContactSheetPng(lightCaptured, Path.Combine(captureDir, "actual-light-preview.png"),
+                    background: Color.FromRgb(0xE9, 0xE1, 0xD3), labelColor: Color.FromRgb(0x7A, 0x55, 0x1F));
+            }
+        }
+        finally
+        {
+            monitor.UtcNowOverride = null;
+            monitor.Detach();
+            window.Close();
+        }
+    }
+
+    private static BitmapSource CaptureQueueSectionBitmap(ModelMonitorView monitor, StackPanel section, Brush backdropBrush)
+    {
+        const double dpi = 192.0;
+        const double scale = dpi / 96.0;
+        const double railWidth = 280.0;
+        var visualWidth = (int)Math.Ceiling(railWidth * scale);
+        var sectionHeight = Math.Max(120, Math.Ceiling(section.ActualHeight + 24));
+        var visualHeight = (int)Math.Ceiling(sectionHeight * scale);
+        var topInMonitor = section.TranslatePoint(new Point(0, 0), monitor);
+
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.DrawRectangle(backdropBrush, null, new Rect(0, 0, railWidth, sectionHeight));
+            var vb = new VisualBrush(section) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top };
+            dc.DrawRectangle(vb, null, new Rect(topInMonitor.X, 10, section.ActualWidth, section.ActualHeight));
+        }
+        var rtb = new RenderTargetBitmap(visualWidth, visualHeight, dpi, dpi, PixelFormats.Pbgra32);
+        rtb.Render(dv);
+        return rtb;
+    }
+
+    private static void SaveBitmapPng(BitmapSource source, string path)
+    {
+        var dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrWhiteSpace(dir)) Directory.CreateDirectory(dir);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(source));
+        using var fs = File.Create(path);
+        encoder.Save(fs);
+    }
+
+    private static void SaveContactSheetPng(IReadOnlyList<(string Label, BitmapSource Image)> panels, string path,
+        Color background, Color labelColor)
+    {
+        const int pad = 28;
+        const int header = 42;
+        var colW = panels.Max(p => p.Image.PixelWidth);
+        var colH = panels.Max(p => p.Image.PixelHeight);
+        var totalW = pad + panels.Count * (colW + pad);
+        var totalH = pad + header + colH + pad;
+        var dv = new DrawingVisual();
+        var typeface = new Typeface(new FontFamily("Microsoft YaHei UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var labelBrush = new SolidColorBrush(labelColor);
+        labelBrush.Freeze();
+        var bgBrush = new SolidColorBrush(background);
+        bgBrush.Freeze();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.DrawRectangle(bgBrush, null, new Rect(0, 0, totalW, totalH));
+            for (var i = 0; i < panels.Count; i++)
+            {
+                var x = pad + i * (colW + pad);
+                var text = new FormattedText(panels[i].Label, System.Globalization.CultureInfo.CurrentCulture,
+                    FlowDirection.LeftToRight, typeface, 22, labelBrush, 1.0);
+                dc.DrawText(text, new Point(x, pad));
+                dc.DrawImage(panels[i].Image, new Rect(x, pad + header, panels[i].Image.PixelWidth, panels[i].Image.PixelHeight));
+            }
+        }
+        var sheet = new RenderTargetBitmap(totalW, totalH, 96, 96, PixelFormats.Pbgra32);
+        sheet.Render(dv);
+        SaveBitmapPng(sheet, path);
     }
 
     private static bool WaitForMonitorState(Func<bool> until, int timeoutMs = 5000)

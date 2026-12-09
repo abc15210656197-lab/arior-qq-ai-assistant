@@ -144,6 +144,7 @@ internal sealed partial class AcademicWorkflowController
                 newPreviews = !_quietWaitingSources.SequenceEqual(waitingSources);
                 changed = admittedIds.Length > 0 || newPreviews ||
                     _quietQueue.OfficialBuffer != queue.OfficialBuffer ||
+                    _quietQueue.OfficialSealed != queue.OfficialSealed ||
                     !_quietQueue.QuietGroups.SequenceEqual(queue.QuietGroups) ||
                     !_quietQueue.SealedGroups.SequenceEqual(queue.SealedGroups) ||
                     _quietQueue.RetryWaitingCount != queue.RetryWaitingCount || _quietQueue.NextRetryUtc != queue.NextRetryUtc;

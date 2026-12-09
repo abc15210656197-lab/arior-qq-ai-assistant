@@ -212,7 +212,7 @@ public sealed class AcademicSnapshotOffUiThreadTests
             window.Show();
             monitor.Configure(new ModelActivityHub(), source, null);
             var queueCount = Assert.IsType<TextBlock>(monitor.FindName("QueueCountText"));
-            PumpUntil(() => queueCount.Text == "待处理 1 条");
+            PumpUntil(() => queueCount.Text == "共 1 条");
             Assert.Equal(1, source.Reads);
 
             var button = Assert.IsType<Button>(monitor.FindName("GroupMemoryActionButton"));

@@ -40,6 +40,10 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
     public void Monitor_window_renders_details_and_supports_live_controls() =>
         host.Run(ModelMonitorTests.AssertModelMonitorWindowRendersAndControls);
 
+    [Fact]
+    public void Monitor_queue_sidebar_renders_four_states_cleanly() =>
+        host.Run(ModelMonitorTests.AssertQueueStatesRenderAndCapture);
+
     [Theory]
     [InlineData(420)]
     [InlineData(950)]

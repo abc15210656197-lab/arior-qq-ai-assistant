@@ -249,6 +249,12 @@ public sealed class AcademicQuietWindowTenMinuteTests
         Assert.Empty(sealedInitial.QuietGroups);
         Assert.Null(sealedInitial.OfficialBuffer);
         Assert.Equal(2, sealedInitial.SealedGroups.Sum(g => g.MessageCount));
+        Assert.NotNull(sealedInitial.OfficialSealed);
+        Assert.Equal(2, sealedInitial.OfficialSealed!.MessageCount);
+        Assert.Equal(2, sealedInitial.OfficialSealed.GroupCount);
+        Assert.Equal(Arrived.AddMinutes(10), sealedInitial.OfficialSealed.SealedAtUtc);
+        Assert.Equal(AcademicOfficialSealReason.QuietSettled, sealedInitial.OfficialSealed.Reason);
+        Assert.Equal(60, sealedInitial.OfficialSealed.QuietSettleSeconds);
 
         // New arrivals after the shared buffer was packed enter a fresh buffer and restart timing.
         store.EnqueueBatch([Source("m3"), Source("m4", "10003"), Source("m5"), Source("m6")], receivedAtUtc: Arrived.AddMinutes(12));
@@ -397,6 +403,8 @@ public sealed class AcademicQuietWindowTenMinuteTests
         store.EnqueueBatch([Source("manual", "10003")], receivedAtUtc: Arrived.AddMinutes(12));
         var flushed = store.AdvanceOfficialQuietWindow(Arrived.AddMinutes(15), 12, groups, false, manualFlushTimesUtc: [Arrived.AddMinutes(15)]);
         Assert.Equal(2, flushed.SealedGroups.Count);
+        Assert.Equal(AcademicOfficialSealReason.ManualFlush, flushed.OfficialSealed?.Reason);
+        Assert.Equal(Arrived.AddMinutes(15), flushed.OfficialSealed?.SealedAtUtc);
 
         var now = Arrived.AddMinutes(20);
         var released = store.AdvanceOfficialQuietWindow(now, 12, groups, false);
@@ -503,6 +511,35 @@ public sealed class AcademicQuietWindowTenMinuteTests
         Assert.Equal(15, withRemovedFields.OfficialGroupMaxAgeMinutes);
         Assert.Equal(360, withRemovedFields.CommunitySummaryIntervalMinutes);
         Assert.Equal(AcademicBatchRerun.AddOnly, withRemovedFields.Advanced.BatchRerun);
+    }
+
+    [Fact]
+    public void OfficialSealedRecordsMaxSpanReachedAndBypassRefreshReasons()
+    {
+        var groups = new HashSet<string>(["10002", "10003"], StringComparer.Ordinal);
+        using var fixture = new Fixture();
+        var store = fixture.Open();
+        store.Enable(["10002", "10003"], Arrived.AddHours(-1));
+
+        // Continuous chatter every 50s inside 60s settle keeps the same buffer open until 20m max span -> MaxSpanReached.
+        var sentCount = 1;
+        store.EnqueueBatch([Source("c0")], receivedAtUtc: Arrived);
+        for (var offset = TimeSpan.FromMinutes(9.5); offset <= TimeSpan.FromMinutes(19.5); offset += TimeSpan.FromSeconds(50))
+        {
+            store.EnqueueBatch([Source($"c{sentCount}", sentCount % 2 == 0 ? "10002" : "10003")], receivedAtUtc: Arrived + offset);
+            sentCount++;
+        }
+        var maxSpanSealed = store.AdvanceOfficialQuietWindow(Arrived.AddMinutes(20), AcademicNoticeExtractor.MaximumBatchSize, groups, false);
+        Assert.Equal(AcademicOfficialSealReason.MaxSpanReached, maxSpanSealed.OfficialSealed?.Reason);
+        Assert.Equal(Arrived.AddMinutes(20), maxSpanSealed.OfficialSealed?.SealedAtUtc);
+        var started = store.BeginOfficialAttempts(maxSpanSealed.DueJobs, Arrived.AddMinutes(20));
+        Assert.Equal(sentCount, started.Length);
+
+        // Full refresh before cooldown seals via BypassRefresh.
+        store.EnqueueBatch([Source("b1")], receivedAtUtc: Arrived.AddMinutes(21));
+        var bypassSealed = store.AdvanceOfficialQuietWindow(Arrived.AddMinutes(22), 12, groups, bypassQuietWindow: true);
+        Assert.Equal(AcademicOfficialSealReason.BypassRefresh, bypassSealed.OfficialSealed?.Reason);
+        Assert.Equal(Arrived.AddMinutes(22), bypassSealed.OfficialSealed?.SealedAtUtc);
     }
 
     private static AcademicOfficialQueue Advance(AcademicWorkflowStore store, DateTimeOffset now) =>

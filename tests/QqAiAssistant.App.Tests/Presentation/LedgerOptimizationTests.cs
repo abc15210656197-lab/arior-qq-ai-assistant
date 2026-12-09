@@ -91,32 +91,76 @@ public sealed class LedgerOptimizationTests
             heroExpander.IsExpanded = true;
 
             // Quiet waiting state displays buffered waiting messages (with group name when multiple groups wait).
-            var waitMsg1 = new AcademicProcessingLiveMessage("m-w1", "g1", "线代课程群", now.AddSeconds(-30), "助教", "课件已更新", 0);
-            var waitMsg2 = new AcademicProcessingLiveMessage("m-w2", "g2", "大物通知群", now.AddSeconds(-20), "班长", "实验报告周五交", 0);
+            var liveNow = DateTimeOffset.UtcNow;
+            var waitMsg1 = new AcademicProcessingLiveMessage("m-w1", "g1", "线代课程群", liveNow.AddSeconds(-30), "助教", "课件已更新", 0);
+            var waitMsg2 = new AcademicProcessingLiveMessage("m-w2", "g2", "大物通知群", liveNow.AddSeconds(-20), "班长", "实验报告周五交", 0);
             source.Snapshot = new AcademicDrawerSnapshot(workflow, [new("g1", "线代课程群"), new("g2", "大物通知群")], "静默等待", false)
             {
                 ProcessingLedger = [okRun, failedRun],
                 ProcessingLiveState = new AcademicProcessingLiveState(false, null, null, null, 2,
                     [
-                        new AcademicQuietWaitingGroup("g1", "线代课程群", 1, now.AddMinutes(2)),
-                        new AcademicQuietWaitingGroup("g2", "大物通知群", 1, now.AddMinutes(3))
+                        new AcademicQuietWaitingGroup("g1", "线代课程群", 1, liveNow.AddMinutes(8)),
+                        new AcademicQuietWaitingGroup("g2", "大物通知群", 1, liveNow.AddMinutes(8))
                     ])
                 {
                     QuietWaitingMessages = [waitMsg1, waitMsg2],
-                    OfficialBuffer = new AcademicOfficialBufferState(2, 2, now.AddMinutes(-2), now.AddSeconds(-20),
-                        now.AddMinutes(8), now.AddMinutes(18), now.AddMinutes(8), 60)
+                    OfficialBuffer = new AcademicOfficialBufferState(2, 2, liveNow.AddMinutes(-2), liveNow.AddSeconds(-20),
+                        liveNow.AddMinutes(8), liveNow.AddMinutes(18), liveNow.AddMinutes(8), 60)
                 }
             };
             source.RaiseChanged();
             Flush();
             Drain(drawer.SnapshotRefreshTask);
 
+            var heroTitle = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroTitle"));
+            var heroMeta = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroMeta"));
+            var heroSubtitle = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroSubtitle"));
+            Assert.Equal("官方群缓冲区等待中", heroTitle.Text);
+            Assert.Contains("缓冲区 2 条 · 来自 2 个群 · 冷静期中", heroMeta.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("当前状态：", heroMeta.Text, StringComparison.Ordinal);
             Assert.Equal(Visibility.Visible, heroPanel.Visibility);
             Assert.True(heroExpander.IsExpanded);
             Assert.Contains("静默缓冲中的 2 条消息", heroHeader.Text, StringComparison.Ordinal);
             Assert.Equal(2, heroList.Items.Count);
             var firstWait = Assert.IsType<AcademicDrawer.LedgerLiveMessageViewModel>(heroList.Items[0]);
             Assert.Contains("线代课程群", firstWait.HeaderLabel, StringComparison.Ordinal);
+
+            // Deferred startup backfill state matches sidebar phrasing without countdown bar noise.
+            source.Snapshot = new AcademicDrawerSnapshot(workflow, [new("g1", "线代课程群"), new("g2", "大物通知群")], "补查中", false)
+            {
+                ProcessingLedger = [okRun, failedRun],
+                ProcessingLiveState = new AcademicProcessingLiveState(false, null, null, null, 2,
+                    [new AcademicQuietWaitingGroup("g1", "线代课程群", 2, liveNow.AddMinutes(8))])
+                {
+                    OfficialBuffer = new AcademicOfficialBufferState(2, 1, liveNow.AddMinutes(-2), liveNow.AddSeconds(-20),
+                        liveNow.AddMinutes(8), liveNow.AddMinutes(18), liveNow.AddMinutes(8), 60, IsDeferred: true)
+                }
+            };
+            source.RaiseChanged();
+            Flush();
+            Drain(drawer.SnapshotRefreshTask);
+            Assert.Equal("启动补查中", heroTitle.Text);
+            Assert.Contains("启动补查中，补查完成后一起打包", heroMeta.Text, StringComparison.Ordinal);
+            Assert.Contains("补查期间不打包，也不按最长跨度截断", heroSubtitle.Text, StringComparison.Ordinal);
+
+            // Sealed batch state syncs pack reason and next-buffer explanation.
+            source.Snapshot = new AcademicDrawerSnapshot(workflow, [new("g1", "线代课程群")], "已打包", false)
+            {
+                ProcessingLedger = [okRun, failedRun],
+                ProcessingLiveState = new AcademicProcessingLiveState(false, null, null, null, 3, [])
+                {
+                    SealedWaitingGroups = [new AcademicSealedWaitingGroup("g1", "线代课程群", 3)],
+                    OfficialSealed = new AcademicOfficialSealedState(3, 1, liveNow.AddSeconds(-2),
+                        AcademicOfficialSealReason.QuietSettled, 60)
+                }
+            };
+            source.RaiseChanged();
+            Flush();
+            Drain(drawer.SnapshotRefreshTask);
+            Assert.Equal("已打包，正在送去整理", heroTitle.Text);
+            Assert.Equal("已打包 3 条 · 来自 1 个群", heroMeta.Text);
+            Assert.Contains("打包（安静满 1 分钟）", heroSubtitle.Text, StringComparison.Ordinal);
+            Assert.Contains("之后来的消息会进入新的缓冲区", heroSubtitle.Text, StringComparison.Ordinal);
 
             // Rate-limited / stalled pending state (Latest notice run Failed, IsActive = false):
             // Both hero halo and all failed cards below MUST stay static RED, never false breathing blue!
@@ -175,9 +219,6 @@ public sealed class LedgerOptimizationTests
             Assert.Equal(Visibility.Collapsed, heroPanel.Visibility);
             Assert.False(heroExpander.IsExpanded);
             Assert.Empty(heroList.Items);
-            var heroTitle = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroTitle"));
-            var heroMeta = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroMeta"));
-            var heroSubtitle = Assert.IsType<TextBlock>(drawer.FindName("LedgerHeroSubtitle"));
             Assert.Equal("空闲", heroTitle.Text);
             Assert.Empty(heroMeta.Text);
             Assert.Empty(heroSubtitle.Text);

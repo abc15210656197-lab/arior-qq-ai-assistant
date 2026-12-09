@@ -173,7 +173,11 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 _busy ? "正在整理学业通知…" :
                 workflow.Failed > 0 ? $"有 {workflow.Failed:N0} 条通知多次处理未完成，可手动重试。" :
                 _quietQueue.OfficialBuffer is { } buffer ?
-                    $"官方群缓冲区已有 {buffer.MessageCount:N0} 条新消息（{buffer.GroupCount:N0} 个群），等待群安静后一起整理。" :
+                    (buffer.IsDeferred
+                        ? $"官方群缓冲区 {buffer.MessageCount:N0} 条（{buffer.GroupCount:N0} 个群），启动补查中，补查完成后一起打包。"
+                        : $"官方群缓冲区 {buffer.MessageCount:N0} 条（{buffer.GroupCount:N0} 个群），等待群安静后一起整理。") :
+                _quietQueue.OfficialSealed is { MessageCount: > 0 } sealedBatch ?
+                    $"官方群已打包 {sealedBatch.MessageCount:N0} 条（{sealedBatch.GroupCount:N0} 个群），正在送去整理。" :
                 workflow.Pending > 0 ? $"还有 {workflow.Pending:N0} 条通知待处理。" :
                 !availableGroups.Overlaps(workflow.GroupIds.Concat(workflow.CommunityGroupIds)) ?
                     "当前没有已授权且可读取的学业群。" :
@@ -284,6 +288,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     QuietWaitingMessages = canScheduleQuietWindow ? _quietWaitingMessages : [],
                     SealedWaitingGroups = canScheduleQuietWindow ? _quietQueue.SealedGroups : [],
                     OfficialBuffer = canScheduleQuietWindow ? _quietQueue.OfficialBuffer : null,
+                    OfficialSealed = canScheduleQuietWindow ? _quietQueue.OfficialSealed : null,
                     RetryWaitingCount = canScheduleQuietWindow ? _quietQueue.RetryWaitingCount : 0,
                     NextRetryUtc = canScheduleQuietWindow ? _quietQueue.NextRetryUtc : null,
                     QueuedMessageIds = _store?.ReadQueuedMessageIds(availableGroups) ?? []

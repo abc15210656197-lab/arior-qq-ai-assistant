@@ -398,6 +398,12 @@ public sealed partial class AcademicWorkflowStore
             DateTimeOffset latestPackAt = default;
             DateTimeOffset expectedPackAt = default;
             var flushIndex = 0;
+            var effectiveSettleSeconds = (int)Math.Round(effectiveSettle.TotalSeconds);
+
+            AcademicOfficialSealReason NaturalSealReason() =>
+                lastAnchor + effectiveSettle > latestPackAt
+                    ? AcademicOfficialSealReason.MaxSpanReached
+                    : AcademicOfficialSealReason.QuietSettled;
 
             void UpdateBufferSchedule(DateTimeOffset anchor)
             {
@@ -413,14 +419,23 @@ public sealed partial class AcademicWorkflowStore
                 expectedPackAt = gated <= latestPackAt ? gated : latestPackAt;
             }
 
-            void SealOpenBatch(bool manual)
+            void SealOpenBatch(bool manual, DateTimeOffset sealedAtUtc, AcademicOfficialSealReason reason)
             {
                 if (openBatch.Count == 0) return;
                 var batchId = openBatch[0].Source.MessageId;
                 foreach (var job in openBatch)
                 {
-                    var sealedJob = sealDue && (job.QuietBatchId != batchId || job.ManuallyFlushedQuietBatch != manual)
-                        ? job with { QuietBatchId = batchId, ManuallyFlushedQuietBatch = manual }
+                    var sealedJob = sealDue && (job.QuietBatchId != batchId || job.ManuallyFlushedQuietBatch != manual ||
+                            job.SealedAtUtc != sealedAtUtc || job.SealReason != reason ||
+                            job.SealedQuietSettleSeconds != effectiveSettleSeconds)
+                        ? job with
+                        {
+                            QuietBatchId = batchId,
+                            ManuallyFlushedQuietBatch = manual,
+                            SealedAtUtc = sealedAtUtc,
+                            SealReason = reason,
+                            SealedQuietSettleSeconds = effectiveSettleSeconds
+                        }
                         : job;
                     ready.Add(sealedJob);
                     if (sealDue && sealedJob != job) updates.Add(sealedJob);
@@ -438,13 +453,18 @@ public sealed partial class AcademicWorkflowStore
                 while (flushIndex < manualFlushes.Length && entry.Anchor > manualFlushes[flushIndex])
                 {
                     if (openBatch.Count > 0)
-                        SealOpenBatch(manual: manualFlushes[flushIndex] < expectedPackAt || deferStartupBackfill);
+                    {
+                        var isManual = manualFlushes[flushIndex] < expectedPackAt || deferStartupBackfill;
+                        SealOpenBatch(isManual,
+                            isManual ? manualFlushes[flushIndex] : expectedPackAt,
+                            isManual ? AcademicOfficialSealReason.ManualFlush : NaturalSealReason());
+                    }
                     flushIndex++;
                 }
                 var coalescedWithBackfill = deferStartupBackfill ||
                     (_startupBackfillCoalesceCutoffUtc is { } coalesceCutoff && entry.Anchor <= coalesceCutoff);
                 if (!coalescedWithBackfill && openBatch.Count > 0 && entry.Anchor >= expectedPackAt)
-                    SealOpenBatch(manual: false);
+                    SealOpenBatch(manual: false, expectedPackAt, NaturalSealReason());
 
                 openBatch.Add(entry.Job);
                 UpdateBufferSchedule(entry.Anchor);
@@ -458,9 +478,25 @@ public sealed partial class AcademicWorkflowStore
             else
             {
                 if (flushIndex < manualFlushes.Length)
-                    SealOpenBatch(manual: manualFlushes[flushIndex] < expectedPackAt || deferStartupBackfill);
+                {
+                    var isManual = manualFlushes[flushIndex] < expectedPackAt || deferStartupBackfill;
+                    SealOpenBatch(isManual,
+                        isManual ? manualFlushes[flushIndex] : expectedPackAt,
+                        isManual ? AcademicOfficialSealReason.ManualFlush : NaturalSealReason());
+                }
                 else if (!deferStartupBackfill && (bypassQuietWindow || now >= expectedPackAt))
-                    SealOpenBatch(manual: false);
+                {
+                    if (now >= expectedPackAt)
+                    {
+                        // Live timer usually fires right on expectedPackAt; after a longer hold (e.g. startup backfill end), record actual seal time.
+                        var sealedAt = now - expectedPackAt > TimeSpan.FromSeconds(5) ? now : expectedPackAt;
+                        SealOpenBatch(manual: false, sealedAt, NaturalSealReason());
+                    }
+                    else
+                    {
+                        SealOpenBatch(manual: false, now, AcademicOfficialSealReason.BypassRefresh);
+                    }
+                }
                 else
                 {
                     if (sealDue)
@@ -468,9 +504,17 @@ public sealed partial class AcademicWorkflowStore
                         for (var index = 0; index < openBatch.Count; index++)
                         {
                             var job = openBatch[index];
-                            if (job.QuietBatchId is not null || job.ManuallyFlushedQuietBatch)
+                            if (job.QuietBatchId is not null || job.ManuallyFlushedQuietBatch ||
+                                job.SealedAtUtc is not null || job.SealReason is not null || job.SealedQuietSettleSeconds != 0)
                             {
-                                var reopened = job with { QuietBatchId = null, ManuallyFlushedQuietBatch = false };
+                                var reopened = job with
+                                {
+                                    QuietBatchId = null,
+                                    ManuallyFlushedQuietBatch = false,
+                                    SealedAtUtc = null,
+                                    SealReason = null,
+                                    SealedQuietSettleSeconds = 0
+                                };
                                 openBatch[index] = reopened;
                                 updates.Add(reopened);
                             }
@@ -494,7 +538,7 @@ public sealed partial class AcademicWorkflowStore
                         earliestPackAt,
                         latestPackAt,
                         expectedPackAt,
-                        (int)Math.Round(effectiveSettle.TotalSeconds),
+                        effectiveSettleSeconds,
                         IsDeferred: deferStartupBackfill);
                     nextQuietWakeUtc = !deferStartupBackfill || expectedPackAt > now ? expectedPackAt : null;
                 }
@@ -503,11 +547,33 @@ public sealed partial class AcademicWorkflowStore
             if (updates.Count > 0)
                 Persist(_state, updates, NoHandledJobs, [], refreshItemDerivedState: false, updateAttemptHistory: false);
 
-            var sealedGroups = sealDue ? ready.Where(job => !job.IsPreview && job.QuietBatchId is not null &&
-                    job.Attempts == 0 && !job.ManualRetryGranted)
+            var sealedJobs = sealDue ? ready.Where(job => !job.IsPreview && job.QuietBatchId is not null &&
+                    job.Attempts == 0 && !job.ManualRetryGranted).ToArray() : [];
+            var sealedGroups = sealedJobs
                 .GroupBy(job => job.Source.GroupId, StringComparer.Ordinal)
                 .Select(group => new AcademicSealedWaitingGroup(group.Key, group.Last().Source.GroupName, group.Count()))
-                .OrderBy(group => group.GroupName, StringComparer.CurrentCulture).ToArray() : [];
+                .OrderBy(group => group.GroupName, StringComparer.CurrentCulture).ToArray();
+            AcademicOfficialSealedState? officialSealed = null;
+            if (sealedJobs.Length > 0)
+            {
+                var representative = sealedJobs
+                    .OrderByDescending(job => job.SealedAtUtc ?? DateTimeOffset.MinValue)
+                    .ThenByDescending(job => job.ManuallyFlushedQuietBatch)
+                    .First();
+                var reason = representative.SealReason
+                    ?? (representative.ManuallyFlushedQuietBatch
+                        ? AcademicOfficialSealReason.ManualFlush
+                        : AcademicOfficialSealReason.Unknown);
+                var settleSec = representative.SealedQuietSettleSeconds > 0
+                    ? representative.SealedQuietSettleSeconds
+                    : effectiveSettleSeconds;
+                officialSealed = new AcademicOfficialSealedState(
+                    sealedJobs.Length,
+                    sealedGroups.Length,
+                    representative.SealedAtUtc,
+                    reason,
+                    settleSec);
+            }
             var dispatchable = serviceHeld ? [] : ready.Where(job => CanDispatchOfficial(job, now) &&
                 !(deferStartupBackfill && IsBufferEligible(job))).ToArray();
             Dictionary<(bool Manual, string BatchId), (DateTimeOffset SortTime, int Rank)>? waveOrdering = null;
@@ -570,7 +636,8 @@ public sealed partial class AcademicWorkflowStore
                 retries.Select(job => job.NotBeforeUtc > job.RetryAtUtc ? job.NotBeforeUtc : job.RetryAtUtc)
                     .Where(retryAt => retryAt > now).Min())
             {
-                OfficialBuffer = officialBuffer
+                OfficialBuffer = officialBuffer,
+                OfficialSealed = officialSealed
             };
         }
     }
