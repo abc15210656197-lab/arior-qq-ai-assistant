@@ -176,6 +176,8 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 !workflow.Enabled ? "后台处理已暂停，已保存的学业事项可继续查看。" :
                 _busy ? "正在整理学业通知…" :
                 workflow.Failed > 0 ? $"有 {workflow.Failed:N0} 条通知多次处理未完成，可手动重试。" :
+                _quietQueue.OfficialBuffer is { } buffer ?
+                    $"官方群缓冲区已有 {buffer.MessageCount:N0} 条新消息（{buffer.GroupCount:N0} 个群），等待群安静后一起整理。" :
                 _quietQueue.QuietGroups.Count > 0 ?
                     $"已收到 {_quietQueue.QuietGroups.Sum(group => group.MessageCount):N0} 条新消息，等待群静默后打包整理。" :
                 workflow.Pending > 0 ? $"还有 {workflow.Pending:N0} 条通知待处理。" :
@@ -287,6 +289,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                         : 0,
                     QuietWaitingMessages = canScheduleQuietWindow ? _quietWaitingMessages : [],
                     SealedWaitingGroups = canScheduleQuietWindow ? _quietQueue.SealedGroups : [],
+                    OfficialBuffer = canScheduleQuietWindow ? _quietQueue.OfficialBuffer : null,
                     RetryWaitingCount = canScheduleQuietWindow ? _quietQueue.RetryWaitingCount : 0,
                     NextRetryUtc = canScheduleQuietWindow ? _quietQueue.NextRetryUtc : null,
                     QueuedMessageIds = _store?.ReadQueuedMessageIds(availableGroups) ?? []
@@ -915,9 +918,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             }
             var learningSettings = store.ReadLearningSnapshot().Settings;
             var quietMinutes = learningSettings.OfficialGroupQuietWindowMinutes;
-            // The organizing interval applies when the quiet window is off, or on top of it when the advanced option
-            // asks for both.
-            var intervalApplies = quietMinutes == 0 || learningSettings.Advanced.OfficialCadence == AcademicOfficialCadence.Both;
+            // Official groups use the unified shared-buffer cadence ("等群安静再整理") without stacking OfficialSummaryDelayMinutes.
             bool wasRefreshRequested;
             lock (_gate)
             {
@@ -942,11 +943,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     if (_officialSummaryCycleActive && !archiveRefreshPending)
                     {
                         _officialSummaryCycleActive = false;
-                        // The cycle-wide cooldown applies only when per-group quiet-window debouncing is off, so the
-                        // two timers never stack on top of each other unless the advanced option asks for both.
-                        if (intervalApplies)
-                            _officialNextSummaryUtc = DateTimeOffset.UtcNow.AddMinutes(
-                                store.ReadLearningSnapshot().Settings.OfficialSummaryDelayMinutes);
+                        _officialNextSummaryUtc = default;
                     }
                 }
                 if (archiveRefreshPending) return true;
@@ -1002,12 +999,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (!first.IsPreview)
             {
                 lock (_gate)
-                {
-                    var cadenceOnHold = intervalApplies && !_refreshRequested && !_officialSummaryCycleActive &&
-                        DateTimeOffset.UtcNow < _officialNextSummaryUtc;
-                    if (cadenceOnHold && !first.IsFirstManualQuietDispatch) return false;
-                    if (!cadenceOnHold) _officialSummaryCycleActive = true;
-                }
+                    _officialSummaryCycleActive = true;
             }
             var notices = new List<AcademicNotice>();
             var anchors = new List<CanonicalMessage?>();
@@ -1061,7 +1053,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
             if (!await PrepareModelAsync(model, token)) return false;
             if (selected.Count == batch.Count && selected.Count < AcademicNoticeExtractor.MaximumBatchSize &&
-                store.HasAdditionalUnstartedBatchMembers(selected))
+                store.HasAdditionalUnstartedBatchMembers(selected, _clock.GetUtcNow()))
                 return true;
             IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted;
             string? dispatchedAccount = null;
@@ -1316,18 +1308,17 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         // An individual re-read should not delay other jobs or consume their attempts if it fails again.
         if (first.Attempts > 0 || first.ManualRetryGranted) return [first];
         var eligible = dueJobs.Where(job => job.Attempts == 0 && !job.ManualRetryGranted && job.IsPreview == first.IsPreview);
-        if (first.IsPreview || first.ManuallyFlushedQuietBatch || first.ReplacesEarlierResults ||
-            quietWindowEnabled && first.QuietBatchId is null)
+        if (first.IsPreview || first.ReplacesEarlierResults || (quietWindowEnabled && first.QuietBatchId is null))
             return eligible.Where(job => job.Source.GroupId == first.Source.GroupId && job.QuietBatchId == first.QuietBatchId).ToArray();
+        if (first.ManuallyFlushedQuietBatch)
+            return eligible.Where(job => job.ManuallyFlushedQuietBatch && job.QuietBatchId == first.QuietBatchId &&
+                (job.Source.GroupId == first.Source.GroupId || compatible(job.Source))).ToArray();
 
-        // Use a single snapshot of due jobs. Never add a wait or take a second sealed window
-        // from any group ahead of its oldest due window.
-        var groupBatches = eligible.GroupBy(job => job.Source.GroupId, StringComparer.Ordinal)
-            .Where(group => group.Key == first.Source.GroupId || compatible(group.First().Source))
-            .ToDictionary(group => group.Key, group => group.First().QuietBatchId, StringComparer.Ordinal);
+        // Combine all due natural sealed official groups that share compatible verification/instructions,
+        // preserving the strict wave -> group -> chronological order produced by EvaluateOfficialQueue.
         return eligible.Where(job => !job.ManuallyFlushedQuietBatch && !job.ReplacesEarlierResults &&
             (!quietWindowEnabled || job.QuietBatchId is not null) &&
-            groupBatches.TryGetValue(job.Source.GroupId, out var batchId) && batchId == job.QuietBatchId).ToArray();
+            (job.Source.GroupId == first.Source.GroupId || compatible(job.Source))).ToArray();
     }
 
     private void RecordOfficialDispatchFailure(AcademicWorkflowStore store, DateTimeOffset started,

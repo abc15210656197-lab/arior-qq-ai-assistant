@@ -54,10 +54,40 @@ internal static class AcademicReadingRulesOptionsTests
         var officialCadence = Assert.IsType<Border>(view.FindName("RuleOfficialCadence"));
         var communityCadence = Assert.IsType<Border>(view.FindName("RuleCommunityCadence"));
         var cadenceAdvanced = Assert.IsType<Expander>(view.FindName("RuleCadenceAdvancedExpander"));
+        var cadenceSummary = Assert.IsType<TextBlock>(view.FindName("OfficialCadenceRuleSummaryText"));
         Assert.Equal(Visibility.Visible, automationCard.Visibility);
         Assert.Equal(Visibility.Visible, officialCadence.Visibility);
         Assert.Equal(Visibility.Collapsed, communityCadence.Visibility);
         Assert.False(cadenceAdvanced.IsExpanded);
+
+        var officialTexts = Descendants(officialCadence).OfType<TextBlock>().Select(tb => tb.Text).ToArray();
+        Assert.Contains("等群安静再整理", officialTexts);
+        Assert.Contains("所有官方群共用缓冲", officialTexts);
+        Assert.DoesNotContain(officialTexts, text => text.Contains("整理间隔", StringComparison.Ordinal));
+        Assert.Equal("第一条通知到达后至少等 10 分钟；到时若 1 分钟内没人再发就一起整理，否则继续等，最多 20 分钟。", cadenceSummary.Text);
+
+        cadenceAdvanced.IsExpanded = true;
+        Layout(view);
+        var cooldownCombo = Assert.IsType<ComboBox>(view.FindName("OfficialCooldownCombo"));
+        var settleCombo = Assert.IsType<ComboBox>(view.FindName("OfficialQuietSettleCombo"));
+        var maxSpanCombo = Assert.IsType<ComboBox>(view.FindName("OfficialMaxSpanCombo"));
+        Assert.Equal([5, 10, 15, 20, 30], viewModel.OfficialQuietWindowIntervals.Select(o => o.Minutes).ToArray());
+        Assert.Equal([30, 60, 120, 180, 300], viewModel.OfficialQuietSettleIntervals.Select(o => o.Seconds).ToArray());
+        cooldownCombo.SelectedValue = 15;
+        settleCombo.SelectedValue = 30;
+        Layout(view);
+        Assert.All(viewModel.OfficialQuietMaxAgeIntervals, o => Assert.True(o.Minutes >= 15));
+        maxSpanCombo.SelectedValue = 30;
+        Layout(view);
+        Assert.Equal("第一条通知到达后至少等 15 分钟；到时若 30 秒内没人再发就一起整理，否则继续等，最多 30 分钟。", cadenceSummary.Text);
+
+        // Restore defaults and collapse the cadence expander so downstream checks observe the default state.
+        viewModel.OfficialGroupQuietWindowMinutes = 10;
+        viewModel.OfficialQuietSettleSeconds = 60;
+        viewModel.OfficialGroupMaxAgeMinutes = 20;
+        cadenceAdvanced.IsExpanded = false;
+        Layout(view);
+        Assert.Equal("第一条通知到达后至少等 10 分钟；到时若 1 分钟内没人再发就一起整理，否则继续等，最多 20 分钟。", cadenceSummary.Text);
 
         var readingSubmenu = Assert.IsType<Expander>(view.FindName("RuleReadingOptionsSubmenu"));
         var checkDetails = Assert.IsType<Expander>(view.FindName("RuleCheckDetails"));

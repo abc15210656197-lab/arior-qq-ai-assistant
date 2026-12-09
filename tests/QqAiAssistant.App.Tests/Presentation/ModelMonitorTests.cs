@@ -56,6 +56,35 @@ public sealed class ModelMonitorTests
     }
 
     [Fact]
+    public void OfficialBufferDisplay_formats_all_states_and_Beijing_timestamps()
+    {
+        var now = new DateTimeOffset(2026, 11, 28, 4, 24, 0, TimeSpan.Zero); // 12:24 Beijing
+        var first = now.AddMinutes(-5); // 12:19
+        var earliest = first.AddMinutes(10); // 12:29
+        var latest = first.AddMinutes(20); // 12:39
+
+        var cooling = new AcademicOfficialBufferState(3, 2, first, now.AddMinutes(-1), earliest, latest, earliest, 60);
+        var (h1, s1, t1) = ModelMonitorView.FormatOfficialBufferDisplay(cooling, now);
+        Assert.Equal("缓冲区共 3 条 · 来自 2 个群", h1);
+        Assert.Equal("当前状态：冷静期中", s1);
+        Assert.Contains("第一条到达：12:19", t1, StringComparison.Ordinal);
+        Assert.Contains("最早打包：12:29（冷静期到点）", t1, StringComparison.Ordinal);
+        Assert.Contains("最晚打包：12:39（最长跨度）", t1, StringComparison.Ordinal);
+
+        var waitingSettle = cooling with { LastMessageAtUtc = earliest.AddSeconds(-20), ExpectedPackAtUtc = earliest.AddSeconds(40) };
+        var (_, s2, _) = ModelMonitorView.FormatOfficialBufferDisplay(waitingSettle, earliest.AddSeconds(5));
+        Assert.Equal("当前状态：有人还在发，等安静 1 分钟", s2);
+
+        var packingSoon = waitingSettle with { ExpectedPackAtUtc = earliest };
+        var (_, s3, _) = ModelMonitorView.FormatOfficialBufferDisplay(packingSoon, earliest);
+        Assert.Equal("当前状态：即将打包", s3);
+
+        var deferred = cooling with { IsDeferred = true };
+        var (_, s4, _) = ModelMonitorView.FormatOfficialBufferDisplay(deferred, earliest);
+        Assert.Equal("当前状态：启动补查中，完成后打包", s4);
+    }
+
+    [Fact]
     public void ModelActivityHub_tracks_concurrent_calls_materials_streaming_abort_and_rate_limits()
     {
         var hub = new ModelActivityHub();
@@ -889,6 +918,51 @@ public sealed class ModelMonitorTests
 
             monitor.Visibility = Visibility.Visible;
             Assert.True(WaitForMonitorState(() => queue.Text == "待处理 7 条"));
+
+            var bufferCard = Assert.IsType<Border>(monitor.FindName("OfficialBufferCard"));
+            var headlineText = Assert.IsType<TextBlock>(monitor.FindName("BufferHeadlineText"));
+            var statusText = Assert.IsType<TextBlock>(monitor.FindName("BufferStatusText"));
+            var timesText = Assert.IsType<TextBlock>(monitor.FindName("BufferTimesText"));
+            var quietList = Assert.IsType<ItemsControl>(monitor.FindName("QuietQueueList"));
+            Assert.Equal(Visibility.Collapsed, bufferCard.Visibility);
+
+            var nowUtc = DateTimeOffset.UtcNow;
+            var buffer = new AcademicOfficialBufferState(
+                MessageCount: 5,
+                GroupCount: 2,
+                FirstMessageAtUtc: nowUtc.AddMinutes(-2),
+                LastMessageAtUtc: nowUtc.AddSeconds(-10),
+                EarliestPackAtUtc: nowUtc.AddMinutes(8),
+                LatestPackAtUtc: nowUtc.AddMinutes(18),
+                ExpectedPackAtUtc: nowUtc.AddMinutes(8),
+                QuietSettleSeconds: 60);
+            var live = new AcademicProcessingLiveState(false, null, null, null, 7,
+                [new AcademicQuietWaitingGroup("g1", "测试甲群", 3, buffer.ExpectedPackAtUtc),
+                 new AcademicQuietWaitingGroup("g2", "测试乙群", 2, buffer.ExpectedPackAtUtc)])
+            {
+                OfficialBuffer = buffer
+            };
+            Task.Run(() => source.PublishSnapshot(initial with
+            {
+                Workflow = workflow with { Pending = 7 },
+                ProcessingLiveState = live
+            })).GetAwaiter().GetResult();
+            Assert.True(WaitForMonitorState(() => bufferCard.Visibility == Visibility.Visible
+                && headlineText.Text == "缓冲区共 5 条 · 来自 2 个群"));
+            Assert.Equal("当前状态：冷静期中", statusText.Text);
+            Assert.Contains("第一条到达：", timesText.Text, StringComparison.Ordinal);
+            Assert.Contains("最早打包：", timesText.Text, StringComparison.Ordinal);
+            Assert.Contains("最晚打包：", timesText.Text, StringComparison.Ordinal);
+            var rows = quietList.ItemsSource!.Cast<object>().ToArray();
+            Assert.Equal(2, rows.Length);
+            Assert.DoesNotContain(rows, row => row.ToString()!.Contains("封批", StringComparison.Ordinal));
+
+            Task.Run(() => source.PublishSnapshot(initial with
+            {
+                Workflow = workflow with { Pending = 2 },
+                ProcessingLiveState = null
+            })).GetAwaiter().GetResult();
+            Assert.True(WaitForMonitorState(() => bufferCard.Visibility == Visibility.Collapsed && queue.Text == "待处理 2 条"));
 
             var ledgerTab = Assert.IsType<RadioButton>(monitor.FindName("MonitorLedgerPageTab"));
             ledgerTab.IsChecked = true;

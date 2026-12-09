@@ -150,7 +150,7 @@ public sealed class AcademicSummarizingFeaturesTests
     }
 
     [Fact]
-    public void PerGroupQuietWindowDebouncesActiveGroupWithoutBlockingQuietGroups()
+    public void SharedOfficialBufferWaitsForActiveGroupBeforePackingAllOfficialGroups()
     {
         using var fixture = new TestArchive();
         var store = fixture.Open();
@@ -160,22 +160,22 @@ public sealed class AcademicSummarizingFeaturesTests
         store.Enable(["group-a", "group-b"], BaseTime.AddHours(-1));
         store.EnqueueBatch([
             new AcademicSource("a1", "group-a", "群A", BaseTime),
-            new AcademicSource("a2", "group-a", "群A", BaseTime.AddMinutes(2)),
+            new AcademicSource("a2", "group-a", "群A", BaseTime.AddMinutes(2).AddSeconds(30)),
             new AcademicSource("b1", "group-b", "群B", BaseTime)
         ]);
 
-        // At t+4min: group-b has been quiet 4 min (>= 3 min) so it is ready;
-        // group-a's latest message was at t+2min (only 2 min quiet), so it waits until t+5min.
-        var at4 = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(4), 12, null,
+        // At t+3min: cooldown (3 min) elapsed, but group-a's latest message at t+2m30s is under the 1 min quiet settle,
+        // so both official groups wait together in the shared buffer until t+3m30s.
+        var at3 = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(3), 12, null,
             TimeSpan.FromMinutes(3), bypassQuietWindow: false, out var nextWake, out var waitingCount);
-        Assert.Equal(["b1"], at4.Select(j => j.Source.MessageId).ToArray());
-        Assert.Equal(2, waitingCount);
-        Assert.Equal(BaseTime.AddMinutes(5), nextWake);
+        Assert.Empty(at3);
+        Assert.Equal(3, waitingCount);
+        Assert.Equal(BaseTime.AddMinutes(3).AddSeconds(30), nextWake);
 
-        // At t+5min: group-a becomes quiet for 3 minutes and both messages release together.
-        var at5 = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(5), 12, null,
+        // At t+3m30s: the shared buffer becomes quiet for 1 minute and all messages release together.
+        var at330 = store.GetDueJobsWithQuietWindow(BaseTime.AddMinutes(3).AddSeconds(30), 12, null,
             TimeSpan.FromMinutes(3), bypassQuietWindow: false, out nextWake, out waitingCount);
-        Assert.Equal(["a1", "b1", "a2"], at5.Select(j => j.Source.MessageId).ToArray());
+        Assert.Equal(["a1", "b1", "a2"], at330.Select(j => j.Source.MessageId).ToArray());
         Assert.Equal(0, waitingCount);
         Assert.Null(nextWake);
 
@@ -565,17 +565,19 @@ public sealed class AcademicSummarizingFeaturesTests
         Assert.Equal("通知群", waitingGroup.GroupName);
         Assert.Equal(2, waitingGroup.MessageCount);
 
-        // Busy group keeps receiving messages every 2 min -> quiet gate keeps resetting,
+        // Busy group keeps receiving messages within the quiet-settle gap -> quiet gate keeps resetting,
         // but maxAgeWindow (5 min) forces sealing cleanly!
         store.EnqueueBatch([new AcademicSource("old-3", "20001", "通知群", BaseTime.AddMinutes(-18))],
-            receivedAtUtc: arrivedAt.AddMinutes(2));
+            receivedAtUtc: arrivedAt.AddMinutes(2).AddSeconds(30));
         store.EnqueueBatch([new AcademicSource("old-4", "20001", "通知群", BaseTime.AddMinutes(-17))],
-            receivedAtUtc: arrivedAt.AddMinutes(4));
+            receivedAtUtc: arrivedAt.AddMinutes(3).AddSeconds(20));
+        store.EnqueueBatch([new AcademicSource("old-5", "20001", "通知群", BaseTime.AddMinutes(-16))],
+            receivedAtUtc: arrivedAt.AddMinutes(4).AddSeconds(15));
 
         var at5Min = store.GetDueJobsWithQuietWindow(arrivedAt.AddMinutes(5), 12, null,
             TimeSpan.FromMinutes(3), TimeSpan.FromMinutes(5), bypassQuietWindow: false,
             out nextWake, out waitingCount, out waitingGroups);
-        Assert.Equal(4, at5Min.Count);
+        Assert.Equal(5, at5Min.Count);
         Assert.Equal(0, waitingCount);
         Assert.Empty(waitingGroups);
 

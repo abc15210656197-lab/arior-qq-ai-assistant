@@ -233,10 +233,9 @@ public sealed class AcademicSettingsCardsLayoutTests
             [new("synthetic-group", "合成课程群")],
             new(now.AddDays(-2), now, now.AddDays(-1), now, TimeZoneInfo.Utc, allowSampleFallback: false));
 
-        // 高级策略 keeps only 改期与取消 and 流水重新整理 (no empty migration notice, no chat/display/cadence rows).
+        // 高级策略 keeps only 改期与取消 and 流水重新整理 (no empty migration notice or legacy cadence rows).
         Assert.Equal(["改期与取消", "流水重新整理"], vm.AdvancedOptionSections.Select(section => section.Title));
         Assert.Equal(6, vm.AdvancedOptionSections.Sum(section => section.Rows.Count));
-        Assert.Contains("静默窗口", vm.CadenceAdvancedOptionRow.Title, StringComparison.Ordinal);
         Assert.Equal(3, vm.ChatAdvancedOptionRows.Count);
 
         // Chat and cadence edits do not flag 高级策略 as modified.
@@ -261,7 +260,9 @@ public sealed class AcademicSettingsCardsLayoutTests
             new AcademicLearningSettings
             {
                 SummaryModelId = "gpt-6.1-terra",
-                OfficialGroupQuietWindowMinutes = 3,
+                OfficialGroupQuietWindowMinutes = 5,
+                OfficialQuietSettleSeconds = 120,
+                OfficialGroupMaxAgeMinutes = 20,
                 CommunitySummaryIntervalMinutes = 180
             },
             [new AcademicLearnedMemory("m1", "水群广告", "过滤广告", "relevance_rule", [], [], now)],
@@ -270,7 +271,7 @@ public sealed class AcademicSettingsCardsLayoutTests
             AccountKey = "synthetic-account",
             ManualRejectRules = [new AcademicManualRejectRule("r1", "拼多多砍一刀", now)]
         });
-        Assert.Equal("GPT-6.1 Terra · 官方静默 3 分钟 · 其他群每 3 小时", vm.EngineCardSummary);
+        Assert.Equal("GPT-6.1 Terra · 官方等安静 5 分钟/2 分钟/20 分钟 · 其他群每 3 小时", vm.EngineCardSummary);
         Assert.Equal("已添加 1 条 · 立即生效，优先级高于自动学习", vm.ManualRejectCardSummary);
         Assert.Equal("已学规则 · 1 条 · 自动应用", vm.LearningCardSummary);
         Assert.False(vm.HasNoLearnedMemories);
@@ -400,8 +401,6 @@ public sealed class AcademicSettingsCardsLayoutTests
         public string AcademicFeedbackText => "合成反馈记录";
         public IReadOnlyList<object> LearnedMemories { get; } = [];
         public IReadOnlyList<object> ManualRejectRules { get; } = [];
-        public Row CadenceAdvancedOptionRow { get; } =
-            new("开启静默窗口时，“整理间隔”是否同时生效", "合成节奏说明", [new Choice("只按静默窗口（默认）", "合成")]);
         public IReadOnlyList<OptionSection> AdvancedOptionSections { get; } =
         [
             new("改期与取消", "合成说明", [new Row("合成选项", "合成说明", [new Choice("甲（默认）", "合成甲"), new Choice("乙", "合成乙")])])

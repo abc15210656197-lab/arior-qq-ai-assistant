@@ -11,7 +11,23 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
     private StartupIncrementalSyncCoordinator? _startupPreparation;
     private HistoryPageBudget? _startupPageBudget;
     private ConcurrentDictionary<string, int>? _activeStartupBackfillGroups;
+    private int _activeStartupBackfillRuns;
     private bool _startupStatusSubscribed;
+
+    internal bool IsStartupBackfillRunning => Volatile.Read(ref _activeStartupBackfillRuns) > 0;
+
+    internal void BeginStartupBackfillRun() => Interlocked.Increment(ref _activeStartupBackfillRuns);
+
+    internal void EndStartupBackfillRun()
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _activeStartupBackfillRuns);
+            if (current <= 0) return;
+            if (Interlocked.CompareExchange(ref _activeStartupBackfillRuns, current - 1, current) == current) break;
+        }
+        AcademicMessageArchived?.Invoke();
+    }
 
     internal void BeginStartupBackfillGroup(string groupId)
     {
@@ -81,7 +97,11 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
     private async Task<ArchiveRangeReadiness> RefreshStartupWindowAsync(StartupConversationWindow window,
         CancellationToken cancellationToken)
     {
-        BeginStartupBackfillGroup(window.ScopeKey);
+        var trackGroup = CanTrackAcademicHistoryMessage?.Invoke(
+            _boundAccountId ?? _archive.BoundAccountId ?? string.Empty,
+            window.ScopeKey,
+            window.EndUtc.AddTicks(-1)) ?? true;
+        if (trackGroup) BeginStartupBackfillGroup(window.ScopeKey);
         try
         {
             // A user's local cleanup is a durable exclusion, not a green coverage receipt.
@@ -129,7 +149,7 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
         }
         finally
         {
-            EndStartupBackfillGroup(window.ScopeKey);
+            if (trackGroup) EndStartupBackfillGroup(window.ScopeKey);
         }
     }
 
@@ -168,8 +188,13 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
         var relay = new Progress<StartupIncrementalSyncProgress>(update =>
         { progress?.Report(update); NotifyTimelineChanged(progress: IsStartupTimelineProgress(update)); });
         NotifyTimelineChanged();
+        BeginStartupBackfillRun();
         try { return await preparation.SyncAsync(relay, cancellationToken).ConfigureAwait(false); }
-        finally { NotifyTimelineChanged(); }
+        finally
+        {
+            EndStartupBackfillRun();
+            NotifyTimelineChanged();
+        }
     }
 
     /// <summary>Only the run's start and end repaint at once; per-window and per-page reports are spaced.</summary>

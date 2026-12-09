@@ -872,7 +872,7 @@ internal partial class ModelMonitorView : UserControl
                     : paused
                         ? "已暂停"
                         : quietWaitingCount > 0
-                            ? $"静默 {quietWaitingCount}"
+                            ? $"缓冲 {quietWaitingCount}"
                             : sealedWaitingCount > 0 ? $"已封批 {sealedWaitingCount}" : "空闲";
 
         var memorySub = activeMemoryCalls.Length > 0
@@ -1173,16 +1173,26 @@ internal partial class ModelMonitorView : UserControl
         QqAutoReceiveToggle.IsChecked = IsDemoMode || _workspaceViewModel?.AutoReceiveEnabled == true;
         QqAutoReceiveToggle.ToolTip = IsDemoMode ? "测试中" : QqAutoReceiveToggle.IsChecked == true ? "暂停自动收件" : "开启自动收件";
 
-        QueueCountText.Text = $"待处理 {pendingCount} 条" + (quietWaitingCount > 0 ? $" · 静默 {quietWaitingCount}" : "");
+        QueueCountText.Text = $"待处理 {pendingCount} 条" + (quietWaitingCount > 0 ? $" · 缓冲 {quietWaitingCount}" : "");
         var buildingMemory = acad?.IsBuildingGroupBackgrounds == true;
         var live = acad?.ProcessingLiveState;
+        if (live?.OfficialBuffer is { MessageCount: > 0 } buffer)
+        {
+            var (headline, bufferStatus, times) = FormatOfficialBufferDisplay(buffer, now);
+            BufferHeadlineText.Text = headline;
+            BufferStatusText.Text = bufferStatus;
+            BufferTimesText.Text = times;
+            OfficialBufferCard.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            OfficialBufferCard.Visibility = Visibility.Collapsed;
+        }
         var sealedStatus = workflow?.ServiceRetryAtUtc > now ? "已封批 · 等待限流结束" : "已封批 · 等待整理";
         var waiting = (live?.SealedWaitingGroups ?? []).Select(group => new QuietGroupRow(group.GroupName,
                 $"{group.MessageCount} 条 · {sealedStatus}"))
             .Concat((live?.QuietWaitingGroups ?? []).Select(group => new QuietGroupRow(group.GroupName,
-                group.ReadyAtUtc > now
-                    ? $"{group.MessageCount} 条待封批 · 预计 {FormatBeijingStamp(group.ReadyAtUtc, now)}"
-                    : $"{group.MessageCount} 条 · 静默期已到，等待封批")))
+                $"{group.MessageCount} 条")))
             .ToArray();
         if (!_railWaitingGroups.SequenceEqual(waiting))
         {
@@ -1573,6 +1583,27 @@ internal partial class ModelMonitorView : UserControl
         ModelPlanetKind.Academic => "学业整理",
         ModelPlanetKind.Memory => "群聊记忆",
         _ => "主对话"
+    };
+
+    internal static (string Headline, string Status, string Times) FormatOfficialBufferDisplay(
+        AcademicOfficialBufferState buffer, DateTimeOffset nowUtc)
+    {
+        var headline = $"缓冲区共 {buffer.MessageCount:N0} 条 · 来自 {buffer.GroupCount:N0} 个群";
+        var status = buffer.IsDeferred ? "当前状态：启动补查中，完成后打包"
+            : nowUtc >= buffer.ExpectedPackAtUtc ? "当前状态：即将打包"
+            : nowUtc < buffer.EarliestPackAtUtc ? "当前状态：冷静期中"
+            : $"当前状态：有人还在发，等安静 {FormatQuietSettleDuration(buffer.QuietSettleSeconds)}";
+        var times =
+            $"第一条到达：{FormatBeijingStamp(buffer.FirstMessageAtUtc, nowUtc)}\n" +
+            $"最早打包：{FormatBeijingStamp(buffer.EarliestPackAtUtc, nowUtc)}（冷静期到点）\n" +
+            $"最晚打包：{FormatBeijingStamp(buffer.LatestPackAtUtc, nowUtc)}（最长跨度）";
+        return (headline, status, times);
+    }
+
+    internal static string FormatQuietSettleDuration(int seconds) => seconds switch
+    {
+        _ when seconds >= 60 && seconds % 60 == 0 => $"{seconds / 60} 分钟",
+        _ => $"{seconds} 秒"
     };
 
     internal static string FormatBeijingStamp(DateTimeOffset utc, DateTimeOffset nowUtc, bool includeSeconds = false)

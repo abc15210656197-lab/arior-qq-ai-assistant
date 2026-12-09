@@ -76,11 +76,15 @@ public sealed class AcademicTokenSavingTests
                 archive.BindAccount("10001");
                 var store = new AcademicWorkflowStore(archive, "10001");
                 Assert.Equal(10, store.ReadLearningSnapshot().Settings.OfficialGroupQuietWindowMinutes);
-                store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietWindow, 3);
+                Assert.Equal(60, store.ReadLearningSnapshot().Settings.OfficialQuietSettleSeconds);
+                store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietWindow, 5);
+                store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietSettle, 120);
             }
             using var reopened = QqAiAssistant.Platform.Windows.Storage.EncryptedMessageArchive.OpenForTests(path, key);
             reopened.BindAccount("10001");
-            Assert.Equal(3, new AcademicWorkflowStore(reopened, "10001").ReadLearningSnapshot().Settings.OfficialGroupQuietWindowMinutes);
+            var reloaded = new AcademicWorkflowStore(reopened, "10001").ReadLearningSnapshot().Settings;
+            Assert.Equal(5, reloaded.OfficialGroupQuietWindowMinutes);
+            Assert.Equal(120, reloaded.OfficialQuietSettleSeconds);
         }
         finally
         {

@@ -169,6 +169,7 @@ public sealed partial class AcademicWorkflowStore
             if (batch.AccountKey != _accountId || !CanSendToCurrentRecipient || !state.Settings.Enabled || state.Version != batch.Version ||
                 (state.Settings with { OfficialSummaryDelayMinutes = batch.Settings.OfficialSummaryDelayMinutes,
                     OfficialGroupQuietWindowMinutes = batch.Settings.OfficialGroupQuietWindowMinutes,
+                    OfficialQuietSettleSeconds = batch.Settings.OfficialQuietSettleSeconds,
                     OfficialGroupMaxAgeMinutes = batch.Settings.OfficialGroupMaxAgeMinutes,
                     CommunitySummaryIntervalMinutes = batch.Settings.CommunitySummaryIntervalMinutes,
                     LearningIntervalMinutes = batch.Settings.LearningIntervalMinutes }) != batch.Settings ||
@@ -873,8 +874,10 @@ public sealed partial class AcademicWorkflowStore
         AiRequestPolicy.IsModelId(settings.ModelId) && ValidLearningEffort(settings.ReasoningEffort) &&
         AiRequestPolicy.IsModelId(settings.SummaryModelId) && ValidLearningEffort(settings.SummaryReasoningEffort) &&
         settings.OfficialSummaryDelayMinutes is >= 0 and <= 1440 &&
-        settings.OfficialGroupQuietWindowMinutes is >= 0 and <= AcademicLearningSettings.MaximumOfficialGroupQuietWindowMinutes &&
-        settings.OfficialGroupMaxAgeMinutes is >= AcademicLearningSettings.MinimumOfficialGroupMaxAgeMinutes and <= AcademicLearningSettings.MaximumOfficialGroupMaxAgeMinutes &&
+        Array.IndexOf(AcademicLearningSettings.OfficialCooldownMinuteChoices, settings.OfficialGroupQuietWindowMinutes) >= 0 &&
+        Array.IndexOf(AcademicLearningSettings.OfficialQuietSettleSecondChoices, settings.OfficialQuietSettleSeconds) >= 0 &&
+        Array.IndexOf(AcademicLearningSettings.OfficialMaxSpanMinuteChoices, settings.OfficialGroupMaxAgeMinutes) >= 0 &&
+        settings.OfficialGroupMaxAgeMinutes >= settings.OfficialGroupQuietWindowMinutes &&
         settings.CommunitySummaryIntervalMinutes is >= 15 and <= 1440 && settings.LearningIntervalMinutes is >= 0 and <= 1440 &&
         settings.Advanced is { IsValid: true };
     private static bool ValidLearningEffort(string? effort) => effort is "none" or "minimal" or "low" or "medium" or "high" or "xhigh" or "max" or "ultra";
@@ -939,15 +942,28 @@ public sealed partial class AcademicWorkflowStore
         (replay.CompletedAtUtc is not null || replay.AddedProposalCount == 0 && replay.RetiredProposalCount == 0) &&
         replay.RecordIds.Concat(replay.ComparisonIds).Distinct(StringComparer.Ordinal).Count() == replay.RecordIds.Length + replay.ComparisonIds.Length;
 
-    /// <summary>1: the default waits of the quiet window became 15 and 20 minutes.</summary>
-    private const int CurrentSettingsRevision = 1;
+    /// <summary>
+    /// 1: the default waits of the quiet window became 10 and 20 minutes.
+    /// 2: shared official buffer cadence with cooldown, quiet-settle seconds, and max span >= cooldown.
+    /// </summary>
+    private const int CurrentSettingsRevision = 2;
 
-    /// <summary>Settings saved before the current defaults get the earlier default waits moved once.</summary>
-    private static AcademicLearningState? WithCurrentSettingsDefaults(AcademicLearningState? learning) =>
-        learning is null || learning.SettingsRevision >= CurrentSettingsRevision ? learning : learning with
+    /// <summary>Settings saved before the current cadence model are migrated and unknown values fall back to defaults.</summary>
+    private static AcademicLearningState? WithCurrentSettingsDefaults(AcademicLearningState? learning)
+    {
+        if (learning is null) return null;
+        var settings = learning.Settings ?? new AcademicLearningSettings();
+        if (learning.SettingsRevision < 1)
+            settings = settings.WithCurrentDefaultWaits();
+        settings = settings.NormalizeOfficialCadence();
+        if (learning.SettingsRevision >= CurrentSettingsRevision && ReferenceEquals(settings, learning.Settings))
+            return learning;
+        return learning with
         {
-            Settings = learning.Settings.WithCurrentDefaultWaits(), SettingsRevision = CurrentSettingsRevision
+            Settings = settings,
+            SettingsRevision = Math.Max(learning.SettingsRevision, CurrentSettingsRevision)
         };
+    }
 
     private sealed record AcademicLearningState
     {

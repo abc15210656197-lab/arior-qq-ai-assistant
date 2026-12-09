@@ -454,61 +454,55 @@
                       BorderThickness="1" CornerRadius="8" Padding="13,11" Margin="0,9,0,0"
                       Visibility="{Binding UsesOfficialContextWindow, Converter={StaticResource BooleanVisibility}}">
                 <StackPanel DataContext="{Binding LearningSettings, ElementName=RulesRoot}" IsEnabled="{Binding CanEditLearning}">
-                  <TextBlock Text="群里发来新通知时，等待一段自然停顿后整批整理，避免把连续几条消息拆碎。"
-                             Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,9"/>
-                  <Grid>
-                    <Grid.ColumnDefinitions>
-                      <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/>
-                      <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/>
-                      <ColumnDefinition Width="*"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel>
-                      <TextBlock Text="静默切段（防抖）" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
-                      <ComboBox ItemsSource="{Binding OfficialQuietWindowIntervals}" DisplayMemberPath="Label" SelectedValuePath="Minutes"
-                                SelectedValue="{Binding OfficialGroupQuietWindowMinutes, Mode=TwoWay}" MinHeight="30"
-                                AutomationProperties.Name="单群静默打包窗长"
-                                ToolTip="同一群安静满这段时间再整批交给模型整理——一段对话的自然停顿；设为关闭则不等待。"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="2" IsEnabled="{Binding IsOfficialQuietWindowEnabled}">
-                      <TextBlock Text="最长跨度" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
-                      <ComboBox ItemsSource="{Binding OfficialQuietMaxAgeIntervals}" DisplayMemberPath="Label" SelectedValuePath="Minutes"
-                                SelectedValue="{Binding OfficialGroupMaxAgeMinutes, Mode=TwoWay}" MinHeight="30"
-                                AutomationProperties.Name="单群静默最长跨度"
-                                ToolTip="忙群一直有人说话时按它强制切段——越小，每批越聚焦，AI 判断越准。"/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="4">
-                      <TextBlock Text="整理间隔" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
-                      <ComboBox ItemsSource="{Binding OfficialSummaryIntervals}" DisplayMemberPath="Label" SelectedValuePath="Minutes"
-                                SelectedValue="{Binding OfficialSummaryDelayMinutes, Mode=TwoWay}" MinHeight="30"
-                                AutomationProperties.Name="立即读取频率"
-                                ToolTip="仅在关闭「静默切段」时生效；开启静默防抖后直接按群静默打包，不再叠加全局冷却。"/>
-                    </StackPanel>
-                  </Grid>
+                  <WrapPanel VerticalAlignment="Center">
+                    <TextBlock Text="等群安静再整理" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                    <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
+                            Margin="8,0,0,0" VerticalAlignment="Center">
+                      <TextBlock Text="所有官方群共用缓冲" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                    </Border>
+                    <Border Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                            CornerRadius="8" Padding="7,1" Margin="6,0,0,0" VerticalAlignment="Center"
+                            Visibility="{Binding HasCustomOfficialCadence, Converter={StaticResource BooleanVisibility}}">
+                      <TextBlock Text="已调整参数" FontSize="11" Foreground="{StaticResource MutedInkBrush}"/>
+                    </Border>
+                  </WrapPanel>
+                  <TextBlock x:Name="OfficialCadenceRuleSummaryText" Text="{Binding OfficialCadenceRuleSummary}"
+                             FontSize="12.5" Foreground="{StaticResource InkBrush}" TextWrapping="Wrap" Margin="0,6,0,0"/>
                   <Expander x:Name="RuleCadenceAdvancedExpander" Header="节奏进阶设置" IsExpanded="False" Margin="0,9,0,0">
-                    <StackPanel DataContext="{Binding CadenceAdvancedOptionRow}" Margin="0,7,0,0">
-                      <WrapPanel>
-                        <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
-                        <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
-                                Margin="8,0,0,0" VerticalAlignment="Center"
-                                Visibility="{Binding IsChanged, Converter={StaticResource BooleanVisibility}}">
-                          <TextBlock Text="已修改" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
-                        </Border>
-                      </WrapPanel>
-                      <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,6"/>
-                      <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected, Mode=TwoWay}"
-                                DisplayMemberPath="Label" MinWidth="240" HorizontalAlignment="Left"
-                                AutomationProperties.Name="{Binding Title}"/>
-                      <TextBlock Text="{Binding Selected.Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
-                      <TextBlock Text="{Binding LearningSettings.CadenceOptionsSaveStatus, ElementName=RulesRoot}"
-                                 TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite">
-                        <TextBlock.Style>
-                          <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
-                            <Style.Triggers>
-                              <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
-                            </Style.Triggers>
-                          </Style>
-                        </TextBlock.Style>
-                      </TextBlock>
+                    <StackPanel Margin="0,8,0,0">
+                      <Grid>
+                        <Grid.ColumnDefinitions>
+                          <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/>
+                          <ColumnDefinition Width="*"/><ColumnDefinition Width="10"/>
+                          <ColumnDefinition Width="*"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                          <TextBlock Text="冷静期" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                          <ComboBox x:Name="OfficialCooldownCombo" ItemsSource="{Binding OfficialQuietWindowIntervals}"
+                                    DisplayMemberPath="Label" SelectedValuePath="Minutes"
+                                    SelectedValue="{Binding OfficialGroupQuietWindowMinutes, Mode=TwoWay}" MinHeight="30"
+                                    AutomationProperties.Name="冷静期"
+                                    ToolTip="缓冲区为空时，从第一条官方群消息到达起至少等待这段时间才可能打包。"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                          <TextBlock Text="安静判定" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                          <ComboBox x:Name="OfficialQuietSettleCombo" ItemsSource="{Binding OfficialQuietSettleIntervals}"
+                                    DisplayMemberPath="Label" SelectedValuePath="Seconds"
+                                    SelectedValue="{Binding OfficialQuietSettleSeconds, Mode=TwoWay}" MinHeight="30"
+                                    AutomationProperties.Name="安静判定"
+                                    ToolTip="冷静期到后，所有官方群连续这么久没有新消息就一起打包；任一群还在发就继续等。"/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="4">
+                          <TextBlock Text="最长跨度" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
+                          <ComboBox x:Name="OfficialMaxSpanCombo" ItemsSource="{Binding OfficialQuietMaxAgeIntervals}"
+                                    DisplayMemberPath="Label" SelectedValuePath="Minutes"
+                                    SelectedValue="{Binding OfficialGroupMaxAgeMinutes, Mode=TwoWay}" MinHeight="30"
+                                    AutomationProperties.Name="最长跨度"
+                                    ToolTip="从第一条消息起最多等待这段时间，到点无论是否安静都强制打包（不小于冷静期）。"/>
+                        </StackPanel>
+                      </Grid>
+                      <TextBlock Text="所有官方群共用同一个缓冲区；调大冷静期时，最长跨度会自动同步为不小于冷静期。"
+                                 Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,7,0,0"/>
                     </StackPanel>
                   </Expander>
                 </StackPanel>

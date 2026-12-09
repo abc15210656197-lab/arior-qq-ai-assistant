@@ -316,16 +316,42 @@ public sealed class LearningSettingsViewModelTests
                 vm.ConfigureAcademicFeedback(workflow);
                 vm.ApplyLearningSnapshot(Assert.IsType<AcademicLearningSnapshot>(workflow.ReadLearningSnapshot()));
                 Assert.Equal(10, vm.OfficialGroupQuietWindowMinutes);
+                Assert.Equal(60, vm.OfficialQuietSettleSeconds);
                 Assert.Equal(20, vm.OfficialGroupMaxAgeMinutes);
                 Assert.True(vm.IsOfficialQuietWindowEnabled);
+                Assert.False(vm.HasCustomOfficialCadence);
+                Assert.Equal("第一条通知到达后至少等 10 分钟；到时若 1 分钟内没人再发就一起整理，否则继续等，最多 20 分钟。", vm.OfficialCadenceRuleSummary);
 
                 vm.OfficialGroupQuietWindowMinutes = 5;
                 await vm.PendingLearningIntervalSave;
                 Assert.Equal(5, vm.OfficialGroupQuietWindowMinutes);
+                Assert.True(vm.HasCustomOfficialCadence);
+
+                vm.OfficialQuietSettleSeconds = 120;
+                await vm.PendingLearningIntervalSave;
+                Assert.Equal(120, vm.OfficialQuietSettleSeconds);
 
                 vm.OfficialGroupMaxAgeMinutes = 15;
                 await vm.PendingLearningIntervalSave;
                 Assert.Equal(15, vm.OfficialGroupMaxAgeMinutes);
+                Assert.Equal("第一条通知到达后至少等 5 分钟；到时若 2 分钟内没人再发就一起整理，否则继续等，最多 15 分钟。", vm.OfficialCadenceRuleSummary);
+
+                // Raising cooldown above current MaxAge (15 -> 30) automatically raises MaxAge >= Cooldown;
+                // lowering MaxAge below Cooldown (10 < 30) is rejected/ignored.
+                vm.OfficialGroupQuietWindowMinutes = 30;
+                await vm.PendingLearningIntervalSave;
+                Assert.Equal(30, vm.OfficialGroupQuietWindowMinutes);
+                Assert.Equal(30, vm.OfficialGroupMaxAgeMinutes);
+                var raisedSnapshot = Assert.IsType<AcademicLearningSnapshot>(workflow.ReadLearningSnapshot()).Settings;
+                Assert.Equal(30, raisedSnapshot.OfficialGroupMaxAgeMinutes);
+                vm.OfficialGroupMaxAgeMinutes = 10;
+                Assert.True(vm.OfficialGroupMaxAgeMinutes >= vm.OfficialGroupQuietWindowMinutes);
+
+                // Restore 5 / 120 / 15 before verifying persistence across restart.
+                vm.OfficialGroupQuietWindowMinutes = 5;
+                await vm.PendingLearningIntervalSave;
+                vm.OfficialGroupMaxAgeMinutes = 15;
+                await vm.PendingLearningIntervalSave;
 
                 vm.NewManualRejectRuleText = "· 拼多多助力链接不要\n- 早安晚安打卡不要";
                 Assert.True(vm.AddManualRejectRuleCommand!.CanExecute(null));
@@ -339,6 +365,7 @@ public sealed class LearningSettingsViewModelTests
             using var restarted = Create();
             restarted.ApplyLearningSnapshot(saved);
             Assert.Equal(5, restarted.OfficialGroupQuietWindowMinutes);
+            Assert.Equal(120, restarted.OfficialQuietSettleSeconds);
             Assert.Equal(15, restarted.OfficialGroupMaxAgeMinutes);
             Assert.Equal(2, restarted.ManualRejectRules.Count);
         }

@@ -194,25 +194,36 @@ internal partial class AcademicDrawer
         if (live is { QuietWaitingGroups.Count: > 0 })
         {
             var totalWaiting = live.QuietWaitingGroups.Sum(group => group.MessageCount);
-            var parts = live.QuietWaitingGroups.Take(3).Select(group =>
-            {
-                var remaining = group.ReadyAtUtc - now;
-                var countdown = remaining <= TimeSpan.Zero
-                    ? "静默期已到，等待封批"
-                    : remaining.TotalMinutes >= 1
-                        ? $"约 {(int)remaining.TotalMinutes} 分 {remaining.Seconds:D2} 秒后打包"
-                        : $"约 {Math.Max(1, (int)Math.Ceiling(remaining.TotalSeconds))} 秒后打包";
-                return $"{group.GroupName} {group.MessageCount} 条（{countdown}）";
-            }).ToArray();
-            var more = live.QuietWaitingGroups.Count > 3 ? $" 等 {live.QuietWaitingGroups.Count} 个群" : "";
+            var sealedCount = live.SealedWaitingGroups.Sum(group => group.MessageCount);
             LedgerHeroDot.Fill = LedgerHeroProcessingBrush;
             if (LedgerHeroHalo is not null) LedgerHeroHalo.Tone = AcademicCardTone.LedgerProcessing;
             SetHeroDotBreathing(true);
-            LedgerHeroTitle.Text = "静默打包等待中";
-            var sealedCount = live.SealedWaitingGroups.Sum(group => group.MessageCount);
-            LedgerHeroMeta.Text = JoinLedgerStatus($"缓冲 {totalWaiting} 条新消息",
-                sealedCount > 0 ? $"已封批 {sealedCount} 条等待整理" : null);
-            LedgerHeroSubtitle.Text = JoinLedgerStatus(string.Join("；", parts) + more, live.ArchiveStatus);
+            if (live.OfficialBuffer is { MessageCount: > 0 } buffer)
+            {
+                var (_, bufferStatus, _) = ModelMonitorView.FormatOfficialBufferDisplay(buffer, now);
+                var groupSummary = string.Join("、", live.QuietWaitingGroups.Take(4)
+                    .Select(group => $"{group.GroupName} {group.MessageCount} 条")) +
+                    (live.QuietWaitingGroups.Count > 4 ? $" 等 {live.QuietWaitingGroups.Count} 个群" : "");
+                var timeSummary =
+                    $"第一条 {ModelMonitorView.FormatBeijingStamp(buffer.FirstMessageAtUtc, now)} · " +
+                    $"最早打包 {ModelMonitorView.FormatBeijingStamp(buffer.EarliestPackAtUtc, now)} · " +
+                    $"最晚打包 {ModelMonitorView.FormatBeijingStamp(buffer.LatestPackAtUtc, now)}";
+                LedgerHeroTitle.Text = "官方群缓冲区等待中";
+                LedgerHeroMeta.Text = JoinLedgerStatus(
+                    $"共 {buffer.MessageCount:N0} 条（{buffer.GroupCount:N0} 个群）· {bufferStatus}",
+                    sealedCount > 0 ? $"已封批 {sealedCount} 条等待整理" : null);
+                LedgerHeroSubtitle.Text = JoinLedgerStatus(timeSummary, JoinLedgerStatus(groupSummary, live.ArchiveStatus));
+            }
+            else
+            {
+                var groupSummary = string.Join("、", live.QuietWaitingGroups.Take(4)
+                    .Select(group => $"{group.GroupName} {group.MessageCount} 条")) +
+                    (live.QuietWaitingGroups.Count > 4 ? $" 等 {live.QuietWaitingGroups.Count} 个群" : "");
+                LedgerHeroTitle.Text = "官方群缓冲区等待中";
+                LedgerHeroMeta.Text = JoinLedgerStatus($"共 {totalWaiting:N0} 条（{live.QuietWaitingGroups.Count:N0} 个群）",
+                    sealedCount > 0 ? $"已封批 {sealedCount} 条等待整理" : null);
+                LedgerHeroSubtitle.Text = JoinLedgerStatus(groupSummary, live.ArchiveStatus);
+            }
             LedgerHeroSubtitle.Foreground = (Brush)FindResource("InkBrush");
             LedgerHeroFlushButton.Visibility = Visibility.Visible;
             LedgerHeroFlushButton.IsEnabled = !_busy;

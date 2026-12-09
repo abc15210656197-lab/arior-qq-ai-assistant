@@ -18,7 +18,7 @@ public partial class AcademicReadingRulesView : UserControl
     private const int MemberLimit = 256;
     private static readonly ReadingModeChoice[] Modes =
     [
-        new(AcademicReadingMode.Official, "立即读取", "有新通知时按立即读取频率整理，可作为正式通知来源。"),
+        new(AcademicReadingMode.Official, "立即读取", "有新通知时进入官方群共用缓冲区，等群安静后一起整理，可作为正式通知来源。"),
         new(AcademicReadingMode.Community, "定时整理", "按定时整理频率读取，单独来源会标为未获官方确认。"),
         new(AcademicReadingMode.Excluded, "跳过", "这个规则组的群聊不参与通知整理。")
     ];

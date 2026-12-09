@@ -320,6 +320,19 @@
               </DockPanel>
               <TextBlock x:Name="QueueDetailText" FontSize="11.5" Foreground="{StaticResource RailMuted}"
                          TextWrapping="Wrap" LineHeight="18"/>
+              <Border x:Name="OfficialBufferCard" Visibility="Collapsed"
+                      Background="{StaticResource RailCardBg}" BorderBrush="{StaticResource RailGoldLine}"
+                      BorderThickness="1" CornerRadius="6" Padding="10,8" Margin="0,4,0,6">
+                <StackPanel>
+                  <TextBlock x:Name="BufferHeadlineText" FontSize="11.5" FontWeight="SemiBold"
+                             Foreground="{StaticResource RailInk}" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="BufferStatusText" FontSize="11.5" Foreground="{StaticResource RailGold}"
+                             Margin="0,3,0,0" TextWrapping="Wrap"/>
+                  <TextBlock x:Name="BufferTimesText" FontSize="11" Foreground="{StaticResource RailMuted}"
+                             Margin="0,4,0,0" LineHeight="17" TextWrapping="Wrap"
+                             Typography.NumeralAlignment="Tabular"/>
+                </StackPanel>
+              </Border>
               <ItemsControl x:Name="QuietQueueList" AutomationProperties.Name="正在缓冲的群聊">
                 <ItemsControl.ItemTemplate>
                   <DataTemplate>

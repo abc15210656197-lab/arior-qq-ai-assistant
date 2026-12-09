@@ -41,6 +41,17 @@ public sealed record AcademicQuietWaitingGroup(
 
 public sealed record AcademicSealedWaitingGroup(string GroupId, string GroupName, int MessageCount);
 
+public sealed record AcademicOfficialBufferState(
+    int MessageCount,
+    int GroupCount,
+    DateTimeOffset FirstMessageAtUtc,
+    DateTimeOffset LastMessageAtUtc,
+    DateTimeOffset EarliestPackAtUtc,
+    DateTimeOffset LatestPackAtUtc,
+    DateTimeOffset ExpectedPackAtUtc,
+    int QuietSettleSeconds,
+    bool IsDeferred = false);
+
 public sealed record AcademicProcessingLiveMessage(
     string MessageId,
     string GroupId,
@@ -65,6 +76,7 @@ public sealed record AcademicProcessingLiveState(
     public int ActiveMessageTotalCount { get; init; }
     public IReadOnlyList<AcademicProcessingLiveMessage> QuietWaitingMessages { get; init; } = [];
     public IReadOnlyList<AcademicSealedWaitingGroup> SealedWaitingGroups { get; init; } = [];
+    public AcademicOfficialBufferState? OfficialBuffer { get; init; }
     public int RetryWaitingCount { get; init; }
     public DateTimeOffset? NextRetryUtc { get; init; }
     public IReadOnlyList<string> QueuedMessageIds { get; init; } = [];

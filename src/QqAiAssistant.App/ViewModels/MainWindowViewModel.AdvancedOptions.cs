@@ -106,15 +106,13 @@ public sealed class AdvancedOptionRow : ObservableObject
 
 public sealed partial class MainWindowViewModel
 {
-    private enum AdvancedOptionGroup { Strategy, Cadence, Chat }
+    private enum AdvancedOptionGroup { Strategy, Chat }
 
     private AcademicAdvancedOptions _advancedOptions = AcademicAdvancedOptions.Default;
     private IReadOnlyList<AdvancedOptionSection>? _advancedOptionSections;
-    private AdvancedOptionRow? _cadenceAdvancedOptionRow;
     private IReadOnlyList<AdvancedOptionRow>? _chatAdvancedOptionRows;
     private Dictionary<AdvancedOptionRow, AdvancedOptionGroup>? _advancedOptionGroups;
     private string _advancedOptionsSaveStatus = string.Empty;
-    private string _cadenceOptionsSaveStatus = string.Empty;
     private string _chatOptionsSaveStatus = string.Empty;
     private Task _advancedOptionsSave = Task.CompletedTask;
     private AsyncRelayCommand? _restoreAdvancedDefaultsCommand;
@@ -126,16 +124,6 @@ public sealed partial class MainWindowViewModel
         {
             EnsureAdvancedOptionRows();
             return _advancedOptionSections!;
-        }
-    }
-
-    /// <summary>Official quiet-window vs interval rule, shown under 群组规则 → 整理引擎与节奏.</summary>
-    public AdvancedOptionRow CadenceAdvancedOptionRow
-    {
-        get
-        {
-            EnsureAdvancedOptionRows();
-            return _cadenceAdvancedOptionRow!;
         }
     }
 
@@ -153,12 +141,6 @@ public sealed partial class MainWindowViewModel
     {
         get => _advancedOptionsSaveStatus;
         private set => SetProperty(ref _advancedOptionsSaveStatus, value);
-    }
-
-    public string CadenceOptionsSaveStatus
-    {
-        get => _cadenceOptionsSaveStatus;
-        private set => SetProperty(ref _cadenceOptionsSaveStatus, value);
     }
 
     public string ChatOptionsSaveStatus
@@ -255,7 +237,6 @@ public sealed partial class MainWindowViewModel
     {
         switch (group)
         {
-            case AdvancedOptionGroup.Cadence: CadenceOptionsSaveStatus = status; break;
             case AdvancedOptionGroup.Chat: ChatOptionsSaveStatus = status; break;
             default: AdvancedOptionsSaveStatus = status; break;
         }
@@ -380,14 +361,6 @@ public sealed partial class MainWindowViewModel
             ])
         ];
 
-        var cadenceRow = AdvancedOptionRows.Row("开启静默窗口时，“整理间隔”是否同时生效",
-            "静默窗口：群里安静一段时间后再整理。整理间隔：一轮整理结束后，至少隔多久再开始下一轮。",
-            options => options.OfficialCadence, (options, value) => options with { OfficialCadence = value },
-            (AcademicOfficialCadence.QuietWindowOnly, "只按静默窗口",
-                "群里安静下来就整理，不再另等整理间隔，两个计时不叠加。"),
-            (AcademicOfficialCadence.Both, "两个都生效",
-                "群里安静下来之后，还要等距上一轮整理结束满一个整理间隔。"));
-
         AdvancedOptionRow[] chatRows =
         [
             AdvancedOptionRows.Row("识别记录请求",
@@ -424,12 +397,10 @@ public sealed partial class MainWindowViewModel
         }
 
         Register(strategySections.SelectMany(section => section.Rows), AdvancedOptionGroup.Strategy);
-        Register([cadenceRow], AdvancedOptionGroup.Cadence);
         Register(chatRows, AdvancedOptionGroup.Chat);
 
         _advancedOptionGroups = groups;
         _advancedOptionSections = strategySections;
-        _cadenceAdvancedOptionRow = cadenceRow;
         _chatAdvancedOptionRows = chatRows;
     }
 }

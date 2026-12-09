@@ -2,7 +2,7 @@ using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
-internal enum AcademicLearningInterval { OfficialSummary, CommunitySummary, ReviewLearning, OfficialQuietWindow, OfficialQuietMaxAge }
+internal enum AcademicLearningInterval { OfficialSummary, CommunitySummary, ReviewLearning, OfficialQuietWindow, OfficialQuietMaxAge, OfficialQuietSettle }
 
 internal sealed record AcademicManualRejectRule(string Id, string Text, DateTimeOffset CreatedAtUtc);
 
@@ -10,15 +10,21 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
     bool LearnFromFeedback = true, bool UseLearnedMemory = true, string ModelId = "gpt-6-astra",
     string ReasoningEffort = "high")
 {
-    // Debounce each group's new messages by exactly this configured interval; max age remains a separate cap.
+    // Shared official buffer cadence: cooldown from first message, quiet settle after last message, and max span cap.
     internal const int DefaultOfficialGroupQuietWindowMinutes = 10;
+    internal const int DefaultOfficialQuietSettleSeconds = 60;
     internal const int MaximumOfficialGroupQuietWindowMinutes = 60;
     internal const int DefaultOfficialGroupMaxAgeMinutes = 20;
     internal const int MinimumOfficialGroupMaxAgeMinutes = 1;
     internal const int MaximumOfficialGroupMaxAgeMinutes = 60;
 
+    internal static readonly int[] OfficialCooldownMinuteChoices = [5, 10, 15, 20, 30];
+    internal static readonly int[] OfficialQuietSettleSecondChoices = [30, 60, 120, 180, 300];
+    internal static readonly int[] OfficialMaxSpanMinuteChoices = [5, 10, 15, 20, 30, 45, 60];
+
     public int OfficialSummaryDelayMinutes { get; init; }
     public int OfficialGroupQuietWindowMinutes { get; init; } = DefaultOfficialGroupQuietWindowMinutes;
+    public int OfficialQuietSettleSeconds { get; init; } = DefaultOfficialQuietSettleSeconds;
     public int OfficialGroupMaxAgeMinutes { get; init; } = DefaultOfficialGroupMaxAgeMinutes;
     public int CommunitySummaryIntervalMinutes { get; init; } = 180;
     public int LearningIntervalMinutes { get; init; }
@@ -37,13 +43,49 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
         OfficialGroupMaxAgeMinutes = OfficialGroupMaxAgeMinutes == 10 ? DefaultOfficialGroupMaxAgeMinutes : OfficialGroupMaxAgeMinutes
     };
 
-    internal AcademicLearningSettings WithInterval(AcademicLearningInterval interval, int minutes) => interval switch
+    /// <summary>
+    /// Maps saved official cadence settings onto the supported shared-buffer choices, falling back to defaults for
+    /// unknown/retired values and ensuring max span is never shorter than cooldown.
+    /// </summary>
+    internal AcademicLearningSettings NormalizeOfficialCadence()
     {
-        AcademicLearningInterval.OfficialSummary => this with { OfficialSummaryDelayMinutes = minutes },
-        AcademicLearningInterval.OfficialQuietWindow => this with { OfficialGroupQuietWindowMinutes = minutes },
-        AcademicLearningInterval.OfficialQuietMaxAge => this with { OfficialGroupMaxAgeMinutes = minutes },
-        AcademicLearningInterval.CommunitySummary => this with { CommunitySummaryIntervalMinutes = minutes },
-        AcademicLearningInterval.ReviewLearning => this with { LearningIntervalMinutes = minutes },
+        var cooldown = Array.IndexOf(OfficialCooldownMinuteChoices, OfficialGroupQuietWindowMinutes) >= 0
+            ? OfficialGroupQuietWindowMinutes : DefaultOfficialGroupQuietWindowMinutes;
+        var settle = Array.IndexOf(OfficialQuietSettleSecondChoices, OfficialQuietSettleSeconds) >= 0
+            ? OfficialQuietSettleSeconds : DefaultOfficialQuietSettleSeconds;
+        var maxSpan = Array.IndexOf(OfficialMaxSpanMinuteChoices, OfficialGroupMaxAgeMinutes) >= 0
+            ? OfficialGroupMaxAgeMinutes : DefaultOfficialGroupMaxAgeMinutes;
+        if (maxSpan < cooldown)
+        {
+            var target = Math.Max(DefaultOfficialGroupMaxAgeMinutes, cooldown);
+            maxSpan = OfficialMaxSpanMinuteChoices.FirstOrDefault(choice => choice >= target, MaximumOfficialGroupMaxAgeMinutes);
+        }
+        return OfficialGroupQuietWindowMinutes == cooldown &&
+            OfficialQuietSettleSeconds == settle &&
+            OfficialGroupMaxAgeMinutes == maxSpan
+            ? this
+            : this with
+            {
+                OfficialGroupQuietWindowMinutes = cooldown,
+                OfficialQuietSettleSeconds = settle,
+                OfficialGroupMaxAgeMinutes = maxSpan
+            };
+    }
+
+    internal AcademicLearningSettings WithInterval(AcademicLearningInterval interval, int value) => interval switch
+    {
+        AcademicLearningInterval.OfficialSummary => this with { OfficialSummaryDelayMinutes = value },
+        AcademicLearningInterval.OfficialQuietWindow => this with
+        {
+            OfficialGroupQuietWindowMinutes = value,
+            OfficialGroupMaxAgeMinutes = OfficialGroupMaxAgeMinutes < value
+                ? OfficialMaxSpanMinuteChoices.FirstOrDefault(choice => choice >= value, value)
+                : OfficialGroupMaxAgeMinutes
+        },
+        AcademicLearningInterval.OfficialQuietSettle => this with { OfficialQuietSettleSeconds = value },
+        AcademicLearningInterval.OfficialQuietMaxAge => this with { OfficialGroupMaxAgeMinutes = value },
+        AcademicLearningInterval.CommunitySummary => this with { CommunitySummaryIntervalMinutes = value },
+        AcademicLearningInterval.ReviewLearning => this with { LearningIntervalMinutes = value },
         _ => throw new ArgumentOutOfRangeException(nameof(interval))
     };
 }

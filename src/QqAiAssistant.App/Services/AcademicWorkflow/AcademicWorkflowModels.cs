@@ -563,7 +563,10 @@ internal sealed record AcademicOfficialQueue(
     IReadOnlyList<AcademicJob> QuietJobs,
     IReadOnlyList<AcademicSealedWaitingGroup> SealedGroups,
     int RetryWaitingCount,
-    DateTimeOffset? NextRetryUtc);
+    DateTimeOffset? NextRetryUtc)
+{
+    public AcademicOfficialBufferState? OfficialBuffer { get; init; }
+}
 
 public sealed record AcademicWorkflowSnapshot(bool Enabled, DateTimeOffset? EnabledAtUtc, IReadOnlyList<string> GroupIds,
     IReadOnlyList<AcademicItem> Items, int Pending, int PreviewPending, bool PreviewConfirmed, bool PreviewSeeded,

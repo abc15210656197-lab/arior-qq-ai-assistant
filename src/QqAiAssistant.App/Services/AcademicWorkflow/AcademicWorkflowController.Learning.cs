@@ -61,6 +61,7 @@ internal sealed partial class AcademicWorkflowController
             previous.SummaryReasoningEffort != settings.SummaryReasoningEffort ||
             previous.OfficialSummaryDelayMinutes != settings.OfficialSummaryDelayMinutes ||
             previous.OfficialGroupQuietWindowMinutes != settings.OfficialGroupQuietWindowMinutes ||
+            previous.OfficialQuietSettleSeconds != settings.OfficialQuietSettleSeconds ||
             previous.OfficialGroupMaxAgeMinutes != settings.OfficialGroupMaxAgeMinutes ||
             previous.CommunitySummaryIntervalMinutes != settings.CommunitySummaryIntervalMinutes)
         {

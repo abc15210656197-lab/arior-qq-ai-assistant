@@ -130,7 +130,8 @@ internal sealed partial class AcademicWorkflowController
                 var now = _clock.GetUtcNow();
                 queue = store.AdvanceOfficialQuietWindow(now, AcademicNoticeExtractor.MaximumBatchSize,
                     allowed.Keys.ToHashSet(StringComparer.Ordinal), _refreshRequested,
-                    archiveRefreshPending, _manualQuietFlushes, _session.GetActiveStartupBackfillGroups());
+                    archiveRefreshPending, _manualQuietFlushes, _session.GetActiveStartupBackfillGroups(),
+                    _session.IsStartupBackfillRunning);
                 _manualQuietFlushes.Clear();
 
                 var wake = new[] { queue.NextQuietWakeUtc, queue.NextRetryUtc, store.ReadAcademicServiceHoldUtc(now) }.Min();
@@ -142,6 +143,7 @@ internal sealed partial class AcademicWorkflowController
                 waitingSources = previewJobs.Select(job => job.Source).ToArray();
                 newPreviews = !_quietWaitingSources.SequenceEqual(waitingSources);
                 changed = admittedIds.Length > 0 || newPreviews ||
+                    _quietQueue.OfficialBuffer != queue.OfficialBuffer ||
                     !_quietQueue.QuietGroups.SequenceEqual(queue.QuietGroups) ||
                     !_quietQueue.SealedGroups.SequenceEqual(queue.SealedGroups) ||
                     _quietQueue.RetryWaitingCount != queue.RetryWaitingCount || _quietQueue.NextRetryUtc != queue.NextRetryUtc;
