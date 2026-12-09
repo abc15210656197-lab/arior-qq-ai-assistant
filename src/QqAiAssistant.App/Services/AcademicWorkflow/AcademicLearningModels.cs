@@ -2,7 +2,7 @@ using QqAiAssistant.App.Services.LocalAi;
 
 namespace QqAiAssistant.App.Services.AcademicWorkflow;
 
-internal enum AcademicLearningInterval { OfficialSummary, CommunitySummary, ReviewLearning, OfficialQuietWindow, OfficialQuietMaxAge, OfficialQuietSettle }
+internal enum AcademicLearningInterval { CommunitySummary, ReviewLearning, OfficialQuietWindow, OfficialQuietMaxAge, OfficialQuietSettle }
 
 internal sealed record AcademicManualRejectRule(string Id, string Text, DateTimeOffset CreatedAtUtc);
 
@@ -22,7 +22,6 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
     internal static readonly int[] OfficialQuietSettleSecondChoices = [30, 60, 120, 180, 300];
     internal static readonly int[] OfficialMaxSpanMinuteChoices = [5, 10, 15, 20, 30, 45, 60];
 
-    public int OfficialSummaryDelayMinutes { get; init; }
     public int OfficialGroupQuietWindowMinutes { get; init; } = DefaultOfficialGroupQuietWindowMinutes;
     public int OfficialQuietSettleSeconds { get; init; } = DefaultOfficialQuietSettleSeconds;
     public int OfficialGroupMaxAgeMinutes { get; init; } = DefaultOfficialGroupMaxAgeMinutes;
@@ -44,6 +43,20 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
     };
 
     /// <summary>
+    /// Resolves a max-span candidate onto the supported choices (falling back to the 20-minute default for unknown values)
+    /// and ensures it is never shorter than the given cooldown by picking the first supported choice >= cooldown.
+    /// </summary>
+    internal static int ResolveOfficialMaxSpanMinutes(int maxSpanMinutes, int cooldownMinutes)
+    {
+        var resolved = Array.IndexOf(OfficialMaxSpanMinuteChoices, maxSpanMinutes) >= 0
+            ? maxSpanMinutes
+            : DefaultOfficialGroupMaxAgeMinutes;
+        return resolved < cooldownMinutes
+            ? OfficialMaxSpanMinuteChoices.FirstOrDefault(choice => choice >= cooldownMinutes, MaximumOfficialGroupMaxAgeMinutes)
+            : resolved;
+    }
+
+    /// <summary>
     /// Maps saved official cadence settings onto the supported shared-buffer choices, falling back to defaults for
     /// unknown/retired values and ensuring max span is never shorter than cooldown.
     /// </summary>
@@ -53,13 +66,7 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
             ? OfficialGroupQuietWindowMinutes : DefaultOfficialGroupQuietWindowMinutes;
         var settle = Array.IndexOf(OfficialQuietSettleSecondChoices, OfficialQuietSettleSeconds) >= 0
             ? OfficialQuietSettleSeconds : DefaultOfficialQuietSettleSeconds;
-        var maxSpan = Array.IndexOf(OfficialMaxSpanMinuteChoices, OfficialGroupMaxAgeMinutes) >= 0
-            ? OfficialGroupMaxAgeMinutes : DefaultOfficialGroupMaxAgeMinutes;
-        if (maxSpan < cooldown)
-        {
-            var target = Math.Max(DefaultOfficialGroupMaxAgeMinutes, cooldown);
-            maxSpan = OfficialMaxSpanMinuteChoices.FirstOrDefault(choice => choice >= target, MaximumOfficialGroupMaxAgeMinutes);
-        }
+        var maxSpan = ResolveOfficialMaxSpanMinutes(OfficialGroupMaxAgeMinutes, cooldown);
         return OfficialGroupQuietWindowMinutes == cooldown &&
             OfficialQuietSettleSeconds == settle &&
             OfficialGroupMaxAgeMinutes == maxSpan
@@ -74,13 +81,10 @@ internal sealed record AcademicLearningSettings(bool Enabled = true, bool LearnF
 
     internal AcademicLearningSettings WithInterval(AcademicLearningInterval interval, int value) => interval switch
     {
-        AcademicLearningInterval.OfficialSummary => this with { OfficialSummaryDelayMinutes = value },
         AcademicLearningInterval.OfficialQuietWindow => this with
         {
             OfficialGroupQuietWindowMinutes = value,
-            OfficialGroupMaxAgeMinutes = OfficialGroupMaxAgeMinutes < value
-                ? OfficialMaxSpanMinuteChoices.FirstOrDefault(choice => choice >= value, value)
-                : OfficialGroupMaxAgeMinutes
+            OfficialGroupMaxAgeMinutes = ResolveOfficialMaxSpanMinutes(OfficialGroupMaxAgeMinutes, value)
         },
         AcademicLearningInterval.OfficialQuietSettle => this with { OfficialQuietSettleSeconds = value },
         AcademicLearningInterval.OfficialQuietMaxAge => this with { OfficialGroupMaxAgeMinutes = value },

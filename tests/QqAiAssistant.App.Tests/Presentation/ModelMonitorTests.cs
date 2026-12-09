@@ -58,6 +58,11 @@ public sealed class ModelMonitorTests
     [Fact]
     public void OfficialBufferDisplay_formats_all_states_and_Beijing_timestamps()
     {
+        Assert.Equal("待处理 0 条", ModelMonitorView.FormatQueueCountLabel(0, 0));
+        Assert.Equal("待处理 2 条", ModelMonitorView.FormatQueueCountLabel(2, 0));
+        Assert.Equal("待处理 5 条（均在缓冲）", ModelMonitorView.FormatQueueCountLabel(5, 5));
+        Assert.Equal("待处理 7 条（含缓冲 5）", ModelMonitorView.FormatQueueCountLabel(7, 5));
+
         var now = new DateTimeOffset(2026, 11, 28, 4, 24, 0, TimeSpan.Zero); // 12:24 Beijing
         var first = now.AddMinutes(-5); // 12:19
         var earliest = first.AddMinutes(10); // 12:29
@@ -69,19 +74,26 @@ public sealed class ModelMonitorTests
         Assert.Equal("当前状态：冷静期中", s1);
         Assert.Contains("第一条到达：12:19", t1, StringComparison.Ordinal);
         Assert.Contains("最早打包：12:29（冷静期到点）", t1, StringComparison.Ordinal);
+        Assert.Contains("预计打包：12:29:00（再有人发会顺延，最晚 12:39）", t1, StringComparison.Ordinal);
         Assert.Contains("最晚打包：12:39（最长跨度）", t1, StringComparison.Ordinal);
 
         var waitingSettle = cooling with { LastMessageAtUtc = earliest.AddSeconds(-20), ExpectedPackAtUtc = earliest.AddSeconds(40) };
-        var (_, s2, _) = ModelMonitorView.FormatOfficialBufferDisplay(waitingSettle, earliest.AddSeconds(5));
+        var (_, s2, t2) = ModelMonitorView.FormatOfficialBufferDisplay(waitingSettle, earliest.AddSeconds(5));
         Assert.Equal("当前状态：有人还在发，等安静 1 分钟", s2);
+        Assert.Contains("预计打包：12:29:40（再有人发会顺延，最晚 12:39）", t2, StringComparison.Ordinal);
+
+        var cappedAtMaxSpan = waitingSettle with { ExpectedPackAtUtc = latest };
+        var (_, _, tCap) = ModelMonitorView.FormatOfficialBufferDisplay(cappedAtMaxSpan, earliest.AddSeconds(5));
+        Assert.Contains("预计打包：12:39:00（已达最长跨度，不再顺延）", tCap, StringComparison.Ordinal);
 
         var packingSoon = waitingSettle with { ExpectedPackAtUtc = earliest };
         var (_, s3, _) = ModelMonitorView.FormatOfficialBufferDisplay(packingSoon, earliest);
         Assert.Equal("当前状态：即将打包", s3);
 
         var deferred = cooling with { IsDeferred = true };
-        var (_, s4, _) = ModelMonitorView.FormatOfficialBufferDisplay(deferred, earliest);
+        var (_, s4, t4) = ModelMonitorView.FormatOfficialBufferDisplay(deferred, earliest);
         Assert.Equal("当前状态：启动补查中，完成后打包", s4);
+        Assert.Contains("预计打包：待启动补查完成", t4, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -949,13 +961,42 @@ public sealed class ModelMonitorTests
             })).GetAwaiter().GetResult();
             Assert.True(WaitForMonitorState(() => bufferCard.Visibility == Visibility.Visible
                 && headlineText.Text == "缓冲区共 5 条 · 来自 2 个群"));
+            Assert.Equal("待处理 7 条（含缓冲 5）", queue.Text);
             Assert.Equal("当前状态：冷静期中", statusText.Text);
             Assert.Contains("第一条到达：", timesText.Text, StringComparison.Ordinal);
             Assert.Contains("最早打包：", timesText.Text, StringComparison.Ordinal);
+            Assert.Contains("预计打包：", timesText.Text, StringComparison.Ordinal);
             Assert.Contains("最晚打包：", timesText.Text, StringComparison.Ordinal);
             var rows = quietList.ItemsSource!.Cast<object>().ToArray();
             Assert.Equal(2, rows.Length);
             Assert.DoesNotContain(rows, row => row.ToString()!.Contains("封批", StringComparison.Ordinal));
+
+            // When all pending items are inside the buffer, QueueCountText avoids duplicating the count.
+            var shiftedExpected = buffer.ExpectedPackAtUtc.AddSeconds(45);
+            Task.Run(() => source.PublishSnapshot(initial with
+            {
+                Workflow = workflow with { Pending = 5 },
+                ProcessingLiveState = live with
+                {
+                    PendingCount = 5,
+                    OfficialBuffer = buffer with { ExpectedPackAtUtc = shiftedExpected }
+                }
+            })).GetAwaiter().GetResult();
+            Assert.True(WaitForMonitorState(() => queue.Text == "待处理 5 条（均在缓冲）"
+                && timesText.Text.Contains(ModelMonitorView.FormatBeijingStamp(shiftedExpected, nowUtc, includeSeconds: true), StringComparison.Ordinal)));
+
+            // Startup backfill hold state updates both status and expected-time display immediately.
+            Task.Run(() => source.PublishSnapshot(initial with
+            {
+                Workflow = workflow with { Pending = 5 },
+                ProcessingLiveState = live with
+                {
+                    PendingCount = 5,
+                    OfficialBuffer = buffer with { IsDeferred = true }
+                }
+            })).GetAwaiter().GetResult();
+            Assert.True(WaitForMonitorState(() => statusText.Text == "当前状态：启动补查中，完成后打包"
+                && timesText.Text.Contains("预计打包：待启动补查完成", StringComparison.Ordinal)));
 
             Task.Run(() => source.PublishSnapshot(initial with
             {

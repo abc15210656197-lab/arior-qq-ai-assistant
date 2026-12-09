@@ -35,8 +35,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     private bool _disposed;
     private volatile bool _modelPrepared;
     private string? _preparedSummaryModel;
-    private DateTimeOffset _officialNextSummaryUtc;
-    private bool _officialSummaryCycleActive;
     private long _quietWindowRevision;
     private string? _activeRunGroupName;
     private string? _activeRunStage;
@@ -131,8 +129,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 _resummaryBlocked = false;
                 _refreshRequested = false;
                 _refreshRequestVersion++;
-                _officialNextSummaryUtc = default;
-                _officialSummaryCycleActive = false;
             }
             _readingCandidates = readingCandidates.ToArray();
             _ignoredReadingGroups = ignoredReadingGroups.ToHashSet(StringComparer.Ordinal);
@@ -178,8 +174,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 workflow.Failed > 0 ? $"有 {workflow.Failed:N0} 条通知多次处理未完成，可手动重试。" :
                 _quietQueue.OfficialBuffer is { } buffer ?
                     $"官方群缓冲区已有 {buffer.MessageCount:N0} 条新消息（{buffer.GroupCount:N0} 个群），等待群安静后一起整理。" :
-                _quietQueue.QuietGroups.Count > 0 ?
-                    $"已收到 {_quietQueue.QuietGroups.Sum(group => group.MessageCount):N0} 条新消息，等待群静默后打包整理。" :
                 workflow.Pending > 0 ? $"还有 {workflow.Pending:N0} 条通知待处理。" :
                 !availableGroups.Overlaps(workflow.GroupIds.Concat(workflow.CommunityGroupIds)) ?
                     "当前没有已授权且可读取的学业群。" :
@@ -341,7 +335,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         _modelPrepared = false;
         _resummaryBlocked = false;
         ClearFailureHold();
-        _officialNextSummaryUtc = default;
         var now = DateTimeOffset.UtcNow;
         if (store.QueueAllFailedCommunityRetries(now) > 0) SignalCommunity();
         store.RetryPending(now);
@@ -365,8 +358,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         var now = DateTimeOffset.UtcNow;
         _modelPrepared = false;
         _resummaryBlocked = false;
-        _officialNextSummaryUtc = default;
-        _officialSummaryCycleActive = false;
         ClearFailureHold();
         store.StartArchiveRefresh(snapshot.AuthorizationVersion, now);
         store.StartResummary(snapshot.AuthorizationVersion, force: true);
@@ -394,8 +385,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     {
         _refreshRequested = false;
         _communityRefreshRequested = false;
-        _officialNextSummaryUtc = default;
-        _officialSummaryCycleActive = false;
         ResetQuietWindow();
         ClearFailureHold();
         store.ClearPendingQueue();
@@ -917,8 +906,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 return true;
             }
             var learningSettings = store.ReadLearningSnapshot().Settings;
-            var quietMinutes = learningSettings.OfficialGroupQuietWindowMinutes;
-            // Official groups use the unified shared-buffer cadence ("等群安静再整理") without stacking OfficialSummaryDelayMinutes.
             bool wasRefreshRequested;
             lock (_gate)
             {
@@ -938,14 +925,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             }
             if (jobs.Count == 0)
             {
-                lock (_gate)
-                {
-                    if (_officialSummaryCycleActive && !archiveRefreshPending)
-                    {
-                        _officialSummaryCycleActive = false;
-                        _officialNextSummaryUtc = default;
-                    }
-                }
                 if (archiveRefreshPending) return true;
                 var more = !memory.Unavailable && await ResummarizeAsync(store, account, allowed, snapshot, token,
                     memory.Text, selectedProvider, wasRefreshRequested);
@@ -988,7 +967,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             {
                 var firstVerification = VerificationOptionsFor(first.Source);
                 var firstChecks = ReadingOptionsFor(first.Source).Checks ?? AcademicRuleChecks.From(learningSettings.Advanced);
-                batch = SelectOfficialDispatch(jobs, quietMinutes > 0, source =>
+                batch = SelectOfficialDispatch(jobs, source =>
                     firstVerification.VerifyWithProgram && !HasCustomInstructions(first.Source) && !HasCustomInstructions(source) &&
                     VerificationOptionsFor(source) == firstVerification &&
                     Equals(ReadingOptionsFor(source).Checks ?? AcademicRuleChecks.From(learningSettings.Advanced), firstChecks));
@@ -996,11 +975,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
             bool HasCustomInstructions(AcademicSource source) =>
                 _readingRulesByGroup.GetValueOrDefault(source.GroupId) is { Instructions.Length: > 0 };
-            if (!first.IsPreview)
-            {
-                lock (_gate)
-                    _officialSummaryCycleActive = true;
-            }
             var notices = new List<AcademicNotice>();
             var anchors = new List<CanonicalMessage?>();
             var selected = new List<AcademicJob>();
@@ -1064,8 +1038,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                 : selected.Any(job => job.ReplacesEarlierResults) ? "手动重跑批次"
                 : first.ManuallyFlushedQuietBatch ? "手动立即整理"
                 : wasRefreshRequested ? "全面刷新"
-                : quietMinutes > 0 ? "新消息静默封批"
-                : "新消息到达";
+                : "新消息静默封批";
             using var monitorTrigger = ModelActivityHub.PushTriggerReason(ModelPlanetKind.Academic, triggerReason);
             SetBusy(true, batchGroupName, $"准备本批 {notices.Count} 条通知的上下文和附件…", batchStartedUtc, notices);
             try
@@ -1301,14 +1274,14 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
     }
 
     internal static IReadOnlyList<AcademicJob> SelectOfficialDispatch(IReadOnlyList<AcademicJob> dueJobs,
-        bool quietWindowEnabled, Func<AcademicSource, bool> compatible)
+        Func<AcademicSource, bool> compatible)
     {
         if (dueJobs.Count == 0) return [];
         var first = dueJobs[0];
         // An individual re-read should not delay other jobs or consume their attempts if it fails again.
         if (first.Attempts > 0 || first.ManualRetryGranted) return [first];
         var eligible = dueJobs.Where(job => job.Attempts == 0 && !job.ManualRetryGranted && job.IsPreview == first.IsPreview);
-        if (first.IsPreview || first.ReplacesEarlierResults || (quietWindowEnabled && first.QuietBatchId is null))
+        if (first.IsPreview || first.ReplacesEarlierResults || first.QuietBatchId is null)
             return eligible.Where(job => job.Source.GroupId == first.Source.GroupId && job.QuietBatchId == first.QuietBatchId).ToArray();
         if (first.ManuallyFlushedQuietBatch)
             return eligible.Where(job => job.ManuallyFlushedQuietBatch && job.QuietBatchId == first.QuietBatchId &&
@@ -1317,7 +1290,7 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
         // Combine all due natural sealed official groups that share compatible verification/instructions,
         // preserving the strict wave -> group -> chronological order produced by EvaluateOfficialQueue.
         return eligible.Where(job => !job.ManuallyFlushedQuietBatch && !job.ReplacesEarlierResults &&
-            (!quietWindowEnabled || job.QuietBatchId is not null) &&
+            job.QuietBatchId is not null &&
             (job.Source.GroupId == first.Source.GroupId || compatible(job.Source))).ToArray();
     }
 
@@ -1465,7 +1438,6 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             var queued = store.ReenqueueOfficialMessagesForRetry(run.GroupId, run.GroupName, messages, DateTimeOffset.UtcNow, replace,
                 failedRun: run.Status != AcademicProcessingRunStatus.Succeeded || run.Entries.Any(entry => entry.Outcome == AcademicProcessingEntryOutcome.Failed));
             if (queued == 0) return;
-            _officialNextSummaryUtc = default;
             ClearFailureHold();
             return;
         }

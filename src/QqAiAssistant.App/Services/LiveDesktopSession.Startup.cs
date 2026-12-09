@@ -16,7 +16,11 @@ public sealed partial class LiveDesktopSession : IStartupInboxPreparationSession
 
     internal bool IsStartupBackfillRunning => Volatile.Read(ref _activeStartupBackfillRuns) > 0;
 
-    internal void BeginStartupBackfillRun() => Interlocked.Increment(ref _activeStartupBackfillRuns);
+    internal void BeginStartupBackfillRun()
+    {
+        if (Interlocked.Increment(ref _activeStartupBackfillRuns) == 1)
+            AcademicMessageArchived?.Invoke();
+    }
 
     internal void EndStartupBackfillRun()
     {

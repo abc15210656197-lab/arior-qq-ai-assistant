@@ -118,13 +118,11 @@ public sealed class AcademicQuietWindowTenMinuteTests
         store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietWindow, quiet);
         store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietMaxAge, 30);
         store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietSettle, 30);
-        store.SaveLearningInterval(AcademicLearningInterval.OfficialSummary, 5);
         store.SaveLearningInterval(AcademicLearningInterval.CommunitySummary, 60);
         var saved = fixture.Open().ReadLearningSnapshot().Settings;
         Assert.Equal(quiet, saved.OfficialGroupQuietWindowMinutes);
         Assert.Equal(30, saved.OfficialQuietSettleSeconds);
         Assert.Equal(30, saved.OfficialGroupMaxAgeMinutes);
-        Assert.Equal(5, saved.OfficialSummaryDelayMinutes);
         Assert.Equal(60, saved.CommunitySummaryIntervalMinutes);
     }
 
@@ -159,10 +157,30 @@ public sealed class AcademicQuietWindowTenMinuteTests
         Assert.Equal(20, maxBelowCooldown.OfficialGroupQuietWindowMinutes);
         Assert.Equal(180, maxBelowCooldown.OfficialQuietSettleSeconds);
         Assert.Equal(20, maxBelowCooldown.OfficialGroupMaxAgeMinutes);
+
+        // Unified max-span raise rule: both load normalization and interval editing pick the first choice >= cooldown,
+        // and unknown max-span values fall back to default 20 min before raising if cooldown > 20.
+        var normalized15From10 = new AcademicLearningSettings
+        {
+            OfficialGroupQuietWindowMinutes = 15,
+            OfficialQuietSettleSeconds = 60,
+            OfficialGroupMaxAgeMinutes = 10
+        }.NormalizeOfficialCadence();
+        var edited15From10 = new AcademicLearningSettings
+        {
+            OfficialGroupQuietWindowMinutes = 5,
+            OfficialQuietSettleSeconds = 60,
+            OfficialGroupMaxAgeMinutes = 10
+        }.WithInterval(AcademicLearningInterval.OfficialQuietWindow, 15);
+        Assert.Equal(15, normalized15From10.OfficialGroupMaxAgeMinutes);
+        Assert.Equal(normalized15From10.OfficialGroupMaxAgeMinutes, edited15From10.OfficialGroupMaxAgeMinutes);
+
+        Assert.Equal(20, AcademicLearningSettings.ResolveOfficialMaxSpanMinutes(99, 15));
+        Assert.Equal(30, AcademicLearningSettings.ResolveOfficialMaxSpanMinutes(99, 30));
     }
 
     [Fact]
-    public void ExistingMaxAgeCapAndExplicitFlushStillWork()
+    public void MaxAgeCapAndBypassQuietWindowStillWork()
     {
         using var fixture = new Fixture();
         var store = fixture.Open();
@@ -285,7 +303,7 @@ public sealed class AcademicQuietWindowTenMinuteTests
         Assert.Equal(new string?[] { "next1", "next1", "first", "first" },
             allReady.OrderBy(job => job.Attempts).ThenBy(job => job.Source.MessageId, StringComparer.Ordinal)
                 .Select(job => job.QuietBatchId).ToArray());
-        var firstDispatched = AcademicWorkflowController.SelectOfficialDispatch(allReady, quietWindowEnabled: true, _ => true);
+        var firstDispatched = AcademicWorkflowController.SelectOfficialDispatch(allReady, _ => true);
         Assert.Single(firstDispatched);
         Assert.Equal(1, firstDispatched[0].Attempts);
     }
@@ -310,7 +328,7 @@ public sealed class AcademicQuietWindowTenMinuteTests
 
         var packed = store.AdvanceOfficialQuietWindow(Arrived.AddMinutes(10), AcademicNoticeExtractor.MaximumBatchSize, groups, false);
         Assert.Equal(AcademicNoticeExtractor.MaximumBatchSize, packed.DueJobs.Count);
-        var dispatch1 = AcademicWorkflowController.SelectOfficialDispatch(packed.DueJobs, quietWindowEnabled: true, _ => true);
+        var dispatch1 = AcademicWorkflowController.SelectOfficialDispatch(packed.DueJobs, _ => true);
         Assert.Equal(20, dispatch1.Count);
         Assert.Equal(
             [.. Enumerable.Range(1, 12).Select(i => $"a{i:D2}"), .. Enumerable.Range(1, 8).Select(i => $"b{i:D2}")],
@@ -320,7 +338,7 @@ public sealed class AcademicQuietWindowTenMinuteTests
         Assert.Equal(20, started1.Length);
 
         var remaining = store.AdvanceOfficialQuietWindow(Arrived.AddMinutes(10), AcademicNoticeExtractor.MaximumBatchSize, groups, false);
-        var dispatch2 = AcademicWorkflowController.SelectOfficialDispatch(remaining.DueJobs, quietWindowEnabled: true, _ => true);
+        var dispatch2 = AcademicWorkflowController.SelectOfficialDispatch(remaining.DueJobs, _ => true);
         Assert.Equal(4, dispatch2.Count);
         Assert.Equal(["b09", "b10", "b11", "b12"], dispatch2.Select(j => j.Source.MessageId).ToArray());
     }
@@ -448,7 +466,8 @@ public sealed class AcademicQuietWindowTenMinuteTests
                 {
                     OfficialGroupQuietWindowMinutes = 7,
                     OfficialQuietSettleSeconds = 45,
-                    OfficialGroupMaxAgeMinutes = 99
+                    OfficialGroupMaxAgeMinutes = 99,
+                    CommunitySummaryIntervalMinutes = 60
                 })
             };
         });
@@ -456,6 +475,34 @@ public sealed class AcademicQuietWindowTenMinuteTests
         Assert.Equal(10, unknown.OfficialGroupQuietWindowMinutes);
         Assert.Equal(60, unknown.OfficialQuietSettleSeconds);
         Assert.Equal(20, unknown.OfficialGroupMaxAgeMinutes);
+        Assert.Equal(60, unknown.CommunitySummaryIntervalMinutes);
+
+        // Case 4: Archives containing removed legacy fields (OfficialSummaryDelayMinutes / OfficialCadence)
+        // deserialize cleanly without throwing or losing other settings, and raise MaxSpan consistently.
+        fixture.MutateState(root =>
+        {
+            var settingsNode = JsonSerializer.SerializeToNode(new AcademicLearningSettings
+            {
+                OfficialGroupQuietWindowMinutes = 15,
+                OfficialQuietSettleSeconds = 120,
+                OfficialGroupMaxAgeMinutes = 10,
+                CommunitySummaryIntervalMinutes = 360
+            })!.AsObject();
+            settingsNode["OfficialSummaryDelayMinutes"] = 9999;
+            settingsNode["Advanced"]!["OfficialCadence"] = "Both";
+            settingsNode["Advanced"]!["BatchRerun"] = "AddOnly";
+            root["Learning"] = new JsonObject
+            {
+                ["SettingsRevision"] = 1,
+                ["Settings"] = settingsNode
+            };
+        });
+        var withRemovedFields = fixture.Open().ReadLearningSnapshot().Settings;
+        Assert.Equal(15, withRemovedFields.OfficialGroupQuietWindowMinutes);
+        Assert.Equal(120, withRemovedFields.OfficialQuietSettleSeconds);
+        Assert.Equal(15, withRemovedFields.OfficialGroupMaxAgeMinutes);
+        Assert.Equal(360, withRemovedFields.CommunitySummaryIntervalMinutes);
+        Assert.Equal(AcademicBatchRerun.AddOnly, withRemovedFields.Advanced.BatchRerun);
     }
 
     private static AcademicOfficialQueue Advance(AcademicWorkflowStore store, DateTimeOffset now) =>

@@ -59,7 +59,6 @@ internal sealed partial class AcademicWorkflowController
         store.SaveLearningSettings(settings);
         if (previous.SummaryModelId != settings.SummaryModelId ||
             previous.SummaryReasoningEffort != settings.SummaryReasoningEffort ||
-            previous.OfficialSummaryDelayMinutes != settings.OfficialSummaryDelayMinutes ||
             previous.OfficialGroupQuietWindowMinutes != settings.OfficialGroupQuietWindowMinutes ||
             previous.OfficialQuietSettleSeconds != settings.OfficialQuietSettleSeconds ||
             previous.OfficialGroupMaxAgeMinutes != settings.OfficialGroupMaxAgeMinutes ||
@@ -69,8 +68,6 @@ internal sealed partial class AcademicWorkflowController
             _itemRecheckRun?.Cancel();
             ResetCommunityRun();
             _modelPrepared = false;
-            _officialNextSummaryUtc = default;
-            _officialSummaryCycleActive = false;
         }
     });
 
@@ -82,11 +79,7 @@ internal sealed partial class AcademicWorkflowController
         await ChangeLearningAsync(store =>
         {
             CheckLearningAccount(expectedAccount);
-            var previousDelay = interval == AcademicLearningInterval.OfficialSummary && _officialNextSummaryUtc != default
-                ? store.ReadLearningSnapshot().Settings.OfficialSummaryDelayMinutes : (int?)null;
             saved = store.SaveLearningInterval(interval, minutes);
-            if (previousDelay is { } previous)
-                _officialNextSummaryUtc = _officialNextSummaryUtc.AddMinutes(minutes - previous);
         }).ConfigureAwait(false);
         return saved!;
     }

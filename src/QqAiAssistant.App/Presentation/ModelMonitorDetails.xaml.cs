@@ -169,7 +169,9 @@ internal partial class ModelMonitorDetails : UserControl
                 : act.ActiveCallCount > 0
                     ? $"当前并发调用 {act.ActiveCallCount} 路 · 队列待处理 {pendingCount} 条。"
                     : chatActive ? $"主对话 · {chatSub}"
-                    : $"模型空闲待机 · 队列待处理 {pendingCount} 条，静默缓冲 {quietWaitingCount} 条。";
+                    : quietWaitingCount <= 0 ? $"模型空闲待机 · 队列待处理 {pendingCount} 条。"
+                    : quietWaitingCount >= pendingCount ? $"模型空闲待机 · 队列待处理 {Math.Max(pendingCount, quietWaitingCount)} 条（均在缓冲中）。"
+                    : $"模型空闲待机 · 队列待处理 {pendingCount} 条（含缓冲 {quietWaitingCount} 条）。";
             FocusMetaText.Foreground = isRateLimited ? RailDangerBrush : RailGoldBrush;
 
             SplitCallsHost.Visibility = Visibility.Collapsed;

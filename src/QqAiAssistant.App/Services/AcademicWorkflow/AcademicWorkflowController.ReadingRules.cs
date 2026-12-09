@@ -130,8 +130,6 @@ internal sealed partial class AcademicWorkflowController
         ResetLearningRun();
         ResetCommunityRun();
         ClearFailureHold();
-        _officialNextSummaryUtc = default;
-        _officialSummaryCycleActive = false;
         _resummaryBlocked = false;
     }
 

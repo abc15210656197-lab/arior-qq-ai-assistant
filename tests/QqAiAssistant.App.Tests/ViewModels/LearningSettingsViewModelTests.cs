@@ -57,16 +57,24 @@ public sealed class LearningSettingsViewModelTests
     public void Each_background_schedule_is_independent_and_rejects_invalid_intervals()
     {
         using var vm = Create();
-        Assert.Equal(0, vm.OfficialSummaryDelayMinutes);
+        Assert.Equal(10, vm.OfficialGroupQuietWindowMinutes);
+        Assert.Equal(60, vm.OfficialQuietSettleSeconds);
+        Assert.Equal(20, vm.OfficialGroupMaxAgeMinutes);
         Assert.Equal(180, vm.CommunitySummaryIntervalMinutes);
         Assert.Equal(0, vm.LearningIntervalMinutes);
-        vm.OfficialSummaryDelayMinutes = 5;
+        vm.OfficialGroupQuietWindowMinutes = 5;
+        vm.OfficialQuietSettleSeconds = 120;
+        vm.OfficialGroupMaxAgeMinutes = 15;
         vm.CommunitySummaryIntervalMinutes = 360;
         vm.LearningIntervalMinutes = 30;
-        vm.OfficialSummaryDelayMinutes = -1;
+        vm.OfficialGroupQuietWindowMinutes = -1;
+        vm.OfficialQuietSettleSeconds = 45;
+        vm.OfficialGroupMaxAgeMinutes = 99;
         vm.CommunitySummaryIntervalMinutes = 0;
         vm.LearningIntervalMinutes = -1;
-        Assert.Equal(5, vm.OfficialSummaryDelayMinutes);
+        Assert.Equal(5, vm.OfficialGroupQuietWindowMinutes);
+        Assert.Equal(120, vm.OfficialQuietSettleSeconds);
+        Assert.Equal(15, vm.OfficialGroupMaxAgeMinutes);
         Assert.Equal(360, vm.CommunitySummaryIntervalMinutes);
         Assert.Equal(30, vm.LearningIntervalMinutes);
         Assert.Contains("未保存", vm.LearningSaveStatus);
@@ -93,7 +101,7 @@ public sealed class LearningSettingsViewModelTests
                 vm.LearningReasoning = "medium";
                 vm.CommunitySummaryIntervalMinutes = 1440;
                 await vm.PendingLearningIntervalSave;
-                vm.OfficialSummaryDelayMinutes = 30;
+                vm.OfficialGroupQuietWindowMinutes = 15;
                 await vm.PendingLearningIntervalSave;
                 vm.LearningIntervalMinutes = 15;
                 await vm.PendingLearningIntervalSave;
@@ -111,7 +119,7 @@ public sealed class LearningSettingsViewModelTests
             using var restarted = Create();
             restarted.ApplyLearningSnapshot(saved);
             Assert.Equal(1440, restarted.CommunitySummaryIntervalMinutes);
-            Assert.Equal(30, restarted.OfficialSummaryDelayMinutes);
+            Assert.Equal(15, restarted.OfficialGroupQuietWindowMinutes);
             Assert.Equal(15, restarted.LearningIntervalMinutes);
             Assert.False(restarted.AutoApplyLearnedRules);
             Assert.Equal("high", restarted.LearningReasoning);
@@ -318,9 +326,8 @@ public sealed class LearningSettingsViewModelTests
                 Assert.Equal(10, vm.OfficialGroupQuietWindowMinutes);
                 Assert.Equal(60, vm.OfficialQuietSettleSeconds);
                 Assert.Equal(20, vm.OfficialGroupMaxAgeMinutes);
-                Assert.True(vm.IsOfficialQuietWindowEnabled);
                 Assert.False(vm.HasCustomOfficialCadence);
-                Assert.Equal("第一条通知到达后至少等 10 分钟；到时若 1 分钟内没人再发就一起整理，否则继续等，最多 20 分钟。", vm.OfficialCadenceRuleSummary);
+                Assert.Equal("第一条通知到达后至少等 10 分钟；到点时若距最后一条已过 1 分钟（可与冷静期重叠）就立即打包，否则继续等安静满 1 分钟，最多 20 分钟。", vm.OfficialCadenceRuleSummary);
 
                 vm.OfficialGroupQuietWindowMinutes = 5;
                 await vm.PendingLearningIntervalSave;
@@ -334,7 +341,14 @@ public sealed class LearningSettingsViewModelTests
                 vm.OfficialGroupMaxAgeMinutes = 15;
                 await vm.PendingLearningIntervalSave;
                 Assert.Equal(15, vm.OfficialGroupMaxAgeMinutes);
-                Assert.Equal("第一条通知到达后至少等 5 分钟；到时若 2 分钟内没人再发就一起整理，否则继续等，最多 15 分钟。", vm.OfficialCadenceRuleSummary);
+                Assert.Equal("第一条通知到达后至少等 5 分钟；到点时若距最后一条已过 2 分钟（可与冷静期重叠）就立即打包，否则继续等安静满 2 分钟，最多 15 分钟。", vm.OfficialCadenceRuleSummary);
+
+                // Unified max-span raise rule: raising cooldown from 5 -> 15 when maxSpan=10 raises maxSpan to 15 (matching NormalizeOfficialCadence).
+                vm.OfficialGroupMaxAgeMinutes = 10;
+                await vm.PendingLearningIntervalSave;
+                vm.OfficialGroupQuietWindowMinutes = 15;
+                await vm.PendingLearningIntervalSave;
+                Assert.Equal(15, vm.OfficialGroupMaxAgeMinutes);
 
                 // Raising cooldown above current MaxAge (15 -> 30) automatically raises MaxAge >= Cooldown;
                 // lowering MaxAge below Cooldown (10 < 30) is rejected/ignored.
@@ -347,7 +361,26 @@ public sealed class LearningSettingsViewModelTests
                 vm.OfficialGroupMaxAgeMinutes = 10;
                 Assert.True(vm.OfficialGroupMaxAgeMinutes >= vm.OfficialGroupQuietWindowMinutes);
 
-                // Restore 5 / 120 / 15 before verifying persistence across restart.
+                // Restore 5 / 120 / 15 before testing race rollback and verifying persistence across restart.
+                vm.OfficialGroupQuietWindowMinutes = 5;
+                await vm.PendingLearningIntervalSave;
+                vm.OfficialGroupMaxAgeMinutes = 15;
+                await vm.PendingLearningIntervalSave;
+
+                // Race guard: if cooldown was raised on the controller before VM refreshed, setting a smaller MaxSpan
+                // is rejected by store validation and VM rolls back to the saved state (no illegal MaxSpan < Cooldown left behind).
+                var store = (AcademicWorkflowStore)typeof(AcademicWorkflowController)
+                    .GetField("_store", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(workflow)!;
+                store.SaveLearningInterval(AcademicLearningInterval.OfficialQuietWindow, 20);
+                Assert.Equal(5, vm.OfficialGroupQuietWindowMinutes); // before snapshot refresh arrives
+                vm.OfficialGroupMaxAgeMinutes = 10;
+                await vm.PendingLearningIntervalSave;
+                Assert.True(vm.OfficialGroupMaxAgeMinutes >= vm.OfficialGroupQuietWindowMinutes);
+                Assert.Equal(20, vm.OfficialGroupQuietWindowMinutes);
+                Assert.Equal(20, vm.OfficialGroupMaxAgeMinutes);
+                Assert.Contains("未保存", vm.SummaryIntervalSaveStatus);
+
+                // Restore 5 / 120 / 15 again for restart persistence assertion.
                 vm.OfficialGroupQuietWindowMinutes = 5;
                 await vm.PendingLearningIntervalSave;
                 vm.OfficialGroupMaxAgeMinutes = 15;

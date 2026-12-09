@@ -397,7 +397,6 @@ public sealed class AcademicSettingsCardsLayoutTests
         public bool CanEditLearning { get => _canEditLearning; set => Set(ref _canEditLearning, value); }
         public bool IsGlobalCodexProvider => true;
         public bool IsGlobalQwenProvider => false;
-        public bool IsOfficialQuietWindowEnabled => true;
         public string AcademicFeedbackText => "合成反馈记录";
         public IReadOnlyList<object> LearnedMemories { get; } = [];
         public IReadOnlyList<object> ManualRejectRules { get; } = [];

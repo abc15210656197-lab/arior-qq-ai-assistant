@@ -895,7 +895,7 @@ internal partial class ModelMonitorView : UserControl
         RenderControlPanel(acad, now, paused, pendingCount, quietWaitingCount, isRateLimited, isAccountQuota, effectiveRetryUtc);
 
         var showLedger = MonitorLedgerHost.Visibility == Visibility.Visible;
-        var needsSecondTick = !showLedger && (totalVisualActive > 0 || quietWaitingCount > 0 || (IsDemoMode && isRateLimited));
+        var needsSecondTick = quietWaitingCount > 0 || (!showLedger && (totalVisualActive > 0 || (IsDemoMode && isRateLimited)));
         UpdateMonitorTimer(needsSecondTick, isRateLimited ? effectiveRetryUtc : null, now);
         if (showLedger) return;
 
@@ -1173,7 +1173,7 @@ internal partial class ModelMonitorView : UserControl
         QqAutoReceiveToggle.IsChecked = IsDemoMode || _workspaceViewModel?.AutoReceiveEnabled == true;
         QqAutoReceiveToggle.ToolTip = IsDemoMode ? "测试中" : QqAutoReceiveToggle.IsChecked == true ? "暂停自动收件" : "开启自动收件";
 
-        QueueCountText.Text = $"待处理 {pendingCount} 条" + (quietWaitingCount > 0 ? $" · 缓冲 {quietWaitingCount}" : "");
+        QueueCountText.Text = FormatQueueCountLabel(pendingCount, quietWaitingCount);
         var buildingMemory = acad?.IsBuildingGroupBackgrounds == true;
         var live = acad?.ProcessingLiveState;
         if (live?.OfficialBuffer is { MessageCount: > 0 } buffer)
@@ -1585,6 +1585,15 @@ internal partial class ModelMonitorView : UserControl
         _ => "主对话"
     };
 
+    internal static string FormatQueueCountLabel(int pendingCount, int quietWaitingCount)
+    {
+        var total = Math.Max(pendingCount, quietWaitingCount);
+        if (quietWaitingCount <= 0) return $"待处理 {total} 条";
+        return quietWaitingCount >= total
+            ? $"待处理 {total} 条（均在缓冲）"
+            : $"待处理 {total} 条（含缓冲 {quietWaitingCount}）";
+    }
+
     internal static (string Headline, string Status, string Times) FormatOfficialBufferDisplay(
         AcademicOfficialBufferState buffer, DateTimeOffset nowUtc)
     {
@@ -1593,10 +1602,17 @@ internal partial class ModelMonitorView : UserControl
             : nowUtc >= buffer.ExpectedPackAtUtc ? "当前状态：即将打包"
             : nowUtc < buffer.EarliestPackAtUtc ? "当前状态：冷静期中"
             : $"当前状态：有人还在发，等安静 {FormatQuietSettleDuration(buffer.QuietSettleSeconds)}";
+        var latestStamp = FormatBeijingStamp(buffer.LatestPackAtUtc, nowUtc);
+        var expectedLine = buffer.IsDeferred
+            ? "预计打包：待启动补查完成"
+            : buffer.ExpectedPackAtUtc >= buffer.LatestPackAtUtc
+                ? $"预计打包：{FormatBeijingStamp(buffer.ExpectedPackAtUtc, nowUtc, includeSeconds: true)}（已达最长跨度，不再顺延）"
+                : $"预计打包：{FormatBeijingStamp(buffer.ExpectedPackAtUtc, nowUtc, includeSeconds: true)}（再有人发会顺延，最晚 {latestStamp}）";
         var times =
             $"第一条到达：{FormatBeijingStamp(buffer.FirstMessageAtUtc, nowUtc)}\n" +
             $"最早打包：{FormatBeijingStamp(buffer.EarliestPackAtUtc, nowUtc)}（冷静期到点）\n" +
-            $"最晚打包：{FormatBeijingStamp(buffer.LatestPackAtUtc, nowUtc)}（最长跨度）";
+            $"{expectedLine}\n" +
+            $"最晚打包：{latestStamp}（最长跨度）";
         return (headline, status, times);
     }
 

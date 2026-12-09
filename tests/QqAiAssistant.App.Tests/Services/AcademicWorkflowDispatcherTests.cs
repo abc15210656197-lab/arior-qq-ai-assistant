@@ -229,10 +229,10 @@ public sealed class AcademicWorkflowDispatcherTests
 
             var again = store.AdvanceOfficialQuietWindow(dueAt.AddMinutes(25), 20, visible, false);
             Assert.Single(again.QuietGroups);
-            var shared = AcademicWorkflowController.SelectOfficialDispatch(again.DueJobs, true, _ => true);
+            var shared = AcademicWorkflowController.SelectOfficialDispatch(again.DueJobs, _ => true);
             Assert.Equal(new[] { "first", "second" }, shared.Select(job => job.Source.MessageId));
             Assert.Equal("first", Assert.Single(AcademicWorkflowController.SelectOfficialDispatch(again.DueJobs,
-                true, source => source.GroupId != "g2")).Source.MessageId);
+                source => source.GroupId != "g2")).Source.MessageId);
             // Authorization has to match for every member before one shared request may be sent.
             Assert.Empty(store.BeginOfficialAttempts([shared[0], shared[1] with { AuthorizationVersion = 0 }], dueAt));
 
@@ -241,7 +241,7 @@ public sealed class AcademicWorkflowDispatcherTests
             store.FinishOfficialAttempts(started, dueAt);
             var afterDelay = dueAt.AddMinutes(30);
             var recovered = store.AdvanceOfficialQuietWindow(afterDelay, 20, visible, false);
-            var retry = Assert.Single(AcademicWorkflowController.SelectOfficialDispatch(recovered.DueJobs, true, _ => true));
+            var retry = Assert.Single(AcademicWorkflowController.SelectOfficialDispatch(recovered.DueJobs, _ => true));
             Assert.Equal("first", retry.Source.MessageId);
             Assert.Equal(1, retry.Attempts);
 
@@ -652,6 +652,175 @@ public sealed class AcademicWorkflowDispatcherTests
         finally { DeleteTempDb(dbPath, key); }
     }
 
+    [Fact]
+    public async Task StartupBackfillExceptionAndCancellationAlwaysClearHoldAndTriggerImmediateReevaluation()
+    {
+        const string account = "10001";
+        const string groupId = "20031";
+        const string groupName = "合成补查保障群";
+
+        // Part 1: Failure, cancellation, and unhandled exception during startup backfill ALWAYS clear the hold flags.
+        {
+            var dbPath = NewTempDbPath("startup-backfill-finally");
+            var key = RandomNumberGenerator.GetBytes(32);
+            try
+            {
+                using var archive = EncryptedMessageArchive.OpenForTests(dbPath, key);
+                archive.BindAccount(account);
+                var session = CreateUninitializedSession(archive);
+                typeof(LiveDesktopSession).GetField("_timelineChangesLock", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(session, typeof(Lock).GetConstructor(Type.EmptyTypes)!.Invoke(null));
+                typeof(LiveDesktopSession).GetField("_lifetime", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(session, new CancellationTokenSource());
+
+                var descriptor = new ConversationDescriptor(new ConversationRef(account, ConversationKind.Group, groupId), groupName, isCurrent: true);
+                var scopeKey = descriptor.Identity.ScopeKey;
+                var catalog = new[] { new DesktopGroup(scopeKey, groupName, descriptor, LastMessageUtc: DateTimeOffset.UtcNow) };
+
+                // 1a. Unhandled exception out of SyncAsync (e.g. from IProgress callback) clears IsStartupBackfillRunning.
+                var ledgerEx = StartupIncrementalSyncLedger.Capture(account, catalog, DateTimeOffset.UtcNow);
+                var coordinatorEx = new StartupIncrementalSyncCoordinator(ledgerEx, () => true, (w, _) =>
+                {
+                    session.BeginStartupBackfillGroup(w.ScopeKey);
+                    try { throw new InvalidOperationException("synthetic refresh failure"); }
+                    finally { session.EndStartupBackfillGroup(w.ScopeKey); }
+                });
+                coordinatorEx.ObserveStatus(new DesktopSessionStatus(true, "", "", ReceptionHealth: new(ReceptionHealthState.Receiving)));
+                typeof(LiveDesktopSession).GetField("_startupPreparation", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(session, coordinatorEx);
+
+                var syncResult = await session.SyncStartupIncrementAsync(null, CancellationToken.None);
+                Assert.False(syncResult.RequestsFinished);
+                Assert.False(session.IsStartupBackfillRunning);
+                Assert.Empty(session.GetActiveStartupBackfillGroups());
+
+                // 1b. Cancellation during active backfill window clears both run flag and active group set.
+                using var cancelSource = new CancellationTokenSource();
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var ledgerCancel = StartupIncrementalSyncLedger.Capture(account, catalog, DateTimeOffset.UtcNow);
+                var coordinatorCancel = new StartupIncrementalSyncCoordinator(ledgerCancel, () => true, async (w, ct) =>
+                {
+                    session.BeginStartupBackfillGroup(w.ScopeKey);
+                    try
+                    {
+                        entered.TrySetResult();
+                        await Task.Delay(Timeout.Infinite, ct);
+                        return new ArchiveRangeReadiness(true, []);
+                    }
+                    finally { session.EndStartupBackfillGroup(w.ScopeKey); }
+                });
+                coordinatorCancel.ObserveStatus(new DesktopSessionStatus(true, "", "", ReceptionHealth: new(ReceptionHealthState.Receiving)));
+                typeof(LiveDesktopSession).GetField("_startupPreparation", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .SetValue(session, coordinatorCancel);
+
+                var task = session.SyncStartupIncrementAsync(null, cancelSource.Token);
+                await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.True(session.IsStartupBackfillRunning);
+                Assert.Contains(scopeKey, session.GetActiveStartupBackfillGroups());
+                cancelSource.Cancel();
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => task);
+                Assert.False(session.IsStartupBackfillRunning);
+                Assert.Empty(session.GetActiveStartupBackfillGroups());
+
+                // 1c. RefreshStartupWindowAsync with pre-cancelled token clears its group hold in finally.
+                var refreshMethod = typeof(LiveDesktopSession).GetMethod("RefreshStartupWindowAsync", BindingFlags.Instance | BindingFlags.NonPublic)!;
+                using var preCancelled = new CancellationTokenSource();
+                preCancelled.Cancel();
+                var window = new StartupConversationWindow(scopeKey, DateTimeOffset.UtcNow.AddHours(-1), DateTimeOffset.UtcNow, false, false);
+                var refreshTask = (Task<ArchiveRangeReadiness>)refreshMethod.Invoke(session, [window, preCancelled.Token])!;
+                await Assert.ThrowsAnyAsync<OperationCanceledException>(() => refreshTask);
+                Assert.False(session.IsStartupBackfillRunning);
+                Assert.Empty(session.GetActiveStartupBackfillGroups());
+            }
+            finally { DeleteTempDb(dbPath, key); }
+        }
+
+        // Part 2: Ending startup backfill immediately re-evaluates and dispatches overdue messages without waiting for the 15s worker loop,
+        // and immediately clears OfficialBuffer.IsDeferred for messages still in cooldown.
+        {
+            var now = DateTimeOffset.UtcNow;
+            var dbPath = NewTempDbPath("startup-backfill-immediate-wake");
+            var key = RandomNumberGenerator.GetBytes(32);
+            try
+            {
+                using var archive = EncryptedMessageArchive.OpenForTests(dbPath, key);
+                archive.BindAccount(account);
+                var old = BackfillEnvelope(account, groupId, groupName, "imm-1", "通知：实验课时间调整。", now.AddMinutes(-25), now.AddMinutes(-15), MessageSourceType.NapCatRealtime);
+                archive.Ingest([old]);
+
+                var seedStore = new AcademicWorkflowStore(archive, account);
+                seedStore.Enable([groupId], now.AddDays(-2));
+                seedStore.SeedPreview([], seedStore.Snapshot(includeTimetableItems: false).AuthorizationVersion);
+                seedStore.ConfirmPreview();
+                seedStore.EnqueueBatch([new AcademicSource(old.Message.MessageId, groupId, groupName, old.Message.ServerTimestampUtc)],
+                    receivedAtUtc: now.AddMinutes(-15));
+
+                var session = CreateUninitializedSession(archive);
+                var dispatched = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+                var model = new SignallingExtractModel(dispatched);
+                await using var controller = new AcademicWorkflowController(session, model, _ => Task.CompletedTask,
+                    readWorkspaceMemory: () => null, deferBackgroundWorkers: false);
+
+                session.BeginStartupBackfillRun();
+                session.BeginStartupBackfillGroup(groupId);
+                controller.SetContext(account, [new AcademicDrawerGroup(groupId, groupName)]);
+
+                var deferredReady = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void CheckDeferred()
+                {
+                    if (controller.GetScheduleSnapshot().ProcessingLiveState?.OfficialBuffer?.IsDeferred == true)
+                        deferredReady.TrySetResult();
+                }
+                controller.Changed += CheckDeferred;
+                CheckDeferred();
+                await deferredReady.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                controller.Changed -= CheckDeferred;
+                Assert.False(dispatched.Task.IsCompleted);
+
+                // Even though expectedPackAt already passed (so NextQuietWakeUtc is null while deferred),
+                // ending the backfill immediately signals the controller and dispatches well under 15s.
+                session.EndStartupBackfillGroup(groupId);
+                session.EndStartupBackfillRun();
+                var dispatchedText = Assert.Single(await dispatched.Task.WaitAsync(TimeSpan.FromSeconds(4)));
+                Assert.Contains("通知：实验课时间调整。", dispatchedText, StringComparison.Ordinal);
+
+                // Also verify for a fresh cooldown message (not yet due) that EndStartupBackfillRun immediately clears IsDeferred.
+                var freshNow = DateTimeOffset.UtcNow;
+                var freshEnv = BackfillEnvelope(account, groupId, groupName, "imm-2", "通知：新增答疑时间。", freshNow, freshNow, MessageSourceType.NapCatBackfill);
+                session.BeginStartupBackfillRun();
+                typeof(LiveDesktopSession).GetMethod("ArchiveHistoryMessages", BindingFlags.Instance | BindingFlags.NonPublic)!
+                    .Invoke(session, [new[] { freshEnv }]);
+
+                var secondDeferred = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var clearedDeferred = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                void CheckFresh()
+                {
+                    var buf = controller.GetScheduleSnapshot().ProcessingLiveState?.OfficialBuffer;
+                    if (buf is { IsDeferred: true, MessageCount: 1 }) secondDeferred.TrySetResult();
+                    if (buf is { IsDeferred: false, MessageCount: 1 }) clearedDeferred.TrySetResult();
+                }
+                controller.Changed += CheckFresh;
+                CheckFresh();
+                await secondDeferred.Task.WaitAsync(TimeSpan.FromSeconds(4));
+
+                session.EndStartupBackfillRun();
+                await clearedDeferred.Task.WaitAsync(TimeSpan.FromSeconds(4));
+                controller.Changed -= CheckFresh;
+            }
+            finally { DeleteTempDb(dbPath, key); }
+        }
+    }
+
+    private sealed class SignallingExtractModel(TaskCompletionSource<IReadOnlyList<string>> onComplete) : RecordingExtractModel
+    {
+        public override async Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        {
+            var result = await base.CompleteAsync(request, cancellationToken);
+            onComplete.TrySetResult(DispatchedTexts[^1]);
+            return result;
+        }
+    }
+
     private sealed class CrossGroupModel : ILocalAiClient
     {
         public List<AiRequest> Requests { get; } = [];
@@ -770,7 +939,7 @@ public sealed class AcademicWorkflowDispatcherTests
         public virtual Task<IReadOnlyList<AiModel>> GetModelsAsync(CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<AiModel>>(CodexCliAiClient.SupportedModelIds.Select(id => new AiModel(id)).ToArray());
 
-        public Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
+        public virtual Task<AiCompletion> CompleteAsync(AiRequest request, CancellationToken cancellationToken = default)
         {
             var primaryItems = request.Evidence.Where(item => item.AcademicContextFor is null).ToArray();
             var primary = primaryItems.Select(item => item.MessageId).ToArray();

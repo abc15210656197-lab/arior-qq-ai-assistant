@@ -490,7 +490,7 @@
                                     DisplayMemberPath="Label" SelectedValuePath="Seconds"
                                     SelectedValue="{Binding OfficialQuietSettleSeconds, Mode=TwoWay}" MinHeight="30"
                                     AutomationProperties.Name="安静判定"
-                                    ToolTip="冷静期到后，所有官方群连续这么久没有新消息就一起打包；任一群还在发就继续等。"/>
+                                    ToolTip="从最后一条消息算起，可与冷静期重叠：冷静期到时若最后一条已过这段时间就立即打包；任一官方群还在发就继续等。"/>
                         </StackPanel>
                         <StackPanel Grid.Column="4">
                           <TextBlock Text="最长跨度" Style="{StaticResource Caption}" Margin="0,0,0,4"/>
@@ -498,7 +498,7 @@
                                     DisplayMemberPath="Label" SelectedValuePath="Minutes"
                                     SelectedValue="{Binding OfficialGroupMaxAgeMinutes, Mode=TwoWay}" MinHeight="30"
                                     AutomationProperties.Name="最长跨度"
-                                    ToolTip="从第一条消息起最多等待这段时间，到点无论是否安静都强制打包（不小于冷静期）。"/>
+                                    ToolTip="从第一条消息起最多等待这段时间，到点无论是否安静都强制打包（不小于冷静期；应用启动首次补查期间除外，待补查完成后再打包）。"/>
                         </StackPanel>
                       </Grid>
                       <TextBlock Text="所有官方群共用同一个缓冲区；调大冷静期时，最长跨度会自动同步为不小于冷静期。"

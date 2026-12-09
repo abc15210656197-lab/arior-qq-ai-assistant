@@ -374,137 +374,129 @@ public sealed partial class AcademicWorkflowStore
             AcademicOfficialBufferState? officialBuffer = null;
             DateTimeOffset? nextQuietWakeUtc = null;
 
-            if (effectiveCooldown <= TimeSpan.Zero && effectiveSettle <= TimeSpan.Zero)
+            // Preview, retry, delayed, manually-flushed, and replacement jobs bypass the shared buffer.
+            ready.AddRange(eligible.Where(job => !IsDeferredArchiveRefresh(job) && !IsBufferEligible(job)));
+            var bufferMembers = eligible.Where(IsBufferEligible).ToArray();
+            var existingSealed = bufferMembers.Where(job => job.QuietBatchId is not null).ToArray();
+            var unsealedList = bufferMembers.Where(job => job.QuietBatchId is null).ToList();
+
+            // Reference ba32422: during active startup backfill, fold pre-existing unstarted natural sealed leftovers
+            // back into the shared buffer alongside newly backfilled messages so startup doesn't emit a small extra batch.
+            // Once a batch is sealed outside startup backfill, newly arriving messages ALWAYS start a fresh buffer.
+            if (deferStartupBackfill && unsealedList.Count > 0 && existingSealed.Length > 0)
             {
-                ready.AddRange(eligible.Where(job => !IsDeferredArchiveRefresh(job) &&
-                    !(deferStartupBackfill && IsBufferEligible(job))));
+                unsealedList.AddRange(existingSealed);
+                existingSealed = [];
+            }
+
+            ready.AddRange(existingSealed);
+
+            var openBatch = new List<AcademicJob>();
+            DateTimeOffset firstAnchor = default;
+            DateTimeOffset lastAnchor = default;
+            DateTimeOffset earliestPackAt = default;
+            DateTimeOffset latestPackAt = default;
+            DateTimeOffset expectedPackAt = default;
+            var flushIndex = 0;
+
+            void UpdateBufferSchedule(DateTimeOffset anchor)
+            {
+                if (openBatch.Count == 1)
+                {
+                    firstAnchor = anchor;
+                    earliestPackAt = firstAnchor + effectiveCooldown;
+                    latestPackAt = firstAnchor + effectiveMaxAge;
+                }
+                lastAnchor = anchor;
+                var quietReadyAt = lastAnchor + effectiveSettle;
+                var gated = quietReadyAt >= earliestPackAt ? quietReadyAt : earliestPackAt;
+                expectedPackAt = gated <= latestPackAt ? gated : latestPackAt;
+            }
+
+            void SealOpenBatch(bool manual)
+            {
+                if (openBatch.Count == 0) return;
+                var batchId = openBatch[0].Source.MessageId;
+                foreach (var job in openBatch)
+                {
+                    var sealedJob = sealDue && (job.QuietBatchId != batchId || job.ManuallyFlushedQuietBatch != manual)
+                        ? job with { QuietBatchId = batchId, ManuallyFlushedQuietBatch = manual }
+                        : job;
+                    ready.Add(sealedJob);
+                    if (sealDue && sealedJob != job) updates.Add(sealedJob);
+                }
+                openBatch.Clear();
+                if (sealDue) _startupBackfillCoalesceCutoffUtc = null;
+            }
+
+            foreach (var entry in unsealedList
+                .Select(job => (Job: job, Anchor: QuietArrival(job, now)))
+                .OrderBy(entry => entry.Anchor)
+                .ThenBy(entry => entry.Job.Source.SentAtUtc)
+                .ThenBy(entry => entry.Job.Source.MessageId, StringComparer.Ordinal))
+            {
+                while (flushIndex < manualFlushes.Length && entry.Anchor > manualFlushes[flushIndex])
+                {
+                    if (openBatch.Count > 0)
+                        SealOpenBatch(manual: manualFlushes[flushIndex] < expectedPackAt || deferStartupBackfill);
+                    flushIndex++;
+                }
+                var coalescedWithBackfill = deferStartupBackfill ||
+                    (_startupBackfillCoalesceCutoffUtc is { } coalesceCutoff && entry.Anchor <= coalesceCutoff);
+                if (!coalescedWithBackfill && openBatch.Count > 0 && entry.Anchor >= expectedPackAt)
+                    SealOpenBatch(manual: false);
+
+                openBatch.Add(entry.Job);
+                UpdateBufferSchedule(entry.Anchor);
+            }
+
+            if (openBatch.Count == 0)
+            {
+                if (sealDue && !deferStartupBackfill)
+                    _startupBackfillCoalesceCutoffUtc = null;
             }
             else
             {
-                // Preview, retry, delayed, manually-flushed, and replacement jobs bypass the shared buffer.
-                ready.AddRange(eligible.Where(job => !IsDeferredArchiveRefresh(job) && !IsBufferEligible(job)));
-                var bufferMembers = eligible.Where(IsBufferEligible).ToArray();
-                var existingSealed = bufferMembers.Where(job => job.QuietBatchId is not null).ToArray();
-                var unsealedList = bufferMembers.Where(job => job.QuietBatchId is null).ToList();
-
-                // Reference ba32422: during active startup backfill, fold pre-existing unstarted natural sealed leftovers
-                // back into the shared buffer alongside newly backfilled messages so startup doesn't emit a small extra batch.
-                // Once a batch is sealed outside startup backfill, newly arriving messages ALWAYS start a fresh buffer.
-                if (deferStartupBackfill && unsealedList.Count > 0 && existingSealed.Length > 0)
-                {
-                    unsealedList.AddRange(existingSealed);
-                    existingSealed = [];
-                }
-
-                ready.AddRange(existingSealed);
-
-                var openBatch = new List<AcademicJob>();
-                DateTimeOffset firstAnchor = default;
-                DateTimeOffset lastAnchor = default;
-                DateTimeOffset earliestPackAt = default;
-                DateTimeOffset latestPackAt = default;
-                DateTimeOffset expectedPackAt = default;
-                var flushIndex = 0;
-
-                void UpdateBufferSchedule(DateTimeOffset anchor)
-                {
-                    if (openBatch.Count == 1)
-                    {
-                        firstAnchor = anchor;
-                        earliestPackAt = firstAnchor + effectiveCooldown;
-                        latestPackAt = firstAnchor + effectiveMaxAge;
-                    }
-                    lastAnchor = anchor;
-                    var quietReadyAt = lastAnchor + effectiveSettle;
-                    var gated = quietReadyAt >= earliestPackAt ? quietReadyAt : earliestPackAt;
-                    expectedPackAt = gated <= latestPackAt ? gated : latestPackAt;
-                }
-
-                void SealOpenBatch(bool manual)
-                {
-                    if (openBatch.Count == 0) return;
-                    var batchId = openBatch[0].Source.MessageId;
-                    foreach (var job in openBatch)
-                    {
-                        var sealedJob = sealDue && (job.QuietBatchId != batchId || job.ManuallyFlushedQuietBatch != manual)
-                            ? job with { QuietBatchId = batchId, ManuallyFlushedQuietBatch = manual }
-                            : job;
-                        ready.Add(sealedJob);
-                        if (sealDue && sealedJob != job) updates.Add(sealedJob);
-                    }
-                    openBatch.Clear();
-                    if (sealDue) _startupBackfillCoalesceCutoffUtc = null;
-                }
-
-                foreach (var entry in unsealedList
-                    .Select(job => (Job: job, Anchor: QuietArrival(job, now)))
-                    .OrderBy(entry => entry.Anchor)
-                    .ThenBy(entry => entry.Job.Source.SentAtUtc)
-                    .ThenBy(entry => entry.Job.Source.MessageId, StringComparer.Ordinal))
-                {
-                    while (flushIndex < manualFlushes.Length && entry.Anchor > manualFlushes[flushIndex])
-                    {
-                        if (openBatch.Count > 0)
-                            SealOpenBatch(manual: manualFlushes[flushIndex] < expectedPackAt || deferStartupBackfill);
-                        flushIndex++;
-                    }
-                    var coalescedWithBackfill = deferStartupBackfill ||
-                        (_startupBackfillCoalesceCutoffUtc is { } coalesceCutoff && entry.Anchor <= coalesceCutoff);
-                    if (!coalescedWithBackfill && openBatch.Count > 0 && entry.Anchor >= expectedPackAt)
-                        SealOpenBatch(manual: false);
-
-                    openBatch.Add(entry.Job);
-                    UpdateBufferSchedule(entry.Anchor);
-                }
-
-                if (openBatch.Count == 0)
-                {
-                    if (sealDue && !deferStartupBackfill)
-                        _startupBackfillCoalesceCutoffUtc = null;
-                }
+                if (flushIndex < manualFlushes.Length)
+                    SealOpenBatch(manual: manualFlushes[flushIndex] < expectedPackAt || deferStartupBackfill);
+                else if (!deferStartupBackfill && (bypassQuietWindow || now >= expectedPackAt))
+                    SealOpenBatch(manual: false);
                 else
                 {
-                    if (flushIndex < manualFlushes.Length)
-                        SealOpenBatch(manual: manualFlushes[flushIndex] < expectedPackAt || deferStartupBackfill);
-                    else if (!deferStartupBackfill && (bypassQuietWindow || now >= expectedPackAt))
-                        SealOpenBatch(manual: false);
-                    else
+                    if (sealDue)
                     {
-                        if (sealDue)
+                        for (var index = 0; index < openBatch.Count; index++)
                         {
-                            for (var index = 0; index < openBatch.Count; index++)
+                            var job = openBatch[index];
+                            if (job.QuietBatchId is not null || job.ManuallyFlushedQuietBatch)
                             {
-                                var job = openBatch[index];
-                                if (job.QuietBatchId is not null || job.ManuallyFlushedQuietBatch)
-                                {
-                                    var reopened = job with { QuietBatchId = null, ManuallyFlushedQuietBatch = false };
-                                    openBatch[index] = reopened;
-                                    updates.Add(reopened);
-                                }
+                                var reopened = job with { QuietBatchId = null, ManuallyFlushedQuietBatch = false };
+                                openBatch[index] = reopened;
+                                updates.Add(reopened);
                             }
-                            if (deferStartupBackfill)
-                                _startupBackfillCoalesceCutoffUtc = _startupBackfillCoalesceCutoffUtc is { } prev && prev > lastAnchor
-                                    ? prev : lastAnchor;
                         }
-                        waitingGroups = openBatch
-                            .GroupBy(job => job.Source.GroupId, StringComparer.Ordinal)
-                            .Select(group => new AcademicQuietWaitingGroup(
-                                group.Key, group.Last().Source.GroupName, group.Count(), expectedPackAt))
-                            .OrderBy(group => group.GroupName, StringComparer.CurrentCulture)
-                            .ToArray();
-                        waitingJobs = openBatch.ToArray();
-                        officialBuffer = new AcademicOfficialBufferState(
-                            openBatch.Count,
-                            waitingGroups.Length,
-                            firstAnchor,
-                            lastAnchor,
-                            earliestPackAt,
-                            latestPackAt,
-                            expectedPackAt,
-                            (int)Math.Round(effectiveSettle.TotalSeconds),
-                            IsDeferred: deferStartupBackfill);
-                        nextQuietWakeUtc = !deferStartupBackfill || expectedPackAt > now ? expectedPackAt : null;
+                        if (deferStartupBackfill)
+                            _startupBackfillCoalesceCutoffUtc = _startupBackfillCoalesceCutoffUtc is { } prev && prev > lastAnchor
+                                ? prev : lastAnchor;
                     }
+                    waitingGroups = openBatch
+                        .GroupBy(job => job.Source.GroupId, StringComparer.Ordinal)
+                        .Select(group => new AcademicQuietWaitingGroup(
+                            group.Key, group.Last().Source.GroupName, group.Count(), expectedPackAt))
+                        .OrderBy(group => group.GroupName, StringComparer.CurrentCulture)
+                        .ToArray();
+                    waitingJobs = openBatch.ToArray();
+                    officialBuffer = new AcademicOfficialBufferState(
+                        openBatch.Count,
+                        waitingGroups.Length,
+                        firstAnchor,
+                        lastAnchor,
+                        earliestPackAt,
+                        latestPackAt,
+                        expectedPackAt,
+                        (int)Math.Round(effectiveSettle.TotalSeconds),
+                        IsDeferred: deferStartupBackfill);
+                    nextQuietWakeUtc = !deferStartupBackfill || expectedPackAt > now ? expectedPackAt : null;
                 }
             }
 

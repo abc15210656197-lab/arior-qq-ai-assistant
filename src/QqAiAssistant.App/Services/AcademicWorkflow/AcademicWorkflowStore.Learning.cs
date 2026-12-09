@@ -167,8 +167,7 @@ public sealed partial class AcademicWorkflowStore
         {
             var state = _state.Learning ?? new();
             if (batch.AccountKey != _accountId || !CanSendToCurrentRecipient || !state.Settings.Enabled || state.Version != batch.Version ||
-                (state.Settings with { OfficialSummaryDelayMinutes = batch.Settings.OfficialSummaryDelayMinutes,
-                    OfficialGroupQuietWindowMinutes = batch.Settings.OfficialGroupQuietWindowMinutes,
+                (state.Settings with { OfficialGroupQuietWindowMinutes = batch.Settings.OfficialGroupQuietWindowMinutes,
                     OfficialQuietSettleSeconds = batch.Settings.OfficialQuietSettleSeconds,
                     OfficialGroupMaxAgeMinutes = batch.Settings.OfficialGroupMaxAgeMinutes,
                     CommunitySummaryIntervalMinutes = batch.Settings.CommunitySummaryIntervalMinutes,
@@ -873,7 +872,6 @@ public sealed partial class AcademicWorkflowStore
     private static bool ValidLearningSettings(AcademicLearningSettings? settings) => settings is not null &&
         AiRequestPolicy.IsModelId(settings.ModelId) && ValidLearningEffort(settings.ReasoningEffort) &&
         AiRequestPolicy.IsModelId(settings.SummaryModelId) && ValidLearningEffort(settings.SummaryReasoningEffort) &&
-        settings.OfficialSummaryDelayMinutes is >= 0 and <= 1440 &&
         Array.IndexOf(AcademicLearningSettings.OfficialCooldownMinuteChoices, settings.OfficialGroupQuietWindowMinutes) >= 0 &&
         Array.IndexOf(AcademicLearningSettings.OfficialQuietSettleSecondChoices, settings.OfficialQuietSettleSeconds) >= 0 &&
         Array.IndexOf(AcademicLearningSettings.OfficialMaxSpanMinuteChoices, settings.OfficialGroupMaxAgeMinutes) >= 0 &&

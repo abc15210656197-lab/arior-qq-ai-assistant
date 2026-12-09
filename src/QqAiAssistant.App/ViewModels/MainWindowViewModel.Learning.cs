@@ -34,7 +34,6 @@ public sealed partial class MainWindowViewModel
     private string _learningReasoning = "high";
     private string _summaryModelId = LocalAiDefaults.PreferredModelId;
     private string _summaryReasoning = LocalAiDefaults.ReasoningEffort;
-    private int _officialSummaryDelayMinutes;
     private int _officialGroupQuietWindowMinutes = AcademicLearningSettings.DefaultOfficialGroupQuietWindowMinutes;
     private int _officialQuietSettleSeconds = AcademicLearningSettings.DefaultOfficialQuietSettleSeconds;
     private int _officialGroupMaxAgeMinutes = AcademicLearningSettings.DefaultOfficialGroupMaxAgeMinutes;
@@ -122,22 +121,19 @@ public sealed partial class MainWindowViewModel
     private static readonly IReadOnlyList<LearningIntervalOption> AllOfficialQuietMaxAgeIntervals =
         [new(5, "5 分钟"), new(10, "10 分钟"), new(15, "15 分钟"), new(20, "20 分钟"), new(30, "30 分钟"), new(45, "45 分钟"), new(60, "1 小时")];
 
-    public IReadOnlyList<LearningIntervalOption> OfficialSummaryIntervals { get; private set; } =
-        [new(0, "新消息立即整理"), new(5, "5 分钟"), new(15, "15 分钟"), new(30, "30 分钟"), new(60, "1 小时")];
     public IReadOnlyList<LearningIntervalOption> OfficialQuietWindowIntervals { get; private set; } =
         [new(5, "5 分钟"), new(10, "10 分钟"), new(15, "15 分钟"), new(20, "20 分钟"), new(30, "30 分钟")];
     public IReadOnlyList<LearningSecondsOption> OfficialQuietSettleIntervals { get; private set; } =
         [new(30, "30 秒"), new(60, "1 分钟"), new(120, "2 分钟"), new(180, "3 分钟"), new(300, "5 分钟")];
     public IReadOnlyList<LearningIntervalOption> OfficialQuietMaxAgeIntervals { get; private set; } =
         AllOfficialQuietMaxAgeIntervals.Where(option => option.Minutes >= AcademicLearningSettings.DefaultOfficialGroupQuietWindowMinutes).ToArray();
-    public bool IsOfficialQuietWindowEnabled => true;
     public bool HasCustomOfficialCadence =>
         _officialGroupQuietWindowMinutes != AcademicLearningSettings.DefaultOfficialGroupQuietWindowMinutes ||
         _officialQuietSettleSeconds != AcademicLearningSettings.DefaultOfficialQuietSettleSeconds ||
         _officialGroupMaxAgeMinutes != AcademicLearningSettings.DefaultOfficialGroupMaxAgeMinutes;
     public string OfficialCadenceRuleSummary => _officialGroupMaxAgeMinutes <= _officialGroupQuietWindowMinutes
         ? $"第一条通知到达后等 {FormatCompactMinutes(_officialGroupQuietWindowMinutes)}就一起整理（最长跨度与冷静期相同，到点直接打包）。"
-        : $"第一条通知到达后至少等 {FormatCompactMinutes(_officialGroupQuietWindowMinutes)}；到时若 {FormatCompactSeconds(_officialQuietSettleSeconds)}内没人再发就一起整理，否则继续等，最多 {FormatCompactMinutes(_officialGroupMaxAgeMinutes)}。";
+        : $"第一条通知到达后至少等 {FormatCompactMinutes(_officialGroupQuietWindowMinutes)}；到点时若距最后一条已过 {FormatCompactSeconds(_officialQuietSettleSeconds)}（可与冷静期重叠）就立即打包，否则继续等安静满 {FormatCompactSeconds(_officialQuietSettleSeconds)}，最多 {FormatCompactMinutes(_officialGroupMaxAgeMinutes)}。";
     public IReadOnlyList<LearningIntervalOption> CommunitySummaryIntervals { get; private set; } =
         [new(30, "30 分钟"), new(60, "1 小时"), new(180, "3 小时"), new(360, "6 小时"), new(720, "12 小时"), new(1440, "每天")];
     public IReadOnlyList<LearningIntervalOption> LearningIntervals { get; private set; } =
@@ -241,16 +237,6 @@ public sealed partial class MainWindowViewModel
             LearningSettingEdited();
         }
     }
-    public int OfficialSummaryDelayMinutes
-    {
-        get => _officialSummaryDelayMinutes;
-        set
-        {
-            ChangeLearningInterval(ref _officialSummaryDelayMinutes, value, OfficialSummaryIntervals,
-                AcademicLearningInterval.OfficialSummary, nameof(OfficialSummaryDelayMinutes));
-            OnPropertyChanged(nameof(EngineCardSummary));
-        }
-    }
     public int OfficialGroupQuietWindowMinutes
     {
         get => _officialGroupQuietWindowMinutes;
@@ -265,8 +251,8 @@ public sealed partial class MainWindowViewModel
                     _officialGroupQuietWindowMinutes == value) return;
                 Interlocked.Increment(ref _learningReadVersion);
                 _officialGroupQuietWindowMinutes = value;
-                if (_officialGroupMaxAgeMinutes < value)
-                    _officialGroupMaxAgeMinutes = AllOfficialQuietMaxAgeIntervals.FirstOrDefault(option => option.Minutes >= value)?.Minutes ?? value;
+                _officialGroupMaxAgeMinutes = AcademicLearningSettings.ResolveOfficialMaxSpanMinutes(
+                    _officialGroupMaxAgeMinutes, value);
                 _restoringLearningIntervals = true;
                 try
                 {
@@ -323,15 +309,28 @@ public sealed partial class MainWindowViewModel
         get => _officialGroupMaxAgeMinutes;
         set
         {
+            AcademicWorkflowController? workflowToSave = null;
+            string? accountKeyToSave = null;
             lock (_learningSnapshotApplyGate)
             {
-                if (value < _officialGroupQuietWindowMinutes) return;
+                if (_restoringLearningIntervals || _learningBusy && _academicFeedback is not null ||
+                    value < _officialGroupQuietWindowMinutes ||
+                    !OfficialQuietMaxAgeIntervals.Any(option => option.Minutes == value) ||
+                    _officialGroupMaxAgeMinutes == value) return;
+                Interlocked.Increment(ref _learningReadVersion);
+                SetProperty(ref _officialGroupMaxAgeMinutes, value, nameof(OfficialGroupMaxAgeMinutes));
+                OnPropertyChanged(nameof(OfficialCadenceRuleSummary));
+                OnPropertyChanged(nameof(HasCustomOfficialCadence));
+                OnPropertyChanged(nameof(EngineCardSummary));
+                LearningSettingEdited();
+                if (CanEditLearning && _academicFeedback is { } workflow && _learningAccountKey is { } accountKey)
+                {
+                    workflowToSave = workflow;
+                    accountKeyToSave = accountKey;
+                }
             }
-            ChangeLearningInterval(ref _officialGroupMaxAgeMinutes, value, OfficialQuietMaxAgeIntervals,
-                AcademicLearningInterval.OfficialQuietMaxAge, nameof(OfficialGroupMaxAgeMinutes));
-            OnPropertyChanged(nameof(OfficialCadenceRuleSummary));
-            OnPropertyChanged(nameof(HasCustomOfficialCadence));
-            OnPropertyChanged(nameof(EngineCardSummary));
+            if (workflowToSave is not null && accountKeyToSave is not null)
+                _learningIntervalSave = SaveLearningIntervalAsync(workflowToSave, accountKeyToSave, AcademicLearningInterval.OfficialQuietMaxAge, value);
         }
     }
     public int CommunitySummaryIntervalMinutes
@@ -392,10 +391,41 @@ public sealed partial class MainWindowViewModel
                 SetIntervalSaveStatus(interval, "频率已保存");
             }
         }
-        catch (Exception)
+        catch (Exception error)
         {
-            if (IsCurrentLearningScope(workflow, accountKey))
+            var isOfficialCadence = interval is AcademicLearningInterval.OfficialQuietWindow
+                or AcademicLearningInterval.OfficialQuietSettle or AcademicLearningInterval.OfficialQuietMaxAge;
+            if (isOfficialCadence || error is ArgumentOutOfRangeException)
+            {
+                AcademicLearningSnapshot? latestSnapshot = null;
+                try { latestSnapshot = await Task.Run(workflow.ReadLearningSnapshot); }
+                catch (Exception) { /* Fall back to cached snapshot when live read is unavailable. */ }
+                lock (_learningSnapshotApplyGate)
+                {
+                    if (!IsCurrentLearningScope(workflow, accountKey)) return;
+                    Interlocked.Increment(ref _learningReadVersion);
+                    var baseline = latestSnapshot?.Settings ?? _learningSettingsSnapshot;
+                    if (latestSnapshot is not null) _learningSettingsSnapshot = latestSnapshot.Settings;
+                    var saved = (baseline ?? new AcademicLearningSettings()).NormalizeOfficialCadence();
+                    _officialGroupQuietWindowMinutes = saved.OfficialGroupQuietWindowMinutes;
+                    _officialQuietSettleSeconds = saved.OfficialQuietSettleSeconds;
+                    _officialGroupMaxAgeMinutes = saved.OfficialGroupMaxAgeMinutes;
+                    if (baseline is not null)
+                    {
+                        if (interval == AcademicLearningInterval.CommunitySummary)
+                            _communitySummaryIntervalMinutes = baseline.CommunitySummaryIntervalMinutes;
+                        else if (interval == AcademicLearningInterval.ReviewLearning)
+                            _learningIntervalMinutes = baseline.LearningIntervalMinutes;
+                    }
+                    RestoreLearningIntervals();
+                    UpdateLearningSettingsDirty();
+                    SetIntervalSaveStatus(interval, "频率未保存，已恢复为已保存设置。");
+                }
+            }
+            else if (IsCurrentLearningScope(workflow, accountKey))
+            {
                 SetIntervalSaveStatus(interval, "频率未保存，可点「保存设置」重试。");
+            }
         }
         finally { SetLearningBusy(false); }
     }
@@ -514,7 +544,6 @@ public sealed partial class MainWindowViewModel
     {
         SummaryModelId = SummaryModelId,
         SummaryReasoningEffort = SummaryReasoning,
-        OfficialSummaryDelayMinutes = OfficialSummaryDelayMinutes,
         OfficialGroupQuietWindowMinutes = OfficialGroupQuietWindowMinutes,
         OfficialQuietSettleSeconds = OfficialQuietSettleSeconds,
         OfficialGroupMaxAgeMinutes = OfficialGroupMaxAgeMinutes,
@@ -609,9 +638,7 @@ public sealed partial class MainWindowViewModel
         else if (_learningSettingsDirty && previous is not null)
         {
             // Adopt externally saved intervals only where this view has no pending edit.
-            var intervalsChanged = UpdateInterval(ref _officialSummaryDelayMinutes, previous.OfficialSummaryDelayMinutes,
-                snapshot.Settings.OfficialSummaryDelayMinutes);
-            intervalsChanged |= UpdateInterval(ref _officialGroupQuietWindowMinutes, previous.OfficialGroupQuietWindowMinutes,
+            var intervalsChanged = UpdateInterval(ref _officialGroupQuietWindowMinutes, previous.OfficialGroupQuietWindowMinutes,
                 snapshot.Settings.OfficialGroupQuietWindowMinutes);
             intervalsChanged |= UpdateInterval(ref _officialQuietSettleSeconds, previous.OfficialQuietSettleSeconds,
                 snapshot.Settings.OfficialQuietSettleSeconds);
@@ -621,6 +648,13 @@ public sealed partial class MainWindowViewModel
                 snapshot.Settings.CommunitySummaryIntervalMinutes);
             intervalsChanged |= UpdateInterval(ref _learningIntervalMinutes, previous.LearningIntervalMinutes,
                 snapshot.Settings.LearningIntervalMinutes);
+            var reconciledMaxAge = AcademicLearningSettings.ResolveOfficialMaxSpanMinutes(
+                _officialGroupMaxAgeMinutes, _officialGroupQuietWindowMinutes);
+            if (reconciledMaxAge != _officialGroupMaxAgeMinutes)
+            {
+                _officialGroupMaxAgeMinutes = reconciledMaxAge;
+                intervalsChanged = true;
+            }
             if (intervalsChanged) RestoreLearningIntervals();
             if (_autoApplyLearnedRules == previous.AutoApplyLearnedRules)
                 SetProperty(ref _autoApplyLearnedRules, snapshot.Settings.AutoApplyLearnedRules, nameof(AutoApplyLearnedRules));
@@ -766,7 +800,6 @@ public sealed partial class MainWindowViewModel
         _learningReasoning = settings.ReasoningEffort;
         _summaryModelId = settings.SummaryModelId;
         _summaryReasoning = settings.SummaryReasoningEffort;
-        _officialSummaryDelayMinutes = settings.OfficialSummaryDelayMinutes;
         var normalized = settings.NormalizeOfficialCadence();
         _officialGroupQuietWindowMinutes = normalized.OfficialGroupQuietWindowMinutes;
         _officialQuietSettleSeconds = normalized.OfficialQuietSettleSeconds;
@@ -778,7 +811,7 @@ public sealed partial class MainWindowViewModel
         SetLearningModels(_learningModels.Select(model => model.Id));
         foreach (var name in new[] { nameof(LearningEnabled), nameof(LearnFromSummaries), nameof(LearnFromFeedback),
                      nameof(UseLearnedMemory), nameof(AutoApplyLearnedRules), nameof(LearningReasoningOptions), nameof(LearningReasoning),
-                     nameof(SummaryReasoningOptions), nameof(SummaryReasoning), nameof(IsOfficialQuietWindowEnabled),
+                     nameof(SummaryReasoningOptions), nameof(SummaryReasoning),
                      nameof(HasCustomOfficialCadence), nameof(OfficialCadenceRuleSummary),
                      nameof(EngineCardSummary), nameof(FilteringCardSummary), nameof(ManualRejectCardSummary), nameof(LearningCardSummary) }) OnPropertyChanged(name);
     }
@@ -789,16 +822,15 @@ public sealed partial class MainWindowViewModel
         _restoringLearningIntervals = true;
         try
         {
-            OfficialSummaryIntervals = IncludeSavedInterval(OfficialSummaryIntervals, _officialSummaryDelayMinutes);
             OfficialQuietMaxAgeIntervals = FilterMaxAgeChoices(_officialGroupQuietWindowMinutes);
             CommunitySummaryIntervals = IncludeSavedInterval(CommunitySummaryIntervals, _communitySummaryIntervalMinutes);
             LearningIntervals = IncludeSavedInterval(LearningIntervals, _learningIntervalMinutes);
-            foreach (var name in new[] { nameof(OfficialSummaryIntervals), nameof(OfficialQuietWindowIntervals),
+            foreach (var name in new[] { nameof(OfficialQuietWindowIntervals),
                          nameof(OfficialQuietSettleIntervals), nameof(OfficialQuietMaxAgeIntervals),
                          nameof(CommunitySummaryIntervals), nameof(LearningIntervals),
-                         nameof(OfficialSummaryDelayMinutes), nameof(OfficialGroupQuietWindowMinutes),
+                         nameof(OfficialGroupQuietWindowMinutes),
                          nameof(OfficialQuietSettleSeconds), nameof(OfficialGroupMaxAgeMinutes),
-                         nameof(IsOfficialQuietWindowEnabled), nameof(HasCustomOfficialCadence),
+                         nameof(HasCustomOfficialCadence),
                          nameof(OfficialCadenceRuleSummary), nameof(CommunitySummaryIntervalMinutes),
                          nameof(LearningIntervalMinutes), nameof(EngineCardSummary) })
                 OnPropertyChanged(name);

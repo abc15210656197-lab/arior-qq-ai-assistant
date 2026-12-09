@@ -491,14 +491,27 @@ public sealed class AcademicLearningStoreTests
     }
 
     [Theory]
-    [InlineData(0, 15, 0, true)] [InlineData(1440, 1440, 1440, true)]
-    [InlineData(-1, 180, 0, false)] [InlineData(1441, 180, 0, false)]
-    [InlineData(0, 14, 0, false)] [InlineData(0, 1441, 0, false)]
-    [InlineData(0, 180, -1, false)] [InlineData(0, 180, 1441, false)]
-    public void CadenceBoundariesPersistAndRejectInvalidValues(int official, int community, int learning, bool valid)
+    [InlineData(5, 30, 5, 15, 0, true)]
+    [InlineData(30, 300, 60, 1440, 1440, true)]
+    [InlineData(1, 60, 20, 180, 0, false)]
+    [InlineData(10, 45, 20, 180, 0, false)]
+    [InlineData(15, 60, 10, 180, 0, false)]
+    [InlineData(10, 60, 20, 14, 0, false)]
+    [InlineData(10, 60, 20, 1441, 0, false)]
+    [InlineData(10, 60, 20, 180, -1, false)]
+    [InlineData(10, 60, 20, 180, 1441, false)]
+    public void CadenceBoundariesPersistAndRejectInvalidValues(int cooldown, int settle, int maxSpan,
+        int community, int learning, bool valid)
     {
         using var f = new Fixture(); var store = f.Open(); var original = store.ReadLearningSnapshot().Settings;
-        var changed = original with { OfficialSummaryDelayMinutes = official, CommunitySummaryIntervalMinutes = community, LearningIntervalMinutes = learning };
+        var changed = original with
+        {
+            OfficialGroupQuietWindowMinutes = cooldown,
+            OfficialQuietSettleSeconds = settle,
+            OfficialGroupMaxAgeMinutes = maxSpan,
+            CommunitySummaryIntervalMinutes = community,
+            LearningIntervalMinutes = learning
+        };
         if (valid) { store.SaveLearningSettings(changed); Assert.Equal(changed, f.Open().ReadLearningSnapshot().Settings); }
         else { Assert.Throws<ArgumentException>(() => store.SaveLearningSettings(changed)); Assert.Equal(original, store.ReadLearningSnapshot().Settings); }
     }

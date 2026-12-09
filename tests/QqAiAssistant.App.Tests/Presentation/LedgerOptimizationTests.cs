@@ -102,7 +102,9 @@ public sealed class LedgerOptimizationTests
                         new AcademicQuietWaitingGroup("g2", "大物通知群", 1, now.AddMinutes(3))
                     ])
                 {
-                    QuietWaitingMessages = [waitMsg1, waitMsg2]
+                    QuietWaitingMessages = [waitMsg1, waitMsg2],
+                    OfficialBuffer = new AcademicOfficialBufferState(2, 2, now.AddMinutes(-2), now.AddSeconds(-20),
+                        now.AddMinutes(8), now.AddMinutes(18), now.AddMinutes(8), 60)
                 }
             };
             source.RaiseChanged();

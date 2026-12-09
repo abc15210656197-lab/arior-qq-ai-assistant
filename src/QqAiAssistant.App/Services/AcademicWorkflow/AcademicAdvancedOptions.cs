@@ -49,10 +49,6 @@ internal enum AcademicNoonWording { KeepWording, Noon }
 [JsonConverter(typeof(TolerantEnumConverter<AcademicPendingEndTime>))]
 internal enum AcademicPendingEndTime { Review, Drop }
 
-/// <summary>Whether the organizing interval still applies while the quiet window is on.</summary>
-[JsonConverter(typeof(TolerantEnumConverter<AcademicOfficialCadence>))]
-internal enum AcademicOfficialCadence { QuietWindowOnly, Both }
-
 /// <summary>What re-running a batch does to the items the previous run of it produced.</summary>
 [JsonConverter(typeof(TolerantEnumConverter<AcademicBatchRerun>))]
 internal enum AcademicBatchRerun { ReplaceUntouched, AddOnly, AskEachTime }
@@ -104,7 +100,6 @@ internal sealed record AcademicAdvancedOptions
     public AcademicNoonWording NoonWording { get; init; } = AcademicNoonWording.KeepWording;
     public AcademicPendingEndTime PendingEndTime { get; init; } = AcademicPendingEndTime.Review;
     public bool WeekDetailPictures { get; init; } = true;
-    public AcademicOfficialCadence OfficialCadence { get; init; } = AcademicOfficialCadence.QuietWindowOnly;
     public AcademicBatchRerun BatchRerun { get; init; } = AcademicBatchRerun.ReplaceUntouched;
     public AcademicChatImportDetection ChatImportDetection { get; init; } = AcademicChatImportDetection.ModelOnly;
     public AcademicChatArchiveImport ChatArchiveImport { get; init; } = AcademicChatArchiveImport.SearchThenPreview;
@@ -124,7 +119,7 @@ internal sealed record AcademicAdvancedOptions
         Enum.IsDefined(VerifiedDateReview) && Enum.IsDefined(ConflictResolution) && Enum.IsDefined(UnverifiedQuoteDisplay) &&
         Enum.IsDefined(Cancellation) && Enum.IsDefined(HeldItemChange) && Enum.IsDefined(ChangePublisher) &&
         Enum.IsDefined(CommunityOverOfficial) && Enum.IsDefined(EveningClock) && Enum.IsDefined(NoonWording) &&
-        Enum.IsDefined(PendingEndTime) && Enum.IsDefined(OfficialCadence) && Enum.IsDefined(BatchRerun) &&
+        Enum.IsDefined(PendingEndTime) && Enum.IsDefined(BatchRerun) &&
         Enum.IsDefined(ChatImportDetection) && Enum.IsDefined(ChatArchiveImport) && Enum.IsDefined(ChatContextCarry) &&
         Enum.IsDefined(ExpiredCatalogWindow) && Enum.IsDefined(ReviewModel) && AcademicRuleChecks.ValidModelId(ReviewModelId);
 
