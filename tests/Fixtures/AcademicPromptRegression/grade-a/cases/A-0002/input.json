@@ -1,0 +1,24 @@
+{
+  "profile": {"cohort": "2032级", "college": "松岭书院", "class": "河谷三班", "gender": "男", "courses": []},
+  "learned_rules": [],
+  "reject_rules": [],
+  "saved_items": [],
+  "batches": [
+    {
+      "step": "b1", "at": "2032-09-06T18:30:00+08:00",
+      "messages": [
+        {
+          "id": "m1", "group": "松岭书院活动通知", "group_kind": "official",
+          "sender": "陆助教", "sender_id": "p1", "at": "2032-09-06T18:12:00+08:00",
+          "text": "这次秋季木刻体验课还有名额，想去的同学9月9日17:00前报名。场次在这里 https://example.org/studio",
+          "links": [
+            {
+              "url": "https://example.org/studio", "title": "松岭工艺坊", "reachable": true,
+              "text": "春季陶绘体验课回顾：4月7日09:00在墨石楼102完成烧制展示，报名已结束。秋季木刻体验课开放预约，9月9日17:00截止。上课时间为9月13日14:00至16:00，地点松果楼204。"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "grade": null,
+  "evidence_id": null,
+  "category": "<错误类型>",
+  "family": "<同源题共用的匿名编号>",
+  "observed": "<当时卡片实际出现了什么错误>",
+  "guidance": "<用户明确指出应如何处理，转述，不粘贴原话>",
+  "limits": "<哪些信息未能核实，哪些只在合成情境中设定>",
+  "checks": [
+    {
+      "id": "F1", "step": "b1", "messages": ["m1"],
+      "inspect": "<查看本批哪张卡的哪些信息，必要时对照哪一批>",
+      "fail_if": "<看到什么现象就判定旧错复发>",
+      "accept": "<哪些差异可以接受>"
+    }
+  ]
+}

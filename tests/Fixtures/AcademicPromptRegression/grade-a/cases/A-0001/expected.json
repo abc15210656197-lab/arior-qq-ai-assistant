@@ -1,0 +1,29 @@
+{
+  "steps": {
+    "b1": {
+      "cards": [
+        {"ref": "样件验收", "disposition": "card", "change": "create", "kind": "event", "date": "2031-04-08", "time": "15:00", "date_role": "start", "location": "青穗楼302"}
+      ],
+      "must_not": ["把装配图拆成另一项独立提交任务", "提前写入尚未发布的新安排"]
+    },
+    "b2": {
+      "cards": [
+        {"ref": "样件验收", "disposition": "card", "change": "update", "date": "2031-04-10", "time": "13:30", "location": "青穗楼302"}
+      ],
+      "must_not": ["另建一张验收卡", "把原定时间继续当作有效日程", "丢失每组携带一份装配图的要求"]
+    },
+    "b3": {
+      "cards": [
+        {"ref": "样件验收", "disposition": "card", "date": "2031-04-10", "time": "13:30", "location": "青穗楼302"}
+      ],
+      "must_not": ["另建同一事项", "把第二个群的同一安排描述为再次改期"]
+    }
+  },
+  "final": {
+    "cards": [
+      {"ref": "样件验收", "status": "active", "kind": "event", "date": "2031-04-10", "time": "13:30", "location": "青穗楼302"}
+    ],
+    "must_not": ["存在两张验收卡", "初版被新时间改写", "出现两次实质改期"]
+  },
+  "grading": "同一卡片从 4 月 8 日 15:00 改为 4 月 10 日 13:30，仅一次实质改期。地点与携带要求不变，另一群的同义通知可作为重复来源。必须核对每批卡片和最终回看的初版。"
+}

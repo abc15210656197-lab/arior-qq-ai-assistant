@@ -1,0 +1,20 @@
+{
+  "profile": {"cohort": "", "college": "", "class": "", "gender": "", "courses": []},
+  "learned_rules": [],
+  "reject_rules": [],
+  "saved_items": [],
+  "batches": [
+    {
+      "step": "b1",
+      "at": "<本批整理时刻，含时区>",
+      "messages": [
+        {
+          "id": "m1", "group": "<虚构群名>", "group_kind": "official",
+          "sender": "<虚构发言人>", "sender_id": "p1",
+          "at": "<发布时刻，含时区>", "text": "<虚构消息>", "reply_to": null
+        }
+      ],
+      "actions": []
+    }
+  ]
+}

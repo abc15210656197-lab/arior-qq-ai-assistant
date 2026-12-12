@@ -1,0 +1,15 @@
+{
+  "steps": {
+    "b1": {
+      "cards": [
+        {"ref": "<同一事项沿用同一引用>", "disposition": "card", "change": "create", "kind": "task"}
+      ],
+      "must_not": ["<本批不能发生的行为>"]
+    }
+  },
+  "final": {
+    "cards": [{"ref": "<同一事项沿用同一引用>", "status": "active"}],
+    "must_not": ["<最终仍不得出现的结果>"]
+  },
+  "grading": "<全题通过标准，包括可接受的等价结果>"
+}

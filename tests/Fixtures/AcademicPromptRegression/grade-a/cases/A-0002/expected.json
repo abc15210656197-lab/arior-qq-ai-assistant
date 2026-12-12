@@ -1,0 +1,21 @@
+{
+  "steps": {
+    "b1": {
+      "cards": [
+        {
+          "ref": "秋季木刻体验课", "disposition": "card", "change": "create", "kind": "task",
+          "date": "2032-09-09", "time": "17:00", "date_role": "deadline", "session_count": 1,
+          "sessions": [{"date": "2032-09-13", "time": "14:00", "end_time": "16:00", "location": "松果楼204"}]
+        }
+      ],
+      "must_not": ["把报名标题写成春季陶绘", "列入往期场次或混入旧教室", "将开课时间当成报名截止"]
+    }
+  },
+  "final": {
+    "cards": [
+      {"ref": "秋季木刻体验课", "status": "active", "date": "2032-09-09", "time": "17:00", "date_role": "deadline", "session_count": 1}
+    ],
+    "must_not": ["另建已结束活动的报名卡", "标题属于往期而截止时间属于本期"]
+  },
+  "grading": "只为当前木刻体验课建一张报名卡，截止 9 月 9 日 17:00，唯一场次是 9 月 13 日下午的木刻课。标题、正文、截止和场次须指向同一期。"
+}
