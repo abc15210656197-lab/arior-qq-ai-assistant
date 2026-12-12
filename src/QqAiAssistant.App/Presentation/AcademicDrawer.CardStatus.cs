@@ -142,9 +142,12 @@ internal partial class AcademicDrawer
 
         public double CardDetailsMaxHeight => IsDetailsTextExpanded ? double.PositiveInfinity : CollapsedDetailsHeight;
 
+        // A replay can freeze every row at one instant without changing the live clock.
+        internal DateTimeOffset? SnapshotInstant { get; init; }
+
         /// <summary>Computed once per snapshot row; the drawer rebuilds rows whenever the workflow changes.</summary>
         public AcademicCardStatus Status => _status ??= ShowsStatus
-            ? AcademicCardStatus.For(Item.Value, DateTimeOffset.UtcNow, includeKeyDates: CanUseLayeredCardText)
+            ? AcademicCardStatus.For(Item.Value, SnapshotInstant ?? DateTimeOffset.UtcNow, includeKeyDates: CanUseLayeredCardText)
             : AcademicCardStatus.None;
 
         // An earlier version drawn in the update history shows how the card then read, not where it stands now.

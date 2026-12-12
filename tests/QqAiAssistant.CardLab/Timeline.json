@@ -1,0 +1,2472 @@
+{
+  "anchor": "2031-05-08T20:30:00+08:00",
+  "phases": [
+    {
+      "label": "通知前",
+      "at": "2031-05-05T08:59:59+08:00"
+    },
+    {
+      "label": "首批报名",
+      "at": "2031-05-05T09:00:00+08:00"
+    },
+    {
+      "label": "补充通知",
+      "at": "2031-05-07T12:00:00+08:00"
+    },
+    {
+      "label": "截止前 1 秒",
+      "at": "2031-05-08T20:29:59+08:00"
+    },
+    {
+      "label": "截止时刻",
+      "at": "2031-05-08T20:30:00+08:00"
+    },
+    {
+      "label": "截止后 1 秒",
+      "at": "2031-05-08T20:30:01+08:00"
+    },
+    {
+      "label": "公布日",
+      "at": "2031-05-09T00:00:00+08:00"
+    },
+    {
+      "label": "结果补充",
+      "at": "2031-05-09T14:00:00+08:00"
+    },
+    {
+      "label": "公布日结束前",
+      "at": "2031-05-09T23:59:59+08:00"
+    },
+    {
+      "label": "次日零点",
+      "at": "2031-05-10T00:00:00+08:00"
+    },
+    {
+      "label": "开场前 1 秒",
+      "at": "2031-05-10T09:59:59+08:00"
+    },
+    {
+      "label": "首场开始",
+      "at": "2031-05-10T10:00:00+08:00"
+    },
+    {
+      "label": "结束前 1 秒",
+      "at": "2031-05-10T10:59:59+08:00"
+    },
+    {
+      "label": "首场结束",
+      "at": "2031-05-10T11:00:00+08:00"
+    },
+    {
+      "label": "原卡对应状态",
+      "at": "2031-05-10T19:40:00+08:00"
+    },
+    {
+      "label": "次日上午",
+      "at": "2031-05-11T10:00:00+08:00"
+    },
+    {
+      "label": "上午场结束",
+      "at": "2031-05-11T11:00:00+08:00"
+    },
+    {
+      "label": "末场开始",
+      "at": "2031-05-11T15:00:00+08:00"
+    },
+    {
+      "label": "末场结束前",
+      "at": "2031-05-11T15:59:59+08:00"
+    },
+    {
+      "label": "工作坊结束",
+      "at": "2031-05-11T16:00:00+08:00"
+    },
+    {
+      "label": "全部结束",
+      "at": "2031-05-12T00:00:00+08:00"
+    }
+  ],
+  "cases": [
+    {
+      "id": "A-0044",
+      "title": "影像技能工作坊报名",
+      "kind": "signup",
+      "details": "提交课前练习，入选结果 5 月 9 日公布。参加时请带电脑。六场任选一场。",
+      "at": "2031-05-08T20:30:00+08:00",
+      "sessions": [
+        {
+          "at": "2031-05-10T10:00:00+08:00",
+          "end": "11:00",
+          "room": "松楼101",
+          "name": "测光"
+        },
+        {
+          "at": "2031-05-10T10:00:00+08:00",
+          "end": "11:00",
+          "room": "松楼102",
+          "name": "构图"
+        },
+        {
+          "at": "2031-05-10T10:00:00+08:00",
+          "end": "11:00",
+          "room": "松楼103",
+          "name": "采音"
+        },
+        {
+          "at": "2031-05-10T10:00:00+08:00",
+          "end": "11:00",
+          "room": "松楼104",
+          "name": "剪辑"
+        },
+        {
+          "at": "2031-05-11T10:00:00+08:00",
+          "end": "11:00",
+          "room": "松楼201",
+          "name": "布光"
+        },
+        {
+          "at": "2031-05-11T15:00:00+08:00",
+          "end": "16:00",
+          "room": "松楼202",
+          "name": "调色"
+        }
+      ],
+      "results": "2031-05-09",
+      "updates": [
+        {
+          "index": 2,
+          "text": "练习提交与结果查询共用一个入口。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:00:00+08:00",
+                "text": "影像技能工作坊开始报名，5月8日20:30截止，5月9日公布入选结果。交一份课前练习，参加时带电脑。5月10日10:00–11:00松楼101测光、102构图、103采音、104剪辑，5月11日10:00–11:00松楼201布光，15:00–16:00松楼202调色，六场中任选一场。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-05T09:06:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭影像社",
+                "group_kind": "community",
+                "sender": "社团值班",
+                "sender_id": "p2",
+                "at": "2031-05-05T09:06:00+08:00",
+                "text": "转发影像技能工作坊，课前练习和结果查询用同一个入口。报名截止是周四20:30，场次见书院安排。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0002",
+      "title": "秋季木刻体验课报名",
+      "kind": "signup",
+      "details": "松果楼204，限额预约。表单中的春季陶绘课是往期回顾。",
+      "at": "2031-05-08T20:30:00+08:00",
+      "sessions": [
+        {
+          "at": "2031-05-10T10:00:00+08:00",
+          "end": "12:00",
+          "room": "松果楼204",
+          "name": "木刻"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2032级",
+          "college": "松岭书院",
+          "class": "河谷三班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院活动通知",
+                "group_kind": "official",
+                "sender": "陆助教",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:00:00+08:00",
+                "text": "这次秋季木刻体验课开放报名，5月8日20:30前提交。场次在这里 https://example.org/studio",
+                "links": [
+                  {
+                    "url": "https://example.org/studio",
+                    "title": "松岭工艺坊",
+                    "reachable": true,
+                    "text": "往期回顾，春季陶绘体验课已结束。秋季木刻体验课 5月8日20:30 截止，5月10日10:00–12:00 在松果楼204 上课。"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-05T09:25:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "工艺坊交流群",
+                "group_kind": "community",
+                "sender": "社员",
+                "sender_id": "p2",
+                "at": "2031-05-05T09:25:00+08:00",
+                "text": "转发，春季陶绘体验课也在这里报。 https://example.org/studio",
+                "links": [
+                  {
+                    "url": "https://example.org/studio",
+                    "title": "松岭工艺坊",
+                    "reachable": true,
+                    "text": "往期回顾，春季陶绘体验课已结束。秋季木刻体验课 5月8日20:30 截止，5月10日10:00–12:00 在松果楼204 上课。"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "step": "b3",
+            "at": "2031-05-05T09:36:00+08:00",
+            "messages": [
+              {
+                "id": "m3",
+                "group": "松岭书院活动通知",
+                "group_kind": "official",
+                "sender": "陆助教",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:36:00+08:00",
+                "text": "刚才的转发把名字写错了，这个入口只有秋季木刻体验课正在报名。",
+                "links": [
+                  {
+                    "url": "https://example.org/studio",
+                    "title": "松岭工艺坊",
+                    "reachable": true,
+                    "text": "春季陶绘体验课回顾：4月7日09:00在墨石楼102完成烧制展示，报名已结束。秋季木刻体验课开放预约，9月9日17:00截止。上课时间为9月13日14:00至16:00，地点松果楼204。"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0015",
+      "title": "桥梁讲堂报名",
+      "kind": "signup",
+      "details": "自愿报名，讲堂在青楼202，结束时间未公布。",
+      "at": "2031-05-08T20:30:00+08:00",
+      "sessions": [
+        {
+          "at": "2031-05-10T10:00:00+08:00",
+          "end": null,
+          "room": "青楼202",
+          "name": "桥梁讲堂"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:00:00+08:00",
+                "text": "桥梁讲堂开放报名，5月8日20:30关闭表单。详情看海报。 https://example.org/event/0015",
+                "links": [
+                  {
+                    "url": "https://example.org/event/0015",
+                    "title": "详情",
+                    "reachable": true,
+                    "text": "桥梁讲堂在5月10日10:00于青楼202开讲，自愿参加。"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0024",
+      "title": "风洞实验室开放日预约",
+      "kind": "signup",
+      "details": "入场需要预约通过。",
+      "at": "2031-05-08T20:30:00+08:00",
+      "sessions": [
+        {
+          "at": "2031-05-10T10:00:00+08:00",
+          "end": null,
+          "room": "风洞实验室",
+          "name": "开放日"
+        }
+      ],
+      "updates": [
+        {
+          "index": 3,
+          "text": "预约通过的同学请按时入场，未说明个人结果。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:00:00+08:00",
+                "text": "风洞实验室开放日开始预约。5月8日20:30前提交，5月10日10:00开始参观。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-07T10:00:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-07T10:00:00+08:00",
+                "text": "再提醒一下，10日上午10时的风洞实验室开放日预约，明晚20:30关闭。"
+              }
+            ]
+          },
+          {
+            "step": "b3",
+            "at": "2031-05-09T11:05:00+08:00",
+            "messages": [
+              {
+                "id": "m3",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-09T11:05:00+08:00",
+                "text": "风洞开放日预约通过的同学明早10点按时入场。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0026",
+      "title": "陶瓷展导览报名",
+      "kind": "signup",
+      "details": "报名和导览是相邻两天的同一钟点。",
+      "at": "2031-05-08T20:30:00+08:00",
+      "sessions": [
+        {
+          "at": "2031-05-09T20:30:00+08:00",
+          "end": null,
+          "room": null,
+          "name": "导览"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:00:00+08:00",
+                "text": "陶瓷展导览开始报名。5月8日20:30关表，5月9日20:30开始导览。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0029",
+      "title": "水彩写生报名",
+      "kind": "signup",
+      "details": "周日下午写生，具体钟点待定。",
+      "at": "2031-05-08T20:30:00+08:00",
+      "sessions": [
+        {
+          "at": "2031-05-11",
+          "end": null,
+          "room": null,
+          "name": "水彩写生（下午）"
+        }
+      ],
+      "deadlineFrom": 3,
+      "updates": [
+        {
+          "index": 3,
+          "text": "补充登记截止时间。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:00:00+08:00",
+                "text": "5月11日下午水彩写生，想参加的同学请登记。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-05T11:00:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "本人操作",
+                "group_kind": "user",
+                "sender": "本人",
+                "sender_id": "self",
+                "at": "2031-05-05T11:00:00+08:00",
+                "text": "把水彩写生这张卡标为已读。"
+              }
+            ]
+          },
+          {
+            "step": "b3",
+            "at": "2031-05-07T09:30:00+08:00",
+            "messages": [
+              {
+                "id": "m3",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-07T09:30:00+08:00",
+                "text": "补充一下，写生登记明晚20:30截止。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0033",
+      "title": "第四期配音营报名",
+      "kind": "signup",
+      "details": "请提交试音后等待结果。",
+      "at": "2031-05-08T20:30:00+08:00",
+      "sessions": [],
+      "updates": [
+        {
+          "index": 2,
+          "text": "已发布入选结果，未入选也能旁听。"
+        },
+        {
+          "index": 3,
+          "text": "查询码见附图。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:00:00+08:00",
+                "text": "第四期配音营开始招募，交试音后等结果，5月8日20:30截止。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-09T10:00:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-09T10:00:00+08:00",
+                "text": "第四期结果已出，没入选也能来旁听。"
+              }
+            ]
+          },
+          {
+            "step": "b3",
+            "at": "2031-05-09T10:04:00+08:00",
+            "messages": [
+              {
+                "id": "m3",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-09T10:04:00+08:00",
+                "text": "试音结果的查询码见附图。",
+                "attachment_description": "合成查询码，用途为查看配音营入选情况。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0001",
+      "title": "纸桥测绘样件验收",
+      "kind": "event",
+      "details": "青穗楼302，每组带一份装配图。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "originalAt": "2031-05-08T11:30:00+08:00",
+      "changedFrom": 2,
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "汀禾书院",
+          "class": "微光一班",
+          "gender": "女",
+          "courses": [
+            "纸桥测绘"
+          ]
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T10:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "微光一班班务",
+                "group_kind": "official",
+                "sender": "桑老师",
+                "sender_id": "p1",
+                "at": "2031-05-05T10:00:00+08:00",
+                "text": "咱班纸桥测绘的样件验收，5月8日11:30在青穗楼302。每组带一份装配图。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-06T10:07:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "微光一班班务",
+                "group_kind": "official",
+                "sender": "桑老师",
+                "sender_id": "p1",
+                "at": "2031-05-06T10:07:00+08:00",
+                "reply_to": "m1",
+                "text": "纸桥测绘样件验收挪到5月10日10:00，还是青穗楼302，其他要求照旧。"
+              }
+            ]
+          },
+          {
+            "step": "b3",
+            "at": "2031-05-06T10:11:00+08:00",
+            "messages": [
+              {
+                "id": "m3",
+                "group": "纸桥测绘课程群",
+                "group_kind": "official",
+                "sender": "桑老师",
+                "sender_id": "p1",
+                "at": "2031-05-06T10:11:00+08:00",
+                "text": "微光一班的同学注意，纸桥测绘样件验收调整至5月10日上午十点，青穗楼302。每组记得带一份装配图。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0006",
+      "title": "制图期中考试",
+      "kind": "event",
+      "details": "考场稍后发布。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "updates": [
+        {
+          "index": 2,
+          "text": "考前登录教务系统查座位号。",
+          "replace": true
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T11:05:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T11:05:00+08:00",
+                "text": "制图期中考定在5月10日10:00，考场稍后发布。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-06T09:10:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-06T09:10:00+08:00",
+                "text": "本次制图考试的座位号已上网，登录教务系统查看。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0008",
+      "title": "松楼交卡",
+      "kind": "event",
+      "details": "男生在松楼交卡。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "end": "10:30",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": [],
+          "context": "男生"
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T12:20:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T12:20:00+08:00",
+                "text": "男生5月10日10:00到10:30在松楼交卡，女生同一时段到石楼交卡。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0009",
+      "title": "交回借阅卡",
+      "kind": "event",
+      "details": "请到服务台交还借阅卡。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "end": "10:30",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T16:10:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T16:10:00+08:00",
+                "text": "周六上午10:00到10:30，在服务台交回借阅卡。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0013",
+      "title": "地质讲坛第三场",
+      "kind": "event",
+      "details": "在岩楼101举行。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "updates": [
+        {
+          "index": 2,
+          "text": "教室改到岩楼308。",
+          "replace": true
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T16:10:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T16:10:00+08:00",
+                "text": "第三场地质讲坛周六10:00在岩楼101。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-06T10:00:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-06T10:00:00+08:00",
+                "text": "第三场地质讲坛教室改到岩楼308，时间不动。"
+              }
+            ]
+          },
+          {
+            "step": "b3",
+            "at": "2031-05-06T10:05:00+08:00",
+            "messages": [
+              {
+                "id": "m3",
+                "group": "山谷班班级群",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-06T10:05:00+08:00",
+                "text": "请注意，周六10点的第三场地质讲坛已迁至岩楼308。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0018",
+      "title": "体验营 · 摄影课",
+      "kind": "event",
+      "details": "已选择摄影，其他课不排入周历。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "showFrom": 2,
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": [],
+          "context": "报名时还没选课"
+        },
+        "learned_rules": [
+          {
+            "id": "r1",
+            "group": "松岭书院通知",
+            "text": "已报名体验营，目前还没选课。"
+          }
+        ],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T19:05:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T19:05:00+08:00",
+                "text": "体验营报名后选课。5月10日8点有木工，10点有陶艺和摄影，任选一项。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-06T08:15:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "本人操作",
+                "group_kind": "user",
+                "sender": "本人",
+                "sender_id": "self",
+                "at": "2031-05-06T08:15:00+08:00",
+                "text": "我选了上午10点的摄影课。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0019",
+      "title": "实验安全课",
+      "kind": "event",
+      "details": "全员参加，教室待定。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T19:20:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T19:20:00+08:00",
+                "text": "周六上午十点整上实验安全课，全员参加。教室之后通知。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0020",
+      "title": "观测队例会",
+      "kind": "event",
+      "details": "星楼203，请带记录册。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "updates": [
+        {
+          "index": 2,
+          "text": "尚未到场的同学请抓紧。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-07T09:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-07T09:00:00+08:00",
+                "text": "周六10点的观测队例会在星楼203，带记录册。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-10T09:58:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-10T09:58:00+08:00",
+                "text": "还没到星楼203的同学抓紧了。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0021",
+      "title": "数字实践周 · 古地图配准",
+      "kind": "choice",
+      "details": "同主题两场任选。色彩校准是另一讲题。",
+      "sessions": [
+        {
+          "at": "2031-05-10T10:00:00+08:00",
+          "end": "11:00",
+          "room": "溪楼201",
+          "name": "古地图配准"
+        },
+        {
+          "at": "2031-05-10T14:00:00+08:00",
+          "end": "15:00",
+          "room": "溪楼201",
+          "name": "古地图配准"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T19:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T19:00:00+08:00",
+                "text": "第二届数字实践周开放了，日程见详情。 https://example.org/event/0021",
+                "links": [
+                  {
+                    "url": "https://example.org/event/0021",
+                    "title": "详情",
+                    "reachable": true,
+                    "text": "古地图配准，溪楼201，5月10日10:00–11:00、14:00–15:00，内容相同任选一场。色彩校准，溪楼301，5月10日14:00–15:00。"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0023",
+      "title": "读诗会",
+      "kind": "event",
+      "details": "在林楼305举行。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "originalAt": "2031-05-10T12:00:00+08:00",
+      "changedFrom": 2,
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T10:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T10:00:00+08:00",
+                "text": "周六读诗会12:00在林楼305。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-06T14:15:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-06T14:15:00+08:00",
+                "text": "周六读诗会提前到10:00，地点照旧。"
+              }
+            ]
+          },
+          {
+            "step": "b3",
+            "at": "2031-05-10T09:20:00+08:00",
+            "messages": [
+              {
+                "id": "m3",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-10T09:20:00+08:00",
+                "text": "今天10点林楼305的读诗会，别忘了。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0025",
+      "title": "急救实训",
+      "kind": "event",
+      "details": "全班参加，具体房间待通知。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "updates": [
+        {
+          "index": 2,
+          "text": "全班参加，地点在云楼210。",
+          "replace": true
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T10:05:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T10:05:00+08:00",
+                "text": "周六10:00全班做急救实训，具体房间稍后通知。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-08T11:30:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-08T11:30:00+08:00",
+                "text": "这周六上午十点的急救实训在云楼210。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0027",
+      "title": "海洋馆开馆仪式",
+      "kind": "event",
+      "details": "在园区礼堂举行。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "updates": [
+        {
+          "index": 2,
+          "text": "请领取附件中的入场券。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T10:05:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T10:05:00+08:00",
+                "text": "5月10日10:00在园区礼堂举行海洋馆开馆仪式。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-08T14:30:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-08T14:30:00+08:00",
+                "text": "海洋馆开馆仪式入场券见附件，记得领取。",
+                "attachment_description": "模拟票面显示「海洋馆开馆仪式，5月10日10:00，园区礼堂」。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0031",
+      "title": "太极集合",
+      "kind": "event",
+      "details": "青石公园南门集合。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-08T14:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "手动导入",
+                "group_kind": "manual",
+                "sender": "本人",
+                "sender_id": "self",
+                "at": "2031-05-08T14:00:00+08:00",
+                "text": "本周六早上十点在青石公园南门集合练太极。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0032",
+      "title": "自然观察集合",
+      "kind": "event",
+      "details": "集合点是星河公园西门。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-07T12:10:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "手动导入",
+                "group_kind": "manual",
+                "sender": "本人",
+                "sender_id": "self",
+                "at": "2031-05-07T12:10:00+08:00",
+                "text": "周六上午10:00在星河公园西门集合参加自然观察。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-09T17:10:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-09T17:10:00+08:00",
+                "text": "明早自然观察别迟到，老地方星河西门见。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0035",
+      "title": "春季读书交流会（拟定）",
+      "kind": "event",
+      "details": "拟在南厅举行，等待正式通知。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "end": "11:00",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T10:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T10:00:00+08:00",
+                "text": "春季读书交流会拟于5月10日上午10点至11点在南厅举行。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0037",
+      "title": "持展证验票",
+      "kind": "event",
+      "details": "提前领证、填写编号。仅松岭时段。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "end": "11:00",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": [],
+          "context": "松岭书院"
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-09T09:20:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-09T09:20:00+08:00",
+                "text": "今天向班长领展证，填好编号保管。明天凭证到展馆验票，松岭书院10到11点，云亭书院11到12点。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0039",
+      "title": "航模队试飞",
+      "kind": "event",
+      "details": "北操场，限队员。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "updates": [
+        {
+          "index": 2,
+          "text": "不能参加的队员请提前请假。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:40:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "航模队",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:40:00+08:00",
+                "text": "航模队本学期最后一次实操为周六10点试飞，北操场，限队员。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-05T09:41:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "航模队",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:41:00+08:00",
+                "text": "最后一场啦，不能来的队员记得提前请假。",
+                "reply_to": "m1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0041",
+      "title": "飞盘队集合",
+      "kind": "event",
+      "details": "本期队员在西场集合，穿运动鞋。请核对是否属于本期队员。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T14:10:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T14:10:00+08:00",
+                "text": "本期开营的飞盘队员周六上午10点在西场集合，穿运动鞋。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0042",
+      "title": "创新分享会",
+      "kind": "event",
+      "details": "青松厅，首版通知写 11:00 结束。",
+      "at": "2031-05-10T10:00:00+08:00",
+      "end": "11:00",
+      "updates": [
+        {
+          "index": 2,
+          "text": "另一版海报写 11:45，请核对结束时间。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:05:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:05:00+08:00",
+                "text": "创新分享会周六10:00–11:00，青松厅。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-06T18:10:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-06T18:10:00+08:00",
+                "text": "分享会的另一版海报到了。 https://example.org/event/0042",
+                "links": [
+                  {
+                    "url": "https://example.org/event/0042",
+                    "title": "详情",
+                    "reachable": true,
+                    "text": "创新分享会，5月10日10:00–11:45，青松厅。"
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "endDisputedFrom": 2
+    },
+    {
+      "id": "A-0028",
+      "title": "植物拓印体验报名",
+      "kind": "choice",
+      "details": "周六上午，未给出具体时间。",
+      "sessions": [
+        {
+          "at": "2031-05-10",
+          "end": null,
+          "room": null,
+          "name": "植物拓印（上午）"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T11:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T11:00:00+08:00",
+                "text": "本周六上午开放植物拓印体验，想来的同学请填表，名额有限。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0038",
+      "title": "到馆盖章",
+      "kind": "event",
+      "details": "08:00–08:30 或 13:30–14:00。10:00–11:00 没课的也能去。",
+      "at": "2031-05-10",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": [],
+          "context": "松岭书院"
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T10:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T10:00:00+08:00",
+                "text": "松岭同学周六到馆盖章，08:00–08:30或13:30–14:00，10:00–11:00没课的也能去。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0004",
+      "title": "材料学线上答疑",
+      "kind": "event",
+      "details": "周六晚讲往年期末卷。",
+      "at": "2031-05-10",
+      "companion": {
+        "title": "气象学线上答疑",
+        "details": "周六晚讲基础题。",
+        "index": 2
+      },
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": [
+            "材料学",
+            "气象学"
+          ]
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "材料学课程群",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:00:00+08:00",
+                "text": "周六晚上线上答疑，主要讲前几年的期末卷。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-05T09:03:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "气象学课程群",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:03:00+08:00",
+                "text": "周六晚上的线上答疑只讲基础题。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0011",
+      "title": "朗读沙龙",
+      "kind": "event",
+      "details": "周六晚在东区，周日晚在西区。",
+      "at": "2031-05-10",
+      "showFrom": 2,
+      "companion": {
+        "title": "朗读沙龙 · 西区",
+        "at": "2031-05-11",
+        "details": "周日晚，具体钟点未公布。",
+        "index": 2
+      },
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T15:10:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "朗读社",
+                "group_kind": "community",
+                "sender": "社员",
+                "sender_id": "p1",
+                "at": "2031-05-05T15:10:00+08:00",
+                "text": "这周的朗读沙龙还照常吗？"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-05T18:45:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "朗读社",
+                "group_kind": "community",
+                "sender": "社员",
+                "sender_id": "p2",
+                "at": "2031-05-05T18:45:00+08:00",
+                "text": "照常，周六晚在东区，周日晚在西区。",
+                "reply_to": "m1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0016",
+      "title": "本科生体育课停课",
+      "kind": "notice",
+      "details": "场馆检修，当天停课。",
+      "at": "2031-05-10",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:00:00+08:00",
+                "text": "场馆检修，5月10日所有本科生全天暂停体育课。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-05T09:01:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "艺术班班级群",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:01:00+08:00",
+                "text": "转发，周六本科体育课全天停一次，因场馆检修。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0017",
+      "title": "新一期棋会",
+      "kind": "event",
+      "details": "周六，具体钟点和地点未确认。",
+      "at": "2031-05-10",
+      "showFrom": 3,
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-02T10:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "棋社",
+                "group_kind": "community",
+                "sender": "社员",
+                "sender_id": "p1",
+                "at": "2031-05-02T10:00:00+08:00",
+                "text": "本周六棋会在松楼104，19点开始。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-09T14:00:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "棋社",
+                "group_kind": "community",
+                "sender": "社员",
+                "sender_id": "p2",
+                "at": "2031-05-09T14:00:00+08:00",
+                "text": "明天还有棋会吗？"
+              }
+            ]
+          },
+          {
+            "step": "b3",
+            "at": "2031-05-09T14:04:00+08:00",
+            "messages": [
+              {
+                "id": "m3",
+                "group": "棋社",
+                "group_kind": "community",
+                "sender": "社员",
+                "sender_id": "p3",
+                "at": "2031-05-09T14:04:00+08:00",
+                "text": "有。",
+                "reply_to": "m2"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0022",
+      "title": "周六午间合唱排练暂停",
+      "kind": "notice",
+      "details": "转述，尚未证实。",
+      "at": "2031-05-10",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T08:50:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "合唱社交流群",
+                "group_kind": "community",
+                "sender": "社员",
+                "sender_id": "p1",
+                "at": "2031-05-05T08:50:00+08:00",
+                "text": "听班委说，这周六午间的合唱排练停一次。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0030",
+      "title": "参观院史馆",
+      "kind": "event",
+      "details": "下午，具体几点稍后通知。",
+      "at": "2031-05-10",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T18:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T18:00:00+08:00",
+                "text": "本周六下午安排院史馆参观，具体几点稍后通知。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0003",
+      "title": "提交测绘学作业",
+      "kind": "task",
+      "details": "本课下午上课前交齐已布置的习题。",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": [
+            "测绘学"
+          ]
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T08:20:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "测绘学课程群",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T08:20:00+08:00",
+                "text": "下午上课前交齐之前布置的所有习题。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0005",
+      "title": "城市史第三单元自测",
+      "kind": "task",
+      "details": "在星读平台完成本单元自测。",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T10:30:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "城市史（星读平台）",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T10:30:00+08:00",
+                "text": "第三单元的自测已经开放，请完成。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0007",
+      "title": "提交采样记录表",
+      "kind": "task",
+      "details": "做过野外采样的小组提交记录表并附现场草图。",
+      "updates": [
+        {
+          "index": 2,
+          "text": "没画图的可填文字说明。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T12:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T12:00:00+08:00",
+                "text": "做过野外采样的小组请交记录表，附现场草图。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-05T12:02:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T12:02:00+08:00",
+                "text": "如果当时没能画图，那一栏填文字说明也可以。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0012",
+      "title": "光学小测成绩",
+      "kind": "notice",
+      "details": "预计下周公布。",
+      "showFrom": 2,
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": [
+            "光学",
+            "光学"
+          ]
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T14:00:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "光学课程群",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T14:00:00+08:00",
+                "text": "光学小测的分数可以查了吗？"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-05T15:02:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "光学课程群",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T15:02:00+08:00",
+                "text": "没呢，下周公布。",
+                "reply_to": "m1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0034",
+      "title": "化学练习提示",
+      "kind": "notice",
+      "details": "第8题先配平，第9题核对单位。",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T09:10:30+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "化学练习课",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:10:00+08:00",
+                "text": "本周化学练习第8题可以先配平。"
+              },
+              {
+                "id": "m2",
+                "group": "化学练习课",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T09:10:30+08:00",
+                "text": "第9题计算结束要核对单位。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0036",
+      "title": "日语听力第六课跟读",
+      "kind": "task",
+      "details": "请提交音频跟读。",
+      "updates": [
+        {
+          "index": 2,
+          "text": "文件名写组别。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": [
+            "日语听力",
+            "日语听力"
+          ]
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T10:15:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "日语听力课程群",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T10:15:00+08:00",
+                "text": "日语听力第六课，请提交音频跟读。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-05T10:25:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "group": "日语听力课程群",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T10:25:00+08:00",
+                "text": "刚才布置的六课跟读，文件名写组别。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0040",
+      "title": "线代习题 2.1",
+      "kind": "task",
+      "details": "请完成第 2、5、8 题。",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": [
+            "线性代数"
+          ]
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T11:50:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "线性代数课程群",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T11:50:00+08:00",
+                "text": "这次作业见图。",
+                "attachment_description": "合成图片文字为「习题 2.1 选做第 2、5、8 题」。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0043",
+      "title": "地质学第四单元练习",
+      "kind": "task",
+      "details": "岩石分类和剖面图，本周完成。",
+      "updates": [
+        {
+          "index": 3,
+          "text": "补充提交入口，两部分练习均从课程平台的作业入口提交。"
+        }
+      ],
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "gender": "男",
+          "class": "山谷一班",
+          "courses": [
+            "地质学"
+          ]
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-07T09:05:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "地质学课程群",
+                "group_kind": "official",
+                "sender": "助教",
+                "sender_id": "p1",
+                "at": "2031-05-07T09:00:00+08:00",
+                "text": "地质学第四单元的练习这周做完，内容有岩石分类和剖面图。交到哪儿稍后说。"
+              }
+            ]
+          },
+          {
+            "step": "b2",
+            "at": "2031-05-08T10:10:00+08:00",
+            "messages": [
+              {
+                "id": "m2",
+                "at": "2031-05-08T10:00:00+08:00",
+                "text": "有人说剖面图不用画了，有正式说明吗？",
+                "group": "地质学课程群",
+                "group_kind": "official",
+                "sender": "同学",
+                "sender_id": "p2",
+                "reply_to": "m1"
+              }
+            ]
+          },
+          {
+            "step": "b3",
+            "at": "2031-05-09T14:20:00+08:00",
+            "messages": [
+              {
+                "id": "m3",
+                "group": "地质学课程群",
+                "group_kind": "official",
+                "sender": "助教",
+                "sender_id": "p1",
+                "at": "2031-05-09T14:15:00+08:00",
+                "text": "第四单元的两部分练习都从课程平台的作业入口交。",
+                "reply_to": "m1"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0010",
+      "title": "",
+      "kind": "none",
+      "details": "不生成个人事项。",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": []
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T13:20:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "学业交流讨论群",
+                "group_kind": "community",
+                "sender": "社员",
+                "sender_id": "p1",
+                "at": "2031-05-05T13:20:00+08:00",
+                "text": "我记得上次申请双学位要修过两门导论，具体还是看今年简章。"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "id": "A-0014",
+      "title": "",
+      "kind": "none",
+      "details": "不生成个人事项。",
+      "input": {
+        "profile": {
+          "cohort": "2031级",
+          "college": "松岭书院",
+          "class": "山谷一班",
+          "gender": "男",
+          "courses": [],
+          "context": "松岭书院"
+        },
+        "learned_rules": [],
+        "reject_rules": [],
+        "saved_items": [],
+        "batches": [
+          {
+            "step": "b1",
+            "at": "2031-05-05T17:30:00+08:00",
+            "messages": [
+              {
+                "id": "m1",
+                "group": "松岭书院通知",
+                "group_kind": "official",
+                "sender": "值班同学",
+                "sender_id": "p1",
+                "at": "2031-05-05T17:30:00+08:00",
+                "text": "白桦书院同学周二下午来测体能，缺测的可以稍后随松岭书院补测。"
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <IsPackable>false</IsPackable>
+    <IsPublishable>false</IsPublishable>
+    <ApplicationIcon>..\..\src\QqAiAssistant.App\Assets\Brand\FinalMotion\Arior.ico</ApplicationIcon>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\QqAiAssistant.App\QqAiAssistant.App.csproj" />
+    <EmbeddedResource Include="..\..\src\QqAiAssistant.App\App.xaml" LogicalName="App.styles.xaml" />
+    <Compile Include="..\QqAiAssistant.App.Tests\Presentation\WpfFixtureMarkup.cs" Link="WpfFixtureMarkup.cs" />
+    <EmbeddedResource Include="Timeline.json" LogicalName="Timeline.json" />
+  </ItemGroup>
+</Project>
