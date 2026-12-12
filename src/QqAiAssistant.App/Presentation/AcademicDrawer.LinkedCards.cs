@@ -22,7 +22,10 @@ internal partial class AcademicDrawer
         }
     }
 
-    internal sealed record RelatedCard(string Id, string Title, string KindLabel, string? Summary);
+    internal sealed record RelatedCard(string Id, string Title, string KindLabel, string? Summary)
+    {
+        public bool IsTaskUpdateLink { get; init; }
+    }
 
     internal sealed record RelatedThread(IReadOnlyList<RelatedCard> RelatedCards, IReadOnlyList<RelatedMessage> EvidenceMessages,
         IReadOnlyList<RelatedCard>? PendingRelatedItems = null);
@@ -166,6 +169,7 @@ internal partial class AcademicDrawer
     {
         var community = allowedCommunityGroups ?? allowedGroups;
         bool Allowed(AcademicSource source) => (source.IsCommunity ? community : allowedGroups).Contains(source.GroupId);
+        bool IsPending(AcademicItem item) => pendingItemIds?.Contains(item.Id) ?? item.GetDisposition() == AcademicItemDisposition.Pending;
         var index = new RelatedIndex([], []);
         var visible = items.Where(item => !item.RemovedFromUnrelated &&
             item.Status is not (AcademicItemStatus.Cancelled or AcademicItemStatus.Preview) &&
@@ -175,6 +179,8 @@ internal partial class AcademicDrawer
         var pending = visible.ToDictionary(item => item.Id, _ => new List<RelatedCard>(), StringComparer.Ordinal);
         var sources = visible.ToDictionary(item => item.Id,
             item => RelatedSources(item).Where(message => Allowed(message.Original.Source)).ToArray(), StringComparer.Ordinal);
+        var tasksWithUpdates = visible.Where(item => item.Value.Kind == AcademicItemKind.Task && IsPending(item) &&
+            sources[item.Id].Any(message => message.IsSupplement)).Select(item => item.Id).ToHashSet(StringComparer.Ordinal);
         var questionOwners = inlineOwners ?? FindClarificationOwners(visible, questions, allowedGroups, community);
 
         foreach (var item in visible)
@@ -182,8 +188,17 @@ internal partial class AcademicDrawer
             var parentId = item.RelatedDeclinedRegistrationId ?? item.TargetItemId ?? parents.GetValueOrDefault(item.Id);
             if (parentId is null || parentId == item.Id || !cards.TryGetValue(parentId, out var parent)) continue;
             links[item.Id].Add(parent);
+            // A targeted correction has its own evidence and actions. Keep it accessible
+            // in the task's existing history without a second full-width pending row.
+            if (item.RelatedDeclinedRegistrationId is null && item.TargetItemId == parentId &&
+                item.Value is { Kind: AcademicItemKind.Task, Change: AcademicChange.Update } &&
+                IsPending(item) && tasksWithUpdates.Contains(parentId))
+            {
+                links[parentId].Add(cards[item.Id] with { IsTaskUpdateLink = true });
+                continue;
+            }
             links[parentId].Add(cards[item.Id]);
-            if (pendingItemIds?.Contains(item.Id) ?? item.GetDisposition() == AcademicItemDisposition.Pending)
+            if (IsPending(item))
                 pending[parentId].Add(cards[item.Id]);
         }
 

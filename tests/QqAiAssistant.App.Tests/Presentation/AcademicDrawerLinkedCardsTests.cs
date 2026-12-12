@@ -17,6 +17,31 @@ namespace QqAiAssistant.App.Tests.Presentation;
 public sealed class AcademicDrawerLinkedCardsTests
 {
     [Fact]
+    public void PendingLinksStayInlineForSeparateTasksAndForCorrectionsWithoutHistory()
+    {
+        var source = new AcademicSource("first", "demo", "示例群", DateTimeOffset.UnixEpoch);
+        var extra = source with { MessageId = "extra", SentAtUtc = source.SentAtUtc.AddDays(1) };
+        var task = new AcademicCandidate("登记", AcademicItemKind.Task, "请登记。");
+        var parent = new AcademicItem("owner", task, AcademicItemStatus.Review, [source]);
+        var update = new AcademicItem("correction", task with { Change = AcademicChange.Update },
+            AcademicItemStatus.Review, [extra], TargetItemId: parent.Id);
+        var separate = update with { Id = "separate", Value = task with { Title = "领取凭证" } };
+
+        static string InlineLink(AcademicItem owner, AcademicItem child) => Assert.Single(AcademicDrawer.BuildRelatedIndex(
+            [owner, child], [], [], new HashSet<string> { "demo" }, new Dictionary<string, string>())
+            .Items[owner.Id].PendingRelatedItems!).Id;
+
+        Assert.Equal(update.Id, InlineLink(parent, update));
+        var updated = parent with
+        {
+            Sources = [source, extra],
+            PreviousValues = [new(task, source, extra.SentAtUtc)
+                { FollowUp = new(new(source, task.Evidence), new(extra, "补充登记方式。"), "补充说明", null) }]
+        };
+        Assert.Equal(separate.Id, InlineLink(updated, separate));
+    }
+
+    [Fact]
     public void RegistrationAndRelatedCardsLinkBothWaysWithoutMixingEvidence()
     {
         var now = DateTimeOffset.UnixEpoch;
@@ -51,6 +76,75 @@ public sealed class AcademicDrawerLinkedCardsTests
 
 public sealed partial class GroupMemoryManagementRenderTests
 {
+    [Fact]
+    [Trait("Case", "A-0043")]
+    public void Academic_pending_task_update_has_one_history_disclosure() => host.Run(() => AsInApplication(() =>
+    {
+        var original = new AcademicSource("original", "demo", "示例群", DateTimeOffset.UtcNow.AddDays(-2));
+        var correction = original with { MessageId = "correction", SentAtUtc = original.SentAtUtc.AddDays(1) };
+        var supplement = original with { MessageId = "update", SentAtUtc = original.SentAtUtc.AddDays(2) };
+        var value = new AcademicCandidate("样本", AcademicItemKind.Task, "请整理样本。", NeedsReview: true, DisplayTitle: "整理样本");
+        var task = new AcademicItem("task", value, AcademicItemStatus.Review, [original, supplement], PreviousValues:
+            [new(value, original, supplement.SentAtUtc)
+                { FollowUp = new(new(original, value.Evidence), new(supplement, "样本需编号。"), "补充编号要求", null) }]);
+        var change = new AcademicItem("change", value with
+        {
+            DisplayTitle = "实验室样本整理", Evidence = "蓝色样本暂不整理。", Change = AcademicChange.Update
+        }, AcademicItemStatus.Review, [correction], TargetItemId: task.Id);
+        var dir = Path.Combine(QqAiAssistant.Core.Storage.FixedRuntimeLayout.ProductionRoot, "Temp", "AcademicReplay", Guid.NewGuid().ToString("N"));
+        try
+        {
+            using var replay = AcademicReplayDrawerSource.Open(dir, [task, change], []);
+            var drawer = new AcademicDrawer(replay);
+            var window = new Window
+            {
+                Content = drawer, Width = 1100, Height = 850, Left = -10000, Top = -10000,
+                WindowStyle = WindowStyle.None, ShowInTaskbar = false, ShowActivated = false
+            };
+            try
+            {
+                window.Show();
+                Layout(drawer, 1100, 850);
+                var list = (ListBox)drawer.FindName("ItemList");
+                var row = Assert.Single(list.Items.OfType<AcademicDrawer.AcademicDrawerRow>(), r => r.Item.Id == task.Id);
+                WaitFor(() => row.Links.HasRelatedCards, "The asynchronous link index did not load.");
+                list.ScrollIntoView(row);
+                Layout(drawer, 1100, 850);
+                var card = Assert.IsType<ListBoxItem>(list.ItemContainerGenerator.ContainerFromItem(row));
+                var history = Find<Expander>(card, "HistoryExpander");
+                Assert.True(history.IsVisible);
+                Assert.False(history.IsExpanded);
+                Assert.Equal("更新记录 · 1 次", history.Header);
+                CaptureWhenRequested(drawer, "pending-task-closed.png");
+                Assert.Empty(LinkedActions(card));
+
+                Toggle(history, expanded: true);
+                Layout(drawer, 1100, 850);
+                Assert.Contains(Descendants(history).OfType<TextBlock>(), t => t.IsVisible && t.Text == "补充编号要求");
+                WaitFor(() => Descendants(history).OfType<ContentControl>().Any(c =>
+                    c.IsVisible && c.Name == "SnapshotHost" && c.Content is AcademicDrawer.AcademicDrawerRow),
+                    "The previous task version did not load.");
+                var link = Assert.Single(LinkedActions(card));
+                Assert.Same(link, Assert.Single(LinkedActions(history)));
+                Assert.Equal(change.Id, Assert.IsType<AcademicDrawer.RelatedCard>(link.DataContext).Id);
+                Assert.Contains(Descendants(link).OfType<TextBlock>(), t => t.IsVisible && t.Text == "查看相关待办 · 实验室样本整理");
+                Assert.DoesNotContain(Descendants(link).OfType<System.Windows.Shapes.Path>(), p => p.IsVisible);
+                CaptureWhenRequested(drawer, "pending-task-open.png");
+                Toggle(history, expanded: false);
+                Layout(drawer, 1100, 850);
+                Assert.Empty(LinkedActions(card));
+                Assert.DoesNotContain(Descendants(history).OfType<ContentControl>(), c => c.IsVisible && c.Name == "SnapshotHost");
+                Toggle(history, expanded: true);
+                Layout(drawer, 1100, 850);
+                Click(Assert.Single(LinkedActions(history)));
+                WaitFor(() => list.Items.OfType<AcademicDrawer.AcademicDrawerRow>().Any(r => r.Item.Id == change.Id && r.OpenDetails),
+                    "Opening the correction did not focus its own task.");
+            }
+            finally { drawer.Detach(); window.Close(); }
+        }
+        finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+    }));
+
     [Fact]
     public void Academic_related_cards_navigate_between_cards_while_evidence_opens_qq_sources_and_selected_pictures() => host.Run(() =>
     {

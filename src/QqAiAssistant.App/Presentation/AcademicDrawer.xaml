@@ -13,8 +13,12 @@
 
       <!-- Keep event handlers on the drawer and resolve styles shared by the dictionaries here. -->
       <p:WeekDetailsSource x:Key="WeekDetailsSourceOpacity"/>
+      <DataTemplate x:Key="AcademicTaskUpdateLink">
+        <TextBlock Text="{Binding Title, StringFormat=查看相关待办 · {0}}" TextWrapping="Wrap"
+                   FontSize="12" Foreground="#805B24" TextDecorations="Underline"/>
+      </DataTemplate>
       <DataTemplate x:Key="AcademicRelatedItemButtonTemplate">
-        <Button Click="OpenLinkedItem_OnClick" Style="{StaticResource AcademicCompactLinkCard}"
+        <Button x:Name="RelatedAction" Click="OpenLinkedItem_OnClick" Style="{StaticResource AcademicCompactLinkCard}"
                 HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,2"
                 AutomationProperties.Name="{Binding Title, StringFormat=打开 {0}}">
           <DockPanel>
@@ -28,6 +32,16 @@
                        Foreground="{StaticResource InkBrush}"/>
           </DockPanel>
         </Button>
+        <DataTemplate.Triggers>
+          <DataTrigger Binding="{Binding IsTaskUpdateLink}" Value="True">
+            <Setter TargetName="RelatedAction" Property="Style" Value="{StaticResource QuietButton}"/>
+            <Setter TargetName="RelatedAction" Property="HorizontalAlignment" Value="Left"/>
+            <Setter TargetName="RelatedAction" Property="Cursor" Value="Hand"/>
+            <Setter TargetName="RelatedAction" Property="Margin" Value="16,0,0,2"/>
+            <Setter TargetName="RelatedAction" Property="Content" Value="{Binding}"/>
+            <Setter TargetName="RelatedAction" Property="ContentTemplate" Value="{StaticResource AcademicTaskUpdateLink}"/>
+          </DataTrigger>
+        </DataTemplate.Triggers>
       </DataTemplate>
       <Style x:Key="WeekNavigationButton" TargetType="Button" BasedOn="{StaticResource ChecklistAction}">
         <Setter Property="Background" Value="Transparent"/>
