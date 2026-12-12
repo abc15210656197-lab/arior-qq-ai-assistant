@@ -8,22 +8,23 @@ using Row = QqAiAssistant.App.Presentation.AcademicDrawer.AcademicDrawerRow;
 
 namespace QqAiAssistant.CardLab;
 
-internal sealed record Timeline(DateTimeOffset Anchor, Phase[] Phases, Scenario[] Cases)
+internal sealed partial record Timeline(DateTimeOffset Anchor, Phase[] Phases, Scenario[] Cases)
 {
     internal static Timeline Load()
     {
+        if (TryLoadLocal() is { } replay) return replay;
         using var stream = typeof(Timeline).Assembly.GetManifestResourceStream("Timeline.json")!;
         return JsonSerializer.Deserialize<Timeline>(stream, new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
     }
 }
 
-internal sealed record Phase(string Label, DateTimeOffset At);
+internal sealed record Phase(string Label, DateTimeOffset At, bool Jump = false, string? Hint = null);
 internal sealed record Input(Batch[] Batches);
 internal sealed record Batch(DateTimeOffset At, Message[] Messages);
 internal sealed record Link(string Text);
 internal sealed record Message(string Id, DateTimeOffset At, string Group, string Text,
     [property: JsonPropertyName("group_kind")] string Kind,
-    [property: JsonPropertyName("attachment_description")] string? Attachment, Link[]? Links)
+    [property: JsonPropertyName("attachment_description")] string? Attachment, Link[]? Links, string? Sender = null, string? ImageSha = null)
 {
     internal string Body => string.Join("\n", new[] { Text, Attachment, Links?.FirstOrDefault()?.Text }
         .Where(text => !string.IsNullOrWhiteSpace(text)));
@@ -35,7 +36,7 @@ internal sealed record Companion(int Index, string Title, string Details, string
 
 internal sealed record Scenario(string Id, string Title, string Kind, string Details, string? At,
     string? End, Input Input, Session[]? Sessions, string? Results, Update[]? Updates,
-    int DeadlineFrom, int EndDisputedFrom, int ShowFrom, string? OriginalAt, int ChangedFrom, Companion? Companion)
+    int DeadlineFrom, int EndDisputedFrom, int ShowFrom, string? OriginalAt, int ChangedFrom, Companion? Companion, string? Provenance = null, int SessionsFrom = 0)
 {
     private static DateOnly? Day(string? stamp) => stamp is null ? null :
         DateOnly.ParseExact(stamp[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -45,6 +46,8 @@ internal sealed record Scenario(string Id, string Title, string Kind, string Det
 
     private static TimeOnly? Until(string? end) => end is null ? null :
         TimeOnly.ParseExact(end, "HH:mm", CultureInfo.InvariantCulture);
+
+    internal string Heading => Provenance is null or "原消息" ? Id : $"{Id} · {Provenance}";
 
     public bool Signup => Kind == "signup";
     public bool Undated => Kind is "choice" or "notice" or "task" || At?.Length == 10;
@@ -74,8 +77,8 @@ internal sealed record Scenario(string Id, string Title, string Kind, string Det
         if (Kind is "signup" or "choice")
         {
             var source = Source(first);
-            var sessions = (Sessions ?? []).Select(s => new AcademicRegistrationSession(
-                Day(s.At)!.Value, Time(s.At), Until(s.End), s.Room, null, new(source, first.Body))
+            var sessions = (Sessions ?? []).Where(_ => count >= SessionsFrom).Select(s => new AcademicRegistrationSession(
+                Day(s.At)!.Value, Time(s.At), EndDisputedFrom > 0 && count >= EndDisputedFrom ? null : Until(s.End), s.Room, null, new(source, first.Body))
                 { Title = s.Name }).ToImmutableArray();
             value = value with { Registration = new AcademicRegistration(Title) { Sessions = sessions } };
             if (Results is not null) value = value with
@@ -108,7 +111,7 @@ internal sealed record Scenario(string Id, string Title, string Kind, string Det
         if (ChangedFrom > 1 && ChangedFrom <= messages.Length)
             previous.Add(new(Candidate(messages, ChangedFrom - 1), sources[0], messages[ChangedFrom - 1].At.ToUniversalTime()));
         var item = new AcademicItem(Id, value, AcademicItemStatus.Active, sources, PreviousValues: previous);
-        yield return new Row(item, Id) { SnapshotInstant = now };
+        yield return new Row(item, Heading) { SnapshotInstant = now };
         if (Companion is { } other && other.Index <= messages.Length)
         {
             var second = messages[other.Index - 1];

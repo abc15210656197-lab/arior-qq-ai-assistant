@@ -26,6 +26,11 @@ public partial class LabWindow
         Show();
         try
         {
+            if (_data.IsLocal)
+            {
+                VerifyLocalReplay();
+                return;
+            }
             var report = new List<string>();
             var frames = new List<object>();
             Check(_data.Cases.Select(c => c.Id).Distinct().Count() == 44, "Case inventory");
@@ -86,20 +91,7 @@ public partial class LabWindow
                     UpdateLayout();
                 }
                 // The offline annotation page reads these states rather than reimplementing the clock.
-                var frame = rows.Select(row =>
-                {
-                    var last = row.Item.Sources.Last();
-                    var preview = EndedPreview.Project(row, Phase.At) as EndedPreview;
-                    return new
-                    {
-                        id = row.SectionHeading, name = row.CardTitle, day = row.CardEventDateLabel,
-                        time = row.CardEventSubLabel, details = row.CardDetails, ask = row.AsksParticipation,
-                        closed = row.Status.RegistrationClosed, kind = row.HasRegistration ? "待办 · 报名" : row.IsTask ? "待办" : "日程",
-                        chips = row.StatusChips.Select(c => new { text = c.Text, passed = c.IsPassed, hot = c.IsHighlight }),
-                        group = last.GroupName, published = last.SentAtUtc.ToOffset(Phase.At.Offset).ToString("MM-dd HH:mm:ss"),
-                        end = preview?.CardEventSubLabel, summary = row.SessionOverview?.Summary
-                    };
-                }).ToArray();
+                var frame = BuildFrame(rows, Phase.At);
                 frames.Add(new { label = Phase.Label, at = Phase.At, cards = frame });
                 report.Add($"{Phase.At:O}\t{Phase.Label}\t{rows.Length} cards\t{signups.Length} registrations");
             }
@@ -136,6 +128,21 @@ public partial class LabWindow
         }
         finally { Close(); }
     }
+
+    private static object[] BuildFrame(Row[] rows, DateTimeOffset now) => rows.Select(row =>
+    {
+        var last = row.Item.Sources.Last();
+        var preview = EndedPreview.Project(row, now) as EndedPreview;
+        return new
+        {
+            id = row.SectionHeading?.Split(' ')[0], name = row.CardTitle, day = row.CardEventDateLabel,
+            time = row.CardEventSubLabel, details = row.CardDetails, ask = row.AsksParticipation,
+            closed = row.Status.RegistrationClosed, kind = row.HasRegistration ? "待办 · 报名" : row.IsTask ? "待办" : "日程",
+            chips = row.StatusChips.Select(c => new { text = c.Text, passed = c.IsPassed, hot = c.IsHighlight }),
+            group = last.GroupName, published = last.SentAtUtc.ToOffset(now.Offset).ToString("MM-dd HH:mm:ss"),
+            end = preview?.CardEventSubLabel, summary = row.SessionOverview?.Summary
+        };
+    }).ToArray();
 
     private static IEnumerable<DependencyObject> Walk(DependencyObject obj)
     {

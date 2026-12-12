@@ -81,8 +81,12 @@ public partial class LabWindow : Window
         };
         Preview.Click += (_, _) => { Pause(); Paint(); };
         Axis.Maximum = _data.Phases.Length - 1;
-        Axis.Value = 3;
-        foreach (var i in new[] { 1, 3, 4, 5, 6, 11, 13, 14, 17, 19, 20 })
+        if (_data.IsLocal) Origin.Text = "本机原消息  /  仅改日期";
+        Axis.Value = _data.IsLocal ? Array.FindIndex(_data.Phases, p => p.At == _data.Anchor.AddSeconds(-1)) : 3;
+        IEnumerable<int> jumps = _data.IsLocal
+            ? Enumerable.Range(0, _data.Phases.Length).Where(i => _data.Phases[i].Jump)
+            : [1, 3, 4, 5, 6, 11, 13, 14, 17, 19, 20];
+        foreach (var i in jumps)
         {
             var jump = new Button { Style = (Style)Resources["Command"], Tag = i, Content = _data.Phases[i].Label,
                 FontSize = 13, Padding = new Thickness(9, 5, 9, 5) };
@@ -153,6 +157,12 @@ public partial class LabWindow : Window
             button.Foreground = selected ? Brushes.White : (Brush)FindResource("AcademicGoldInk");
             button.Background = selected ? (Brush)FindResource("BrandGoldInkBrush") : (Brush)FindResource("AcademicGoldPaper");
         }
+        if (_data.IsLocal)
+        {
+            Hint.Text = (Preview.IsChecked == true ? "结束态预览　" : "") +
+                (Phase.Hint ?? "已按发送时间回放。点「依据」查看当时已经收到的消息及原图。");
+            return;
+        }
         var tip = Current switch
         {
             0 => "报名通知还没有发出，报名卡不应提前出现。",
@@ -194,10 +204,15 @@ public partial class LabWindow : Window
                     Pause();
                     var sample = _data.Cases.FirstOrDefault(c => c.Id == row.SectionHeading || c.Id == row.Item.Id);
                     if (sample is null) return;
+                    if (_data.IsLocal)
+                    {
+                        ShowLocalEvidence(sample);
+                        return;
+                    }
                     var lines = sample.Received(Phase.At).Select(m => $"{m.At:MM-dd HH:mm:ss}　{m.Group}\n{m.Body}");
                     MessageBox.Show(this, string.Join("\n\n", lines), sample.Id + "  ·  合成输入");
                 }
-                else Hint.Text = "只读测试　报名和已读等操作不会提交。可展开场次、更新记录，或点「依据」查看合成输入。";
+                else Hint.Text = "只读测试　报名和已读等操作不会提交。可展开场次、更新记录，或点「依据」查看输入。";
                 return;
             }
             element = element is Visual ? VisualTreeHelper.GetParent(element) : LogicalTreeHelper.GetParent(element);

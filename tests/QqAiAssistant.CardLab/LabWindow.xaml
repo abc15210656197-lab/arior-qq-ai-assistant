@@ -34,7 +34,7 @@
       <StackPanel>
         <DockPanel LastChildFill="False">
           <TextBlock DockPanel.Dock="Left" FontSize="20" FontWeight="SemiBold" Text="卡片时间轴" VerticalAlignment="Center"/>
-          <TextBlock DockPanel.Dock="Left" Text="合成群聊  /  只读测试" Margin="16,5,0,0" VerticalAlignment="Center" Foreground="#887459" FontSize="13"/>
+          <TextBlock x:Name="Origin" DockPanel.Dock="Left" Text="合成群聊  /  只读测试" Margin="16,5,0,0" VerticalAlignment="Center" Foreground="#887459" FontSize="13"/>
           <ComboBox x:Name="Filter" DockPanel.Dock="Right" SelectedIndex="0" VerticalContentAlignment="Center" Height="31"
                     MinWidth="144" Padding="8,3" AutomationProperties.Name="选择卡片组">
             <ComboBoxItem Content="全部卡片"/>
