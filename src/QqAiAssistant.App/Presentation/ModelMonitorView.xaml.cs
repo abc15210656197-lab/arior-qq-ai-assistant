@@ -544,12 +544,14 @@ internal partial class ModelMonitorView : UserControl
         {
             if (_liveActivitySnapshot.RateLimitRetryAtUtc is { } retryAtUtc && retryAtUtc <= now)
             {
+                // Expiry does not fire Changed. Another provider may still be limited.
+                var status = _hub?.GetStatus(now) ?? default;
                 _liveActivitySnapshot = _liveActivitySnapshot with
                 {
-                    IsRateLimited = false,
-                    IsAccountQuotaLimited = false,
-                    RateLimitRetryAtUtc = null,
-                    RateLimitMessage = null
+                    IsRateLimited = status.IsRateLimited,
+                    IsAccountQuotaLimited = status.IsAccountQuotaLimited,
+                    RateLimitRetryAtUtc = status.RateLimitRetryAtUtc,
+                    RateLimitMessage = status.RateLimitMessage
                 };
             }
             return (_liveActivitySnapshot, _liveAcademicSnapshot);

@@ -143,11 +143,11 @@ public sealed partial class ModelActivityHub
     private readonly LinkedList<ModelActivityCallSnapshot> _recent = new();
     private long _version;
     private string? _lastModelId;
-    private bool _isRateLimited;
-    private bool _rateLimitIsAccountQuota;
-    private TokenAuditProvider? _rateLimitProvider;
-    private DateTimeOffset? _rateLimitRetryAtUtc;
-    private string? _rateLimitMessage;
+    // One notice per provider, plus at most one unscoped workflow notice. The monitor
+    // shows the latest live notice and falls back to earlier ones on recovery or expiry.
+    private sealed record Cooldown(TokenAuditProvider? Provider, DateTimeOffset? RetryAtUtc,
+        string Message, bool IsAccountQuota);
+    private readonly List<Cooldown> _cooldowns = [];
 
     public ModelActivityHub() : this(TimeProvider.System) { }
 
@@ -265,9 +265,10 @@ public sealed partial class ModelActivityHub
         return new ModelActivityLease(this, entry);
     }
 
-    internal ModelActivityStatus GetStatus()
+    internal ModelActivityStatus GetStatus() => GetStatus(_clock.GetUtcNow());
+
+    internal ModelActivityStatus GetStatus(DateTimeOffset now)
     {
-        var now = _clock.GetUtcNow();
         lock (_gate)
             return ReadStatusLocked(now);
     }
@@ -298,14 +299,13 @@ public sealed partial class ModelActivityHub
 
     private ModelActivityStatus ReadStatusLocked(DateTimeOffset now)
     {
-        var effectiveRateLimited = _isRateLimited &&
-            (_rateLimitRetryAtUtc is null || _rateLimitRetryAtUtc > now);
-        return new ModelActivityStatus(
-            _active.Count,
-            effectiveRateLimited,
-            effectiveRateLimited ? _rateLimitRetryAtUtc : null,
-            effectiveRateLimited ? _rateLimitMessage : null,
-            effectiveRateLimited && _rateLimitIsAccountQuota);
+        for (var i = _cooldowns.Count - 1; i >= 0; i--)
+        {
+            var notice = _cooldowns[i];
+            if (notice.RetryAtUtc is { } until && until <= now) continue;
+            return new ModelActivityStatus(_active.Count, true, notice.RetryAtUtc, notice.Message, notice.IsAccountQuota);
+        }
+        return new ModelActivityStatus(_active.Count, false, null, null, false);
     }
 
     public bool AbortCall(string callId)
@@ -363,12 +363,8 @@ public sealed partial class ModelActivityHub
     {
         lock (_gate)
         {
-            if (!_isRateLimited) return;
-            _isRateLimited = false;
-            _rateLimitIsAccountQuota = false;
-            _rateLimitProvider = null;
-            _rateLimitRetryAtUtc = null;
-            _rateLimitMessage = null;
+            if (_cooldowns.Count == 0) return;
+            _cooldowns.Clear();
             _version++;
         }
         RaiseChanged();
@@ -379,27 +375,25 @@ public sealed partial class ModelActivityHub
         bool isAccountQuota = true, TokenAuditProvider? provider = null)
     {
         var now = _clock.GetUtcNow();
-        var changed = false;
+        if (retryAtUtc is not { } until || until <= now) return;
         lock (_gate)
         {
-            if (retryAtUtc is { } until && until > now)
+            var existing = _cooldowns.Find(notice => notice.Provider == provider);
+            if (existing is not null)
             {
-                var nextUntil = _rateLimitRetryAtUtc is { } existing && existing > until ? existing : until;
-                if (!_isRateLimited || _rateLimitRetryAtUtc != nextUntil || (isAccountQuota && !_rateLimitIsAccountQuota))
+                if (existing.RetryAtUtc is null || existing.RetryAtUtc > now)
                 {
-                    _isRateLimited = true;
-                    _rateLimitIsAccountQuota = _rateLimitIsAccountQuota || isAccountQuota;
-                    if (provider is not null) _rateLimitProvider = provider;
-                    _rateLimitRetryAtUtc = nextUntil;
-                    _rateLimitMessage = string.IsNullOrWhiteSpace(message)
-                        ? "上游回报频率或额度受限。"
-                        : message;
-                    _version++;
-                    changed = true;
+                    if (existing.RetryAtUtc >= until && (!isAccountQuota || existing.IsAccountQuota)) return;
+                    if (existing.RetryAtUtc is { } later && later > until) until = later;
+                    isAccountQuota |= existing.IsAccountQuota;
                 }
+                _cooldowns.Remove(existing);
             }
+            _cooldowns.Add(new Cooldown(provider, until,
+                string.IsNullOrWhiteSpace(message) ? "上游回报频率或额度受限。" : message, isAccountQuota));
+            _version++;
         }
-        if (changed) RaiseChanged();
+        RaiseChanged();
     }
 
     internal void SwitchToContinuation(CallEntry entry, long actualPromptBytes)
@@ -523,25 +517,17 @@ public sealed partial class ModelActivityHub
 
             if (outcome == ModelCallOutcome.Succeeded)
             {
-                if (_rateLimitProvider is null || _rateLimitProvider == entry.Provider)
-                {
-                    _isRateLimited = false;
-                    _rateLimitIsAccountQuota = false;
-                    _rateLimitProvider = null;
-                    _rateLimitRetryAtUtc = null;
-                    _rateLimitMessage = null;
-                }
+                _cooldowns.RemoveAll(notice => notice.Provider is null || notice.Provider == entry.Provider);
             }
             else if (outcome == ModelCallOutcome.RateLimited)
             {
-                _isRateLimited = true;
-                _rateLimitIsAccountQuota = isAccountQuota;
-                _rateLimitProvider = entry.Provider;
                 // Never fabricate a cooldown timestamp when the upstream did not supply one.
-                _rateLimitRetryAtUtc = retryAtUtc is { } supplied && supplied > _clock.GetUtcNow() ? supplied : null;
-                _rateLimitMessage = string.IsNullOrWhiteSpace(errorMessage)
+                var message = string.IsNullOrWhiteSpace(errorMessage)
                     ? (isAccountQuota ? "上游回报账户额度受限。" : "上游回报请求频率受限。")
                     : errorMessage;
+                _cooldowns.RemoveAll(notice => notice.Provider == entry.Provider);
+                _cooldowns.Add(new Cooldown(entry.Provider,
+                    retryAtUtc is { } supplied && supplied > _clock.GetUtcNow() ? supplied : null, message, isAccountQuota));
             }
 
             _recent.AddFirst(entry.ToSnapshot());
