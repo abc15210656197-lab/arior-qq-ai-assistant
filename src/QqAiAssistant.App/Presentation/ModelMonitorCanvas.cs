@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using QqAiAssistant.App.Services;
+using Orbits = QqAiAssistant.App.Presentation.ModelMonitorMaterialOrbits;
 
 namespace QqAiAssistant.App.Presentation;
 
@@ -44,7 +45,7 @@ public sealed record MonitorCanvasState(
 /// Native WPF 60fps celestial gravity canvas ("版本二 · 双线金刻"):
 /// - Monumental top Model Star rendered as a soft sunlit parchment glow horizon (no harsh border stroke)
 /// - Wide, organically feathered 9-strand pinched gold filament bundles flowing from Star glow to each active planet
-/// - Concurrent multi-way calls dynamically split into N sibling planets (mitosis) and re-merge when finished
+/// - Concurrent calls retain independent selectable centers and shared material guides
 /// - Flat deep-beige double-ringed Feature Core Planets and zero-tether magnetically docked Material Planets
 /// - Spring-damper physics with Lagrange midpoint equilibrium for shared materials and per-call drag-to-abort
 /// </summary>
@@ -58,6 +59,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         public string Name { get; set; } = name;
         public double HomeX { get; } = homeX;
         public double HomeY { get; } = homeY;
+        public double BaseRadius { get; set; } = radius;
         public double Radius { get; set; } = radius;
         public double X { get; set; }
         public double Y { get; set; }
@@ -88,13 +90,12 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         public string ShortName { get; set; } = shortName;
         public double HomeX { get; } = homeX;
         public double HomeY { get; } = homeY;
-        public double Radius { get; } = radius;
+        public double BaseRadius { get; } = radius;
+        public double Radius { get; set; } = radius;
         public double X { get; set; }
         public double Y { get; set; }
         public double TargetX { get; set; }
         public double TargetY { get; set; }
-        public double Vx { get; set; }
-        public double Vy { get; set; }
         public int SharePercent { get; set; }
         public bool HasBytes { get; set; }
         public bool IsRetainedForWorkflow { get; set; }
@@ -219,11 +220,6 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         if (wasPaused != MaterialOrbitsPaused)
         {
             _materialResumeSeconds = 0;
-            if (MaterialOrbitsPaused)
-            {
-                foreach (var material in _materials)
-                    material.Vx = material.Vy = 0;
-            }
             _orbitIsSettling = _dragMoved || HasMovingNodes();
             UpdateRenderingSubscription();
         }
@@ -270,7 +266,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         {
             ClearDrawingCaches();
             ReconcileOrbitLayout(state.Planets);
-            SyncTargets(immediate: !_hasLaidOut || !SystemParameters.ClientAreaAnimation);
+            _materialOrbitSeconds = 0;
+            SyncTargets();
             _orbitIsSettling = HasMovingNodes();
             OrbitLayoutChanged?.Invoke();
         }
@@ -307,12 +304,9 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
     private void ReconcileOrbitLayout(IReadOnlyList<MonitorPlanetVisualState> planets)
     {
         var existingByKey = _planets.ToDictionary(p => p.NodeKey, StringComparer.Ordinal);
-        var prevByKind = _planets.GroupBy(p => p.Kind).ToDictionary(g => g.Key, g => g.ToArray());
         var next = new List<PlanetNode>(planets.Count);
 
         var activeTotal = planets.Count(p => p.IsActive);
-        var incomingByKindCount = planets.GroupBy(p => p.Kind).ToDictionary(g => g.Key, g => g.Count());
-        var seenKindIndex = new Dictionary<ModelPlanetKind, int>();
         foreach (var incoming in planets)
         {
             var (homeX, homeY, baseR) = DefaultHomeFor(incoming.Kind);
@@ -320,27 +314,9 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 : incoming.IsActive && activeTotal >= 4 ? Math.Min(baseR, 38.0)
                 : incoming.IsActive && activeTotal == 3 ? Math.Min(baseR, 42.0)
                 : baseR;
-            seenKindIndex.TryGetValue(incoming.Kind, out var sibIdx);
-            seenKindIndex[incoming.Kind] = sibIdx + 1;
-            var sibTotal = incomingByKindCount[incoming.Kind];
-
             if (!existingByKey.TryGetValue(incoming.NodeKey, out var node) || node.Kind != incoming.Kind)
-            {
                 node = new PlanetNode(incoming.NodeKey, incoming.Kind, incoming.CallId, incoming.Name, homeX, homeY, radius);
-                // Mitosis / merge animation: spawn cleanly from parent/sibling centroid with a small initial fan so split buds separate cleanly from frame 1!
-                if (_hasLaidOut && prevByKind.TryGetValue(incoming.Kind, out var prevSiblings) && prevSiblings.Length > 0)
-                {
-                    var fanOffset = sibTotal >= 2 ? (sibIdx - (sibTotal - 1) / 2.0) * 34.0 : 0.0;
-                    node.X = prevSiblings.Average(p => p.X) + fanOffset;
-                    node.Y = prevSiblings.Average(p => p.Y);
-                }
-                else if (_hasLaidOut)
-                {
-                    node.X = homeX * ActualWidth;
-                    node.Y = homeY * ActualHeight;
-                }
-            }
-            node.Radius = radius;
+            node.BaseRadius = radius;
             UpdatePlanetVisuals(node, incoming);
             next.Add(node);
         }
@@ -418,7 +394,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         {
             // Snap immediately to the resized viewport on the same layout pass so planets and docked materials never lag behind window resizing.
             _orbitLayoutSize = RenderSize;
-            SyncTargets(immediate: true, viewportChanged: true);
+            SyncTargets();
             _hasLaidOut = true;
             _orbitIsSettling = false;
             OrbitLayoutChanged?.Invoke();
@@ -453,7 +429,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
 
     internal void SettleLayoutForTest()
     {
-        SyncTargets(immediate: true);
+        SyncTargets();
         _hasLaidOut = true;
         _orbitIsSettling = false;
         OrbitLayoutChanged?.Invoke();
@@ -481,18 +457,15 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
     {
         if (FindSelectedPlanet(selection) is { } planet)
         {
-            var radius = planet.Radius + (planet.IsActive ? NearOrbitOffset : 0) + 1;
+            var radius = planet.Radius + (planet.IsActive ? NearOrbitOffset * _orbitScale : 0) + 1;
             return DetailAnchor(new(planet.X, planet.Y), new(planet.TargetX, planet.TargetY), radius);
         }
         if (selection.Kind == MonitorSelectionKind.Material &&
             _materials.FirstOrDefault(node => node.Kind == selection.Material) is { } material)
         {
-            var radius = material.Radius + (material.CapturedBy.Count >= 2 ? 4.5 : 0) + 1;
+            var radius = material.Radius + (material.CapturedBy.Count >= 2 ? 4.5 * _orbitScale : 0) + 1;
             var center = new Point(material.X, material.Y);
-            var target = MaterialOrbitsPaused || _materialTracks is not null
-                ? center : new Point(material.TargetX, material.TargetY);
-            var anchor = DetailAnchor(center, target, radius);
-            return (center, anchor.Footprint, anchor.TravelBounds);
+            return DetailAnchor(center, center, radius);
         }
         var (starCenter, starRadius) = GetSelectionAnchor(selection);
         return DetailAnchor(starCenter, starCenter, starRadius);
@@ -542,13 +515,6 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 Math.Abs(p.Vx) > 1.0 || Math.Abs(p.Vy) > 1.0)
                 return true;
         }
-        if (MaterialOrbitsPaused || _materialTracks is not null) return false;
-        foreach (var m in _materials)
-        {
-            if (Math.Abs(m.TargetX - m.X) > 0.35 || Math.Abs(m.TargetY - m.Y) > 0.35 ||
-                Math.Abs(m.Vx) > 1.0 || Math.Abs(m.Vy) > 1.0)
-                return true;
-        }
         return false;
     }
 
@@ -567,7 +533,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         // Drawing every composition event duplicates work on high-refresh displays.
         if (seconds < minimumInterval) return;
         _lastRenderTime = frame.RenderingTime;
-        AdvanceMotionFrame(Math.Min(seconds, 0.05));
+        // A slow frame must not stretch the orbit's one-minute period.
+        AdvanceMotionFrame(seconds);
         if (!ShouldAnimate()) StopRendering();
     }
 
@@ -577,7 +544,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         var settling = _orbitIsSettling || _dragMoved;
         if (settling)
         {
-            StepPhysics(seconds);
+            StepPhysics(Math.Min(seconds, 0.05));
             _orbitIsSettling = _dragMoved || HasMovingNodes();
             OrbitPositionsChanged?.Invoke();
             if (!_orbitIsSettling) OrbitLayoutChanged?.Invoke();
@@ -593,7 +560,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
 
     private void LayoutStarHorizon(double w, double h)
     {
-        _starDepth = Math.Clamp(h * 0.115, 58, 74);
+        _starDepth = Math.Min(Math.Clamp(h * 0.115, 58, 74), h * 0.35 - 8);
         var halfChord = Math.Max(w * 0.58, 340);
         _starArcR = (_starDepth * _starDepth + halfChord * halfChord) / (2.0 * _starDepth);
         _starArcCx = w * 0.5;
@@ -627,428 +594,231 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         return slots.Select(planet => planet ?? replacements.Dequeue()).ToArray();
     }
 
-    private void SyncTargets(bool immediate, bool viewportChanged = false)
+    private double _orbitScale = 1;
+
+    internal Orbits.Dock? GetMaterialDock(ModelMaterialKind kind) =>
+        _materialTracks?[Array.FindIndex(_materials, material => material.Kind == kind)];
+
+    private void SyncTargets()
     {
-        ResetMaterialTracks();
-        _dockedPairTracks = null;
-        _dockedPairGuide = null;
         var w = _orbitLayoutSize.Width > 40 ? _orbitLayoutSize.Width : (ActualWidth > 40 ? ActualWidth : 780);
         var h = _orbitLayoutSize.Height > 40 ? _orbitLayoutSize.Height : (ActualHeight > 40 ? ActualHeight : 600);
         LayoutStarHorizon(w, h);
 
-        var activePlanets = _planets.Where(p => p.IsActive).ToArray();
-        var idlePlanets = _planets.Where(p => !p.IsActive).ToArray();
-        var readingPlanets = _planets.Where(p => p.IsReadingLane)
-            .OrderBy(p => p.NodeKey, StringComparer.Ordinal).ToArray();
-        var readingTrefoil = readingPlanets.Length == 3;
-        var trefoilPlanets = readingTrefoil ? readingPlanets
-            : activePlanets.Length == 3 ? KeepTrefoilSlots(activePlanets) : [];
-        var showTrefoil = trefoilPlanets.Length == 3;
-        var activeMaterialKinds = activePlanets.Select(p => CapturedMaterialKinds(p.Materials, p.PreparingMaterial)).ToArray();
-        var allActiveSharedKinds = activeMaterialKinds.Length is 2 or 3
-            ? activeMaterialKinds.Aggregate((common, kinds) => common & kinds)
-            : 0;
-        var onlyPairSharedMaterials = !showTrefoil && activePlanets.Length == 2 && allActiveSharedKinds != 0 &&
-            activeMaterialKinds.All(kinds => kinds == allActiveSharedKinds);
-        var threeSharedHosts = activePlanets.Length == 3 && allActiveSharedKinds != 0;
-        var pairSharedKinds = threeSharedHosts
-            ? (activeMaterialKinds[0] & activeMaterialKinds[1]) |
-              (activeMaterialKinds[1] & activeMaterialKinds[2]) |
-              (activeMaterialKinds[0] & activeMaterialKinds[2])
-            : 0;
-        var mixedSharedOrbits = !readingTrefoil && threeSharedHosts &&
-            (allActiveSharedKinds & (allActiveSharedKinds - 1)) != 0 &&
-            (pairSharedKinds & ~allActiveSharedKinds) != 0 && activeMaterialKinds.Any(kinds => (kinds & ~pairSharedKinds) != 0);
-        var triangleBase = Math.Min(420.0, Math.Min(w * 0.48, h * 0.58));
-        var triangleTop = Math.Max(_starDepth + 105.0, h * 0.29);
-        var triangleHeight = triangleBase * 0.72;
-        if (showTrefoil && trefoilPlanets.Select(planet => planet.Kind).Distinct().Count() == 3)
+        var active = _planets.Where(p => p.IsActive).ToArray();
+        var lanes = _planets.Where(p => p.IsReadingLane).OrderBy(p => p.NodeKey, StringComparer.Ordinal).ToArray();
+        // An empty reading lane keeps its lobe until the read run ends, but
+        // does not participate in any material's actual capture set.
+        PlanetNode[] hosts = lanes.Length == 3 ? [.. lanes, .. active.Where(p => !p.IsReadingLane)]
+            : active.Length == 3 ? KeepTrefoilSlots(active) : active;
+        var idle = _planets.Except(hosts).ToArray();
+        var masks = active.Select(p => CapturedMaterialKinds(p.Materials, p.PreparingMaterial)).ToArray();
+        foreach (var material in _materials)
         {
-            var materialRadius = _materials.Max(material => material.Radius + MaterialHitPadding);
-            var hostRadius = trefoilPlanets.Max(planet => planet.Radius + PlanetHitPadding);
-            // The lobes and the radius of a ball following them both need to
-            // fit between the horizon and the bottom of the canvas.
-            var lobeClearance = hostRadius + 2 * materialRadius + 79;
-            var topLimit = _starDepth + 8 + lobeClearance;
-            var bottomLimit = h - lobeClearance - 1;
-            var mixedHeight = triangleBase * 0.522;
-            if (triangleTop + triangleHeight + 16 > bottomLimit && topLimit + mixedHeight <= bottomLimit)
-            {
-                triangleTop = Math.Max(triangleTop, topLimit);
-                triangleHeight = mixedHeight;
-            }
+            material.CapturedBy.Clear();
+            for (var i = 0; i < active.Length; i++)
+                if ((masks[i] & (1 << (int)material.Kind)) != 0) material.CapturedBy.Add(active[i]);
         }
 
-        if (showTrefoil)
+        var top = _starDepth + 8;
+        var height = Math.Max(1, h - top);
+        var span = Math.Min(420, Math.Min(w * 0.48, height * 0.66));
+        var baseY = top + height * 0.5 + span * 0.36;
+        var pairY = Math.Min(top + height * 0.40, Math.Max(top + Math.Min(126, height * 0.32), h * 0.57 - 172));
+        var pairOffset = Math.Min(w * 0.20, height * 0.65);
+        Point[] centers = hosts.Length switch
         {
-            for (var i = 0; i < trefoilPlanets.Length; i++)
-            {
-                var planet = trefoilPlanets[i];
-                PlacePlanet(planet, w * 0.50 + (i - 1) * triangleBase / 2,
-                    i == 1 ? triangleTop : triangleTop + triangleHeight);
-            }
-            UpdateTrefoilOrbitGuide(trefoilPlanets, w, h);
-        }
-        else ClearTrefoilOrbitGuide();
-
-        var otherActive = readingTrefoil ? activePlanets.Where(p => !p.IsReadingLane).ToArray()
-            : showTrefoil ? [] : activePlanets;
-        var occupiedReadingSlots = readingTrefoil
-            ? readingPlanets.Select(p => (Center: new Point(p.TargetX, p.TargetY), Radius: p.Radius + PlanetHitPadding)).ToList()
-            : null;
-        for (var a = 0; a < otherActive.Length; a++)
+            0 => [],
+            1 => [new(w * (0.5 + (hosts[0].HomeX - 0.5) * 0.42), top + height * 0.40)],
+            2 => [new(w / 2 - pairOffset, pairY), new(w / 2 + pairOffset, pairY)],
+            _ => [new((w - span) / 2, baseY), new(w / 2, baseY - span * 0.72), new((w + span) / 2, baseY)]
+        };
+        if (centers.Length == 3)
         {
-            var p = otherActive[a];
-            double hx, hy;
-            if (readingTrefoil)
+            _trefoilPlanets = hosts[..3];
+            if (_readingOrbit is null || _guideLeft != centers[0] || _guideSpan != span)
             {
-                var t = (a / 2) / (double)Math.Max(1, (otherActive.Length - 1) / 2);
-                hx = w * (a % 2 == 0 ? 0.14 : 0.86);
-                hy = h * (0.45 + 0.27 * t);
-            }
-            else if (activePlanets.Length == 1)
-            {
-                hx = p.Kind == ModelPlanetKind.Chat ? w * 0.5 : w * 0.5 + (p.HomeX * w - w * 0.5) * 0.42;
-                hy = Math.Max(_starDepth + 136, h * 0.38);
-            }
-            else if (activePlanets.Length == 2)
-            {
-                hx = a == 0 ? w * 0.30 : w * 0.70;
-                hy = Math.Max(_starDepth + 142, h * 0.40);
-            }
-            else
-            {
-                var frac = activePlanets.Length <= 1 ? 0.5 : a / (double)(activePlanets.Length - 1);
-                hx = w * (0.15 + 0.70 * frac);
-                hy = a % 2 == 1
-                    ? Math.Max(_starDepth + 166, h * 0.45)
-                    : Math.Max(_starDepth + 134, h * 0.37);
-            }
-
-            PlacePlanet(p, hx, hy, occupiedReadingSlots);
-        }
-
-        void PlacePlanet(PlanetNode p, double hx, double hy, List<(Point Center, double Radius)>? occupied = null)
-        {
-            var minPx = p.Radius + 24.0;
-            var maxPx = Math.Max(minPx, w - p.Radius - 24.0);
-            var minPy = _starDepth + p.Radius + 30.0;
-            var maxPy = Math.Max(minPy, h - p.Radius - 36.0);
-            var preferred = new Point(hx, hy);
-            var bounds = new Rect(new Point(minPx, minPy), new Point(maxPx, maxPy));
-            var center = ClampToBounds(preferred, bounds);
-            if (occupied is not null)
-            {
-                var radius = p.Radius + PlanetHitPadding;
-                (center, _) = FindUnoccupiedPosition(preferred, bounds, radius, MaterialGap, occupied);
-                occupied.Add((center, radius));
-            }
-            p.TargetX = center.X;
-            p.TargetY = center.Y;
-            if (immediate && !p.Dragging)
-            {
-                p.X = p.TargetX; p.Y = p.TargetY; p.Vx = 0; p.Vy = 0;
+                _guideLeft = centers[0];
+                _guideSpan = span;
+                _readingOrbit = Orbits.Trefoil(_guideLeft, span);
+                _readingOrbitGuide = CreateOrbitGuide([_readingOrbit.GuidePoints]);
             }
         }
-
-        var dualSharedKinds = !readingTrefoil && activePlanets.Length == 2 ? allActiveSharedKinds : 0;
-        var dualSharedRadius = _materials.Where(material => (dualSharedKinds & (1 << (int)material.Kind)) != 0)
-            .Select(material => material.Radius + MaterialHitPadding).DefaultIfEmpty(0).Max();
-        var occupiedPlanets = showTrefoil
-            ? activePlanets.Concat(trefoilPlanets).Distinct()
-                .Select(p => (Center: new Point(p.TargetX, p.TargetY), Radius: p.Radius + PlanetHitPadding)).ToList()
-            : null;
-
-        var otherIdle = readingTrefoil ? idlePlanets.Where(p => !p.IsReadingLane).ToArray() : idlePlanets;
-        for (var idx = 0; idx < otherIdle.Length; idx++)
+        else
         {
-            var p = otherIdle[idx];
-            double hx = p.HomeX * w;
-            double hy = p.HomeY * h;
-            // When 3+ active planets occupy the upper-middle stage, idle planets gently step to the lower calm rim
-            if (readingTrefoil || activePlanets.Length >= 3)
-            {
-                var side = showTrefoil ? 0.18 : 0.24;
-                hx = otherIdle.Length == 1
-                    ? w * 0.50
-                    : w * (side + (1 - 2 * side) * (idx / (double)(otherIdle.Length - 1)));
-                hy = Math.Max(h * 0.84, h - p.Radius - 48.0);
-            }
-            var minPx = p.Radius + 24.0;
-            var maxPx = Math.Max(minPx, w - p.Radius - 24.0);
-            var minPy = _starDepth + p.Radius + 30.0;
-            var maxPy = Math.Max(minPy, h - p.Radius - 36.0);
-            if (dualSharedRadius > 0)
-            {
-                // A shared orbit needs room for its lobe and a second material radius past the lobe.
-                const double lobePadding = 18.0;
-                var lobeRadius = activePlanets.Max(host => host.Radius) + PlanetHitPadding + dualSharedRadius + lobePadding;
-                var lowerEdge = activePlanets.Max(host => host.TargetY) + lobeRadius + dualSharedRadius;
-                var clearBelow = lowerEdge + p.Radius + PlanetHitPadding;
-                var halfHostSeparation = (activePlanets[1].TargetX - activePlanets[0].TargetX) / 2;
-                if (halfHostSeparation > lobeRadius && clearBelow <= maxPy)
-                    hy = Math.Max(hy, clearBelow);
-                else if (onlyPairSharedMaterials && halfHostSeparation > lobeRadius)
-                {
-                    // In a short viewport, the lower middle stays clear of the two lobes.
-                    hx = w * 0.5 + (idx - (otherIdle.Length - 1) / 2.0) * (2 * (p.Radius + PlanetHitPadding) + MaterialGap);
-                    hy = maxPy;
-                }
-            }
-            var preferred = new Point(hx, hy);
-            var bounds = new Rect(new Point(minPx, minPy), new Point(maxPx, maxPy));
-            var center = ClampToBounds(preferred, bounds);
-            if (occupiedPlanets is not null)
-            {
-                var radius = p.Radius + PlanetHitPadding;
-                (center, _) = FindUnoccupiedPosition(preferred, bounds, radius, MaterialGap, occupiedPlanets);
-                occupiedPlanets.Add((center, radius));
-            }
-            p.TargetX = center.X;
-            p.TargetY = center.Y;
-            if (immediate && !p.Dragging)
-            {
-                p.X = p.TargetX; p.Y = p.TargetY; p.Vx = 0; p.Vy = 0;
-            }
+            _trefoilPlanets = [];
+            _readingOrbit = null;
+            _readingOrbitGuide = null;
         }
 
-        // Determine captured materials per active PlanetNode (supports N sibling split planets sharing the same Kind!)
+        // More than three simultaneous calls share three spatial groups. Keep
+        // each call visible, independently selectable and in the byte totals.
+        var clusters = new Dictionary<PlanetNode, int>();
+        var clusterSize = (hosts.Length + 2) / 3;
+        for (var i = 0; i < hosts.Length; i++)
+        {
+            var cluster = i % 3;
+            clusters[hosts[i]] = cluster;
+            var members = (hosts.Length - 1 - cluster) / 3 + 1;
+            var center = centers[cluster];
+            if (members > 1)
+            {
+                var angle = Math.Tau * (i / 3) / members;
+                center += new Vector(Math.Cos(angle), Math.Sin(angle)) * (span * 0.105);
+            }
+            SetPlanetCenter(hosts[i], center);
+        }
+
+        var captured = _materials.Where(m => m.CapturedBy.Count > 0)
+            .OrderByDescending(m => m.CapturedBy.Count).ToArray();
+        var routes = captured.Select(m => m.CapturedBy.Aggregate(0, (mask, host) => mask | (1 << clusters[host]))).ToArray();
+        var scale = Math.Min(1, Math.Min(w / 740, height / 388));
+        if (hosts.Length > 3)
+            scale = Math.Min(scale, span * 0.105 * Math.Sin(Math.PI / clusterSize) / 49);
+        // Compact only when either the complete swept paths or their hit
+        // targets cannot coexist. Never replace a failed orbit with a queue.
+        const int retries = 12;
+        for (var attempt = 0; attempt <= retries; attempt++, scale *= 0.86)
+        {
+            var compact = attempt == retries;
+            if (compact) scale = Math.Min(scale, span / 1000);
+            _orbitScale = scale;
+            foreach (var p in _planets) p.Radius = p.BaseRadius * scale;
+            foreach (var m in _materials) m.Radius = m.BaseRadius * scale;
+            var gap = Math.Min(w >= 400 ? 15.0 : 10.0, scale * 26);
+            if (TryDock(compact ? 0 : gap, compact)) break;
+        }
+
+        // Commit the complete layout together. Interpolating the two center
+        // points and each satellite independently would cut across the loops.
+        foreach (var p in _planets)
+        {
+            if (p.Dragging) continue;
+            p.X = p.TargetX;
+            p.Y = p.TargetY;
+            p.Vx = p.Vy = 0;
+        }
         foreach (var m in _materials)
+            (m.X, m.Y) = (m.TargetX, m.TargetY);
+
+        static void SetPlanetCenter(PlanetNode planet, Point point) =>
+            (planet.TargetX, planet.TargetY) = (point.X, point.Y);
+
+        bool TryDock(double gap, bool compact)
         {
-            m.CapturedBy.Clear();
-            var kind = 1 << (int)m.Kind;
-            for (var i = 0; i < activePlanets.Length; i++)
+            var maxRadius = _materials.Max(m => m.Radius);
+            var edge = maxRadius + Math.Min(MaterialHitPadding + 1, 10 * scale);
+            var bounds = new Rect(new Point(edge, top + edge),
+                new Point(Math.Max(edge, w - edge), Math.Max(top + edge, h - edge)));
+            var bodies = hosts.Select(p => new Orbits.Body(new(p.TargetX, p.TargetY), p.Radius)).ToArray();
+            var paths = new Dictionary<int, Orbits.Path>();
+            var margin = maxRadius + gap;
+            foreach (var mask in routes.Distinct())
             {
-                if ((activeMaterialKinds[i] & kind) != 0)
-                    m.CapturedBy.Add(activePlanets[i]);
-            }
-        }
-
-        var soloBuckets = activePlanets.ToDictionary(p => p.NodeKey, _ => new List<MaterialNode>(), StringComparer.Ordinal);
-        var shared = new List<MaterialNode>();
-        var idle = new List<MaterialNode>();
-        foreach (var m in _materials)
-        {
-            if (m.CapturedBy.Count == 1)
-                soloBuckets[m.CapturedBy[0].NodeKey].Add(m);
-            else if (m.CapturedBy.Count >= 2)
-                shared.Add(m);
-            else
-                idle.Add(m);
-        }
-
-        // A clear single-host ring can start with all its materials already spaced around it.
-        var planetDisks = _planets.Select(p =>
-            (Center: new Point(p.TargetX, p.TargetY), Radius: p.Radius + PlanetHitPadding)).ToList();
-        foreach (var (nodeKey, list) in soloBuckets)
-        {
-            if (list.Count == 0) continue;
-            var p = activePlanets.First(x => string.Equals(x.NodeKey, nodeKey, StringComparison.Ordinal));
-            if (activePlanets.Length == 1 && TryPlaceEvenRing(p, list)) continue;
-
-            double startDeg, endDeg;
-            if (shared.Count > 0 && p.TargetX < w * 0.45)
-            {
-                startDeg = list.Count == 1 ? 155 : 112;
-                endDeg = 205;
-            }
-            else if (shared.Count > 0 && p.TargetX > w * 0.55)
-            {
-                startDeg = list.Count == 1 ? 25 : -25;
-                endDeg = 68;
-            }
-            else
-            {
-                startDeg = list.Count <= 2 ? 38 : -12;
-                endDeg = list.Count <= 2 ? 142 : 192;
-            }
-
-            for (var i = 0; i < list.Count; i++)
-            {
-                var m = list[i];
-                var deg = list.Count == 1
-                    ? (startDeg + endDeg) * 0.5
-                    : startDeg + (endDeg - startDeg) * (i / (double)(list.Count - 1));
-                var rad = deg * Math.PI / 180.0;
-                var orbitR = p.Radius + NearOrbitOffset;
-                var minMx = m.Radius + 12.0;
-                var maxMx = Math.Max(minMx, w - m.Radius - 12.0);
-                var minMy = _starDepth + m.Radius + 16.0;
-                var maxMy = Math.Max(minMy, h - m.Radius - 32.0);
-                m.TargetX = Math.Clamp(p.TargetX + Math.Cos(rad) * orbitR, minMx, maxMx);
-                m.TargetY = Math.Clamp(p.TargetY + Math.Sin(rad) * orbitR, minMy, maxMy);
-            }
-        }
-
-        // Keep the original orbit anchors and idle homes that do not cover another ball's hit area.
-        var occupied = planetDisks
-            .Concat(_materials.Where(m => m.CapturedBy.Count == 1)
-                .Select(m => (Center: new Point(m.TargetX, m.TargetY), Radius: m.Radius + MaterialHitPadding)))
-            .ToList();
-        if (onlyPairSharedMaterials)
-        {
-            var hosts = activePlanets.Select(host => new ModelMonitorMaterialOrbits.Body(
-                new Point(host.TargetX, host.TargetY), host.Radius + PlanetHitPadding)).ToArray();
-            var obstacles = planetDisks.Select(disk => new ModelMonitorMaterialOrbits.Body(disk.Center, disk.Radius)).ToArray();
-            var materials = shared.Select(material => new ModelMonitorMaterialOrbits.Material(
-                default, material.Radius + MaterialHitPadding, hosts, GetMaterialMotionBounds(material))).ToArray();
-            if (ModelMonitorMaterialOrbits.DockSharedPair(materials, hosts, obstacles) is { } docks)
-            {
-                _dockedPairTracks = new ModelMonitorMaterialOrbits.Track[_materials.Length];
-                for (var i = 0; i < shared.Count; i++)
+                var indices = Enumerable.Range(0, centers.Length).Where(i => (mask & (1 << i)) != 0).ToArray();
+                var first = centers[indices[0]];
+                var extent = bodies.Select((body, i) => (body, i)).Where(pair => (mask & (1 << (pair.i % 3))) != 0)
+                    .Max(pair => (pair.body.Center - centers[pair.i % 3]).Length + pair.body.Radius);
+                Orbits.Path? path;
+                if (indices.Length == 1)
                 {
-                    var material = shared[i];
-                    _dockedPairTracks[Array.IndexOf(_materials, material)] = docks[i];
-                    (material.TargetX, material.TargetY) = (docks[i].Rest.X, docks[i].Rest.Y);
+                    var radius = extent + Math.Max(NearOrbitOffset * scale, margin + scale);
+                    if (compact) radius = Math.Max(radius, span * 0.17);
+                    // Match the nearby lobe's direction. Running the right-hand
+                    // circle against the eight would force unnecessary shrinking.
+                    var reverse = centers.Length == 2 && mask == 2 && routes.Contains(3);
+                    path = new Orbits.Path(first, radius, reverse);
                 }
-                var path = docks[0].Orbit!;
-                _dockedPairGuide = CreateOrbitGuide([path.GuidePoints]);
-                // Keep idle materials clear of the entire swept band of the moving balls.
-                const int intervals = 32;
-                var clearance = dualSharedRadius + path.Length / (2 * intervals) + path.SampleError;
-                for (var interval = 0; interval < intervals; interval++)
-                    occupied.Add((path.PositionAtTurn(interval / (double)intervals), clearance));
-            }
-        }
-        var displaced = new List<(MaterialNode Material, Point Center, Rect Bounds)>();
-        foreach (var material in idle)
-        {
-            var bounds = MaterialBounds(material, topPadding: 24.0);
-            var center = ClampToBounds(new Point(material.HomeX * w, material.HomeY * h), bounds);
-            if (MaterialClearance(center, material.Radius + MaterialHitPadding, occupied) >= 0)
-                ReservePosition(material, center);
-            else
-                displaced.Add((material, center, bounds));
-        }
-
-        var groups = _dockedPairTracks is not null ? [] : shared
-            .GroupBy(m => string.Join("|", m.CapturedBy.Select(p => p.NodeKey).OrderBy(k => k, StringComparer.Ordinal))).ToArray();
-        var fixedCount = occupied.Count;
-        var regularClearance = PlaceRemainingMaterials(compact: false);
-        if (regularClearance < 0)
-        {
-            // Shrink the whitespace before accepting a collision. Anchored balls keep their positions in both attempts.
-            var original = _materials.Select(m => (m.TargetX, m.TargetY)).ToArray();
-            occupied.RemoveRange(fixedCount, occupied.Count - fixedCount);
-            if (PlaceRemainingMaterials(compact: true) < regularClearance)
-            {
-                for (var i = 0; i < _materials.Length; i++)
-                    (_materials[i].TargetX, _materials[i].TargetY) = original[i];
-            }
-        }
-
-        if (immediate)
-        {
-            foreach (var material in _materials)
-            {
-                // Preserve the paused position through state refresh and resize, unless a viewport edge clips it.
-                var center = new Point(material.TargetX, material.TargetY);
-                if (MaterialOrbitsPaused && _hasLaidOut)
+                else if (indices.Length == 2)
                 {
-                    center = new Point(material.X, material.Y);
-                    if (viewportChanged)
-                        center = ClampToBounds(center, GetMaterialMotionBounds(material));
+                    var second = centers[indices[1]];
+                    var distance = (second - first).Length;
+                    // Traverse the two diagonals in opposite directions so
+                    // neither follows the trefoil through its central crossings.
+                    if (mask == 6) (first, second) = (second, first);
+                    var radius = Math.Max(extent + margin + scale, distance * 0.26);
+                    if (centers.Length == 2) radius = Math.Min(radius, first.Y - bounds.Top - scale);
+                    path = radius > 0 ? Orbits.FigureEight(first, second, radius, 1.18) : null;
+                    if (compact)
+                        path = Orbits.FigureEight(first, second, distance * 0.26, 1.18);
+                    else if (path is null || !Orbits.FitsDock(path, bounds, margin, bodies))
+                        path = Orbits.FigureEight(first, second, extent + margin + scale, 1);
                 }
-                (material.X, material.Y) = (center.X, center.Y);
-                material.Vx = 0;
-                material.Vy = 0;
+                else path = _readingOrbit;
+                if (!compact && (path is null || !Orbits.FitsDock(path, bounds, margin, bodies)))
+                    return false;
+                paths.Add(mask, path!);
             }
-        }
 
-        bool TryPlaceEvenRing(PlanetNode host, List<MaterialNode> materials)
-        {
-            var center = new Point(host.TargetX, host.TargetY);
-            var orbitRadius = host.Radius + NearOrbitOffset;
-            var materialRadius = materials.Max(material => material.Radius) + MaterialHitPadding;
-            var extent = orbitRadius + materialRadius + 1;
-            if (center.X - extent < 0 || center.X + extent > w ||
-                center.Y - extent < _starDepth + 8 || center.Y + extent > h)
-                return false;
-            if (planetDisks.Any(disk => Math.Abs((disk.Center - center).Length - orbitRadius) <
-                disk.Radius + materialRadius + 1))
-                return false;
-
-            for (var slot = 0; slot < materials.Count; slot++)
+            var guides = routes.Select(mask => paths[mask]).ToArray();
+            var docks = Orbits.DockMaterials(guides, 2 * maxRadius + gap);
+            if (docks is null)
             {
-                var position = ModelMonitorMaterialOrbits.CircleSlot(center, orbitRadius, slot, materials.Count);
-                (materials[slot].TargetX, materials[slot].TargetY) = (position.X, position.Y);
+                if (!compact) return false;
+                // Keep all the current guides even if the bounded search ran
+                // out of phases. Use the widest available clearance per ball.
+                docks = Orbits.WidestDocks(guides);
             }
+            var occupied = bodies.Select(body => (body.Center, body.Radius)).ToList();
+            // Reserve the entire path rather than only the current position.
+            // Half an interval covers every point between the sampled disks.
+            const int samples = 128;
+            foreach (var path in paths.Values)
+            {
+                var radius = maxRadius + path.Length / (2 * samples) + path.SampleError;
+                for (var i = 0; i < samples; i++)
+                    occupied.Add((path.Samples[i * (path.Samples.Length / samples)], radius));
+            }
+            for (var i = 0; i < idle.Length; i++)
+            {
+                var planet = idle[i];
+                var x = planet.HomeX * w;
+                var y = planet.HomeY * h;
+                if (centers.Length == 3)
+                {
+                    x = idle.Length == 1 ? w / 2 : w * (0.18 + 0.64 * i / (idle.Length - 1));
+                    y = h - planet.Radius - 48 * scale;
+                }
+                else if (centers.Length == 2 && (routes.Contains(3) || w < 500))
+                {
+                    y = Math.Max(y, pairY + Math.Max(w * 0.12, 90 * scale) +
+                        margin + planet.Radius + 12 * scale);
+                }
+                if (!PlaceFree(new Point(x, y), planet.Radius, out var point)) return false;
+                SetPlanetCenter(planet, point);
+            }
+
+            foreach (var material in _materials.Where(m => m.CapturedBy.Count == 0))
+            {
+                if (!PlaceFree(new Point(material.HomeX * w, material.HomeY * h), material.Radius, out var point))
+                    return false;
+                (material.TargetX, material.TargetY) = (point.X, point.Y);
+            }
+
+            _materialTracks = new Orbits.Dock?[_materials.Length];
+            for (var i = 0; i < captured.Length; i++)
+            {
+                var point = docks[i].At(_materialOrbitSeconds);
+                (captured[i].TargetX, captured[i].TargetY) = (point.X, point.Y);
+                _materialTracks[Array.IndexOf(_materials, captured[i])] = docks[i];
+            }
+            _hasMovingMaterialTrack = captured.Length > 0;
+            _singleOrbitGuideBounds = paths.Values.Where(path => path.HostCount == 1).Select(path => path.Bounds).ToArray();
+            var pairs = paths.Values.Where(path => path.HostCount == 2).Select(path => path.GuidePoints).ToArray();
+            _sharedOrbitGuide = pairs.Length > 0 ? CreateOrbitGuide(pairs) : null;
             return true;
-        }
 
-        double PlaceRemainingMaterials(bool compact)
-        {
-            var leastClearance = double.PositiveInfinity;
-            foreach (var group in groups)
+            bool PlaceFree(Point preferred, double radius, out Point point)
             {
-                var items = group.ToArray();
-                var hosts = items[0].CapturedBy;
-                var mx = hosts.Average(p => p.TargetX);
-                var my = hosts.Average(p => p.TargetY);
-                var maxHostY = hosts.Max(p => p.TargetY + p.Radius);
-                var step = 2 * (items.Max(m => m.Radius) + MaterialHitPadding) + MaterialGap;
-                var pairSide = new Vector();
-                if (mixedSharedOrbits && hosts.Count == 2)
-                {
-                    var third = activePlanets.Single(planet => !hosts.Contains(planet));
-                    var axis = new Vector(hosts[1].TargetX - hosts[0].TargetX, hosts[1].TargetY - hosts[0].TargetY);
-                    pairSide = new Vector(-axis.Y, axis.X);
-                    if (pairSide.LengthSquared > 0)
-                    {
-                        pairSide.Normalize();
-                        if (pairSide * new Vector(mx - third.TargetX, my - third.TargetY) < 0)
-                            pairSide = -pairSide;
-                        pairSide *= step;
-                        // Shift the join away from the crossing near the upper host.
-                        if (axis.Y != 0)
-                        {
-                            axis.Normalize();
-                            pairSide += axis * Math.CopySign(MaterialGap, axis.Y);
-                        }
-                    }
-                }
-                for (var i = 0; i < items.Length; i++)
-                {
-                    var material = items[i];
-                    var offset = i - (items.Length - 1) / 2.0;
-                    var preferred = hosts.Count >= 3
-                        ? new Point(mx + offset * step, (threeSharedHosts ? my + 8.0 : maxHostY + 62.0) - Math.Abs(offset) * 6.0)
-                        : new Point(mx, my + offset * step + 8.0) + pairSide;
-                    Place(material, preferred, MaterialBounds(material, topPadding: 16.0, compact));
-                }
+                var inset = radius + Math.Min(6, 10 * scale);
+                var area = new Rect(new Point(inset, top + inset),
+                    new Point(Math.Max(inset, w - inset), Math.Max(top + inset, h - inset)));
+                var (position, clearance) = FindUnoccupiedPosition(preferred, area, radius, gap, occupied);
+                point = position;
+                if (clearance < gap - 0.001 && !compact) return false;
+                occupied.Add((point, radius));
+                return true;
             }
-
-            // A blocked idle home yields to the active orbits before looking for a nearby landing spot.
-            foreach (var (material, center, bounds) in displaced)
-                Place(material, center, compact ? MaterialBounds(material, topPadding: 24.0, compact: true) : bounds);
-
-            return leastClearance;
-
-            void Place(MaterialNode material, Point preferred, Rect bounds)
-            {
-                var (center, clearance) = FindUnoccupiedPosition(preferred, bounds, material.Radius + MaterialHitPadding,
-                    compact ? 0 : MaterialGap, occupied);
-                leastClearance = Math.Min(leastClearance, clearance);
-                ReservePosition(material, center);
-            }
-        }
-
-        Rect MaterialBounds(MaterialNode material, double topPadding, bool compact = false)
-        {
-            // Keep the pointer target inside the viewport and below the star's 8-DIP hit extension.
-            var edgePadding = MaterialHitPadding + 1.0;
-            var minX = material.Radius + (compact ? edgePadding : 16.0);
-            var minY = _starDepth + material.Radius + (compact ? 8.0 + edgePadding : topPadding);
-            var bottomPadding = compact ? edgePadding : 34.0;
-            return new Rect(new Point(minX, minY), new Point(Math.Max(minX, w - minX),
-                Math.Max(minY, h - material.Radius - bottomPadding)));
-        }
-
-        void ReservePosition(MaterialNode material, Point center)
-        {
-            material.TargetX = center.X;
-            material.TargetY = center.Y;
-            occupied.Add((center, material.Radius + MaterialHitPadding));
         }
     }
 
@@ -1127,27 +897,6 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             }
         }
 
-        if (MaterialOrbitsPaused || _materialTracks is not null) return;
-        foreach (var m in _materials)
-        {
-            var x = m.TargetX;
-            var y = m.TargetY;
-            if (m.CapturedBy.Count > 0)
-            {
-                // Translate the dock with the moving host, or the midpoint of shared hosts.
-                x += m.CapturedBy.Average(host => host.X - host.TargetX);
-                y += m.CapturedBy.Average(host => host.Y - host.TargetY);
-                var xPadding = m.CapturedBy.Count == 1 ? 12.0 : 16.0;
-                var bottomPadding = m.CapturedBy.Count == 1 ? 32.0 : 34.0;
-                var minX = m.Radius + xPadding;
-                var minY = _starDepth + m.Radius + 16.0;
-                // A compact layout may settle closer to the edge than the normal moving-orbit padding.
-                x = Math.Clamp(x, Math.Min(minX, m.TargetX), Math.Max(m.TargetX, ActualWidth - minX));
-                y = Math.Clamp(y, Math.Min(minY, m.TargetY), Math.Max(m.TargetY, ActualHeight - m.Radius - bottomPadding));
-            }
-            (m.X, m.Vx) = AdvanceSpring(m.X, m.Vx, x, 17.0, seconds);
-            (m.Y, m.Vy) = AdvanceSpring(m.Y, m.Vy, y, 17.0, seconds);
-        }
     }
 
     internal static (double Position, double Velocity) AdvanceSpring(
@@ -1176,7 +925,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         if (!_hasLaidOut)
         {
             _orbitLayoutSize = RenderSize;
-            SyncTargets(immediate: true);
+            SyncTargets();
             _hasLaidOut = true;
         }
 
@@ -1535,12 +1284,12 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         // Version 2 signature inner fine gold circle on active planets
         if (p.IsActive)
         {
-            dc.DrawEllipse(null, PlanetInnerGoldRing, center, p.Radius - 4.5, p.Radius - 4.5);
+            dc.DrawEllipse(null, PlanetInnerGoldRing, center, p.Radius - 4.5 * _orbitScale, p.Radius - 4.5 * _orbitScale);
 
             // Subtle steady perimeter progress arc (replaces fuzzy glow halo)
             var startA = (timeSec * 0.9) % (Math.PI * 2.0);
             var endA = startA + 1.05;
-            var arcR = p.Radius + 3.5;
+            var arcR = p.Radius + 3.5 * _orbitScale;
             var pStart = new Point(p.X + Math.Cos(startA) * arcR, p.Y + Math.Sin(startA) * arcR);
             var pEnd = new Point(p.X + Math.Cos(endA) * arcR, p.Y + Math.Sin(endA) * arcR);
             var arcGeo = new StreamGeometry();
@@ -1553,10 +1302,10 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             dc.DrawGeometry(null, ProgressArcPen, arcGeo);
         }
 
-        DrawCenteredText(dc, p.Name, SerifSemiBold, 13.5,
-            p.IsAlert ? InkAlert : InkMain, p.X, p.Y - 7.5, dpi);
-        DrawCenteredText(dc, p.SubLabel, SerifRegular, 10.8,
-            p.IsAlert ? InkAlertSub : (p.IsActive ? InkGold : InkMuted), p.X, p.Y + 10.5, dpi);
+        DrawCenteredText(dc, p.Name, SerifSemiBold, 13.5 * _orbitScale,
+            p.IsAlert ? InkAlert : InkMain, p.X, p.Y - 7.5 * _orbitScale, dpi);
+        DrawCenteredText(dc, p.SubLabel, SerifRegular, 10.8 * _orbitScale,
+            p.IsAlert ? InkAlertSub : (p.IsActive ? InkGold : InkMuted), p.X, p.Y + 10.5 * _orbitScale, dpi);
     }
 
     private void DrawMaterialNode(DrawingContext dc, MaterialNode m, double dpi)
@@ -1575,11 +1324,11 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         var center = new Point(m.X, m.Y);
         if (shared)
         {
-            dc.DrawEllipse(null, LagrangeDashedPen, center, m.Radius + 4.5, m.Radius + 4.5);
+            dc.DrawEllipse(null, LagrangeDashedPen, center, m.Radius + 4.5 * _orbitScale, m.Radius + 4.5 * _orbitScale);
         }
         else if (captured && m.Kind == ModelMaterialKind.Dedup && m.ExpandedDedupCount > 0)
         {
-            dc.DrawEllipse(null, PlanetInnerGoldRing, center, m.Radius + 3.5, m.Radius + 3.5);
+            dc.DrawEllipse(null, PlanetInnerGoldRing, center, m.Radius + 3.5 * _orbitScale, m.Radius + 3.5 * _orbitScale);
         }
 
         var fill = captured ? MatCapturedFill : MatIdleFill;
@@ -1592,8 +1341,8 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
 
         if (captured)
         {
-            DrawCenteredText(dc, m.ShortName, SerifSemiBold, 10.5,
-                hasOpenDetail ? InkSelected : InkMain, m.X, m.Y - 5.5, dpi);
+            DrawCenteredText(dc, m.ShortName, SerifSemiBold, 10.5 * _orbitScale,
+                hasOpenDetail ? InkSelected : InkMain, m.X, m.Y - 5.5 * _orbitScale, dpi);
             string detail;
             bool isMono = false;
             if (m.Kind == ModelMaterialKind.Dedup && m.ExpandedDedupCount > 0)
@@ -1618,12 +1367,12 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             {
                 detail = m.IsRetainedForWorkflow ? "本批材料" : "准备中";
             }
-            DrawCenteredText(dc, detail, isMono ? MonoRegular : SerifRegular, isMono ? 9.5 : 9.8,
-                InkGold, m.X, m.Y + 8.5, dpi);
+            DrawCenteredText(dc, detail, isMono ? MonoRegular : SerifRegular, (isMono ? 9.5 : 9.8) * _orbitScale,
+                InkGold, m.X, m.Y + 8.5 * _orbitScale, dpi);
         }
         else
         {
-            DrawCenteredText(dc, m.ShortName, SerifRegular, 10.5,
+            DrawCenteredText(dc, m.ShortName, SerifRegular, 10.5 * _orbitScale,
                 hasOpenDetail ? InkSelected : InkMuted, m.X, m.Y + 0.5, dpi);
         }
     }
@@ -1777,7 +1526,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         planet.DragY = Math.Clamp(desired.Y, _starDepth + 44.0, Math.Max(_starDepth + 44.0, ActualHeight - 54.0));
         if (started)
         {
-            ResetMaterialTracks();
+            _materialResumeSeconds = 0;
             _orbitIsSettling = true;
             PlanetDragStateChanged?.Invoke(true);
         }

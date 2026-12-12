@@ -239,18 +239,7 @@ public sealed class ModelMonitorOrbitTests
             Assert.True(bodies[i].Center.Y > original[i].Center.Y);
 
         var hosts = bodies[idle.Length..];
-        var starDepth = Math.Clamp(size.Height * 0.115, 58, 74);
-        var materials = Enum.GetValues<ModelMaterialKind>().Select(kind =>
-        {
-            var (center, radius) = canvas.GetSelectionAnchor(new MonitorSelection(MonitorSelectionKind.Material, Material: kind));
-            var edge = radius + 6.0;
-            Orbits.Body[] materialHosts = kind == qq.Kind ? hosts
-                : left.Materials.Any(material => material.Kind == kind) ? [hosts[0]] : [];
-            return new Orbits.Material(center, radius + 5.0, materialHosts,
-                new Rect(new Point(edge, starDepth + 8.0 + edge), new Point(size.Width - edge, size.Height - edge)));
-        }).ToArray();
-        var track = Orbits.Plan(materials, bodies)[(int)qq.Kind];
-        var orbit = Assert.IsType<Orbits.Path>(track.Orbit);
+        var orbit = Assert.IsType<Orbits.Dock>(canvas.GetMaterialDock(qq.Kind)).Orbit;
         foreach (var host in hosts)
         {
             var angle = 0.0;

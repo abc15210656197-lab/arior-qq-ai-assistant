@@ -5,274 +5,121 @@ namespace QqAiAssistant.App.Tests.Presentation;
 
 public sealed class ModelMonitorMaterialOrbitGeometryTests
 {
-    private static readonly Rect WideBounds = new(40, 100, 920, 510);
-
-    [Fact]
-    public void Six_materials_stay_evenly_spaced_on_one_parent_ring_from_start_to_full_lap()
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(6)]
+    [InlineData(7)]
+    public void A_single_ring_is_evenly_spaced_and_circular_from_its_first_frame(int count)
     {
         Orbits.Body host = new(new Point(500, 300), 47);
         var radius = host.Radius + Orbits.CircleClearance;
-        var materials = Enumerable.Range(0, 6).Select(slot =>
-            new Orbits.Material(Orbits.CircleSlot(host.Center, radius, slot, 6),
-                slot == 5 ? 31 : 29, [host], WideBounds)).ToArray();
-
-        var tracks = Orbits.Plan(materials, [host]);
-
+        var ring = new Orbits.Path(host.Center, radius);
+        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials(Enumerable.Repeat(ring, count).ToArray(), 62));
         Assert.All(tracks, track =>
         {
-            Assert.Equal(1, track.HostCount);
-            Assert.Same(tracks[0].Orbit, track.Orbit);
-            Assert.Equal(60, track.PeriodSeconds / track.Revolutions, 7);
-            Assert.InRange((track.PositionAt(4) - track.PositionAt(64)).Length, 0, 0.00001);
+            Assert.Equal(1, track.Orbit.HostCount);
+            Assert.Same(ring, track.Orbit);
+            Assert.Equal(1, WindingCount(track, host.Center));
         });
         foreach (var second in new[] { 0.0, 0.4, 5, 18, 41, 68 })
         {
-            var positions = tracks.Select(track => track.PositionAt(second)).ToArray();
-            for (var slot = 0; slot < positions.Length; slot++)
+            var points = tracks.Select(track => track.At(second)).ToArray();
+            var chord = 2 * radius * Math.Sin(Math.PI / count);
+            for (var slot = 0; slot < count; slot++)
             {
-                Assert.InRange((positions[slot] - host.Center).Length, radius - 0.001, radius + 0.001);
-                Assert.InRange((positions[slot] - positions[(slot + 1) % positions.Length]).Length,
-                    radius - 0.2, radius + 0.2);
+                Assert.InRange((points[slot] - host.Center).Length, radius - 0.001, radius + 0.001);
+                Assert.InRange((points[slot] - points[(slot + 1) % count]).Length, chord - 0.001, chord + 0.001);
             }
         }
-    }
-
-    [Fact]
-    public void Materials_with_one_host_orbit_the_host_at_separate_phases()
-    {
-        Orbits.Body host = new(new Point(500, 300), 47);
-        Orbits.Body unrelated = new(new Point(170, 285), 45);
-        Orbits.Material[] materials =
-        [
-            new(new Point(500, 388), 30, [host], WideBounds),
-            new(new Point(500, 212), 30, [host], WideBounds),
-            new(new Point(800, 440), 30, [], WideBounds)
-        ];
-        Orbits.Body[] obstacles = [host, unrelated];
-
-        var tracks = Orbits.Plan(materials, obstacles);
-
-        Assert.All(tracks, track => Assert.True(track.IsMoving));
-        Assert.All(tracks.Take(2), track =>
-        {
-            Assert.Equal(1, WindingCount(track, host.Center));
-            foreach (var position in Cycle(track))
-                Assert.InRange((position - host.Center).Length, 78, 102);
-        });
-        Assert.All(Cycle(tracks[2]), position => Assert.InRange((position - materials[2].Rest).Length, 0, 18));
-        Assert.Equal(0, WindingCount(tracks[2], host.Center));
-        AssertSafe(materials, obstacles, tracks);
-    }
-
-    [Fact]
-    public void Two_hosts_produce_two_joined_lobes_on_their_link()
-    {
-        Orbits.Body[] hosts = [new(new Point(310, 300), 44), new(new Point(690, 300), 44)];
-        Orbits.Material[] materials = [new(new Point(500, 338), 30, hosts, WideBounds)];
-
-        var tracks = Orbits.Plan(materials, hosts);
-
-        AssertFigureEight(tracks[0], hosts);
-        Assert.Equal(2, CountVisits(tracks[0], new Point(500, 300)));
-        AssertSafe(materials, hosts, tracks);
+        AssertSafe(new Rect(40, 100, 920, 510), [host], tracks, 31);
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(12)]
-    public void Two_shared_materials_can_circle_edge_hosts_in_a_tight_rotated_band(double degrees)
+    [InlineData(0, 1)]
+    [InlineData(0, 2)]
+    [InlineData(0, 7)]
+    [InlineData(12, 2)]
+    public void Two_hosts_fully_fit_opposite_lobes_of_a_tight_figure_eight(double degrees, int count)
     {
         var hub = new Point(560, 358);
         var angle = degrees * Math.PI / 180;
         var axis = new Vector(Math.Cos(angle), Math.Sin(angle));
-        var normal = new Vector(-axis.Y, axis.X);
         Orbits.Body[] hosts = [new(hub - axis * 440, 46), new(hub + axis * 440, 46)];
         var bounds = new Rect(new Point(40, hosts[0].Center.Y - 80), new Point(1080, hosts[1].Center.Y + 80));
-        Orbits.Material[] materials =
-        [
-            new(hub - axis * 77 + normal * 43, 30, hosts, bounds),
-            new(hub + axis * 77 - normal * 43, 30, [hosts[1], hosts[0]], bounds)
-        ];
-
-        var tracks = Orbits.Plan(materials, hosts);
-
+        var path = Assert.IsType<Orbits.Path>(Orbits.FigureEight(hosts[0].Center, hosts[1].Center, 78, 1));
+        Assert.True(Orbits.FitsDock(path, bounds, 30, hosts));
+        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials(Enumerable.Repeat(path, count).ToArray(), 60));
         Assert.All(tracks, track => AssertFigureEight(track, hosts));
-        AssertSafe(materials, hosts, tracks);
+        Assert.Equal(2, CountVisits(tracks[0], hub));
+        AssertSafe(bounds, hosts, tracks, 30);
     }
 
-    [Fact]
-    public void Edge_host_figure_eight_clears_materials_parked_across_its_lobes()
+    [Theory]
+    [InlineData(0, 1)]
+    [InlineData(0, 4)]
+    [InlineData(0, 7)]
+    [InlineData(90, 2)]
+    public void Three_hosts_have_three_smooth_crossings_with_a_full_lobe_around_each_center(double degrees, int count)
     {
-        Orbits.Body[] hosts = [new(new Point(145, 300), 43), new(new Point(1055, 300), 43)];
-        Orbits.Body[] obstacles = [.. hosts, new(new Point(350, 540), 46), new(new Point(850, 540), 46)];
-        var bounds = new Rect(31, 114, 1138, 515);
-        Orbits.Material[] materials =
-        [
-            new(new Point(600, 308), 30, hosts, bounds),
-            new(new Point(145, 413), 29, [], bounds),
-            new(new Point(1055, 187), 29, [], bounds),
-            new(new Point(480, 515), 30, [], bounds),
-            new(new Point(720, 515), 30, [], bounds),
-            new(new Point(1080, 525), 30, [], bounds)
-        ];
-
-        var tracks = Orbits.Plan(materials, obstacles);
-
-        AssertFigureEight(tracks[0], hosts);
-        Assert.True(tracks[1].IsMoving);
-        Assert.True(tracks[2].IsMoving);
-        AssertSafe(materials, obstacles, tracks);
-    }
-
-    [Fact]
-    public void Three_hosts_have_three_distinct_smooth_crossings_and_each_lobe_wraps_a_host()
-    {
-        Orbits.Body[] hosts =
-        [
-            new(new Point(260, 498), 44),
-            new(new Point(500, 233), 44),
-            new(new Point(740, 498), 44)
-        ];
-        Orbits.Material[] materials = [new(new Point(500, 418), 30, hosts, WideBounds)];
-
-        var tracks = Orbits.Plan(materials, hosts);
-
-        Assert.True(tracks[0].IsMoving);
-        Assert.All(hosts, host => Assert.Equal(1, Math.Abs(WindingCount(tracks[0], host.Center))));
-        var path = Assert.IsType<Orbits.Path>(tracks[0].Orbit);
+        var left = new Point(600, 520);
+        var angle = degrees * Math.PI / 180;
+        var axis = new Vector(Math.Cos(angle), Math.Sin(angle)) * 420;
+        var apex = left + axis / 2 + new Vector(axis.Y, -axis.X) * 0.72;
+        Orbits.Body[] hosts = [new(left, 46), new(apex, 46), new(left + axis, 46)];
+        var path = Orbits.Trefoil(left, axis);
+        var bounds = new Rect(100, 70, 1200, 1100);
+        Assert.True(Orbits.FitsDock(path, bounds, 31, hosts));
+        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials(Enumerable.Repeat(path, count).ToArray(), 62));
+        Assert.All(hosts, host => AssertHostInsideLobe(tracks[0], host));
         AssertTrefoilCrossings(path);
         AssertContinuousTrefoil(tracks[0], path);
-        AssertSafe(materials, hosts, tracks);
-    }
-
-    [Fact]
-    public void Trefoil_wraps_three_hosts_when_the_triangle_is_turned_sideways()
-    {
-        Orbits.Body[] hosts =
-        [
-            new(Turn(new Point(260, 498)), 44),
-            new(Turn(new Point(500, 233)), 44),
-            new(Turn(new Point(740, 498)), 44)
-        ];
-        Orbits.Material[] materials = [new(Turn(new Point(500, 418)), 30, hosts, new Rect(150, 20, 670, 760))];
-
-        var tracks = Orbits.Plan(materials, hosts);
-
-        Assert.Equal(3, tracks[0].HostCount);
-        foreach (var host in hosts) AssertHostInsideLobe(tracks[0], host);
-        var path = Assert.IsType<Orbits.Path>(tracks[0].Orbit);
-        AssertTrefoilCrossings(path);
-        AssertContinuousTrefoil(tracks[0], path);
-        AssertSafe(materials, hosts, tracks);
-
-        static Point Turn(Point point) => new(900 - point.Y, point.X - 100);
-    }
-
-    [Fact]
-    public void Three_host_orbit_coordinates_with_materials_initially_parked_on_its_path()
-    {
-        Orbits.Body left = new(new Point(510, 540.2), 43);
-        Orbits.Body middle = new(new Point(720, 237.8), 43);
-        Orbits.Body right = new(new Point(930, 540.2), 43);
-        Orbits.Body[] hosts = [left, middle, right];
-        Orbits.Body[] obstacles =
-        [
-            .. hosts,
-            new(new Point(259.2, 728), 48),
-            new(new Point(1180.8, 728), 48)
-        ];
-        Orbits.Material[] materials =
-        [
-            Material(720, 447.4, 31, hosts),
-            Material(172.8, 606.8, 30, []),
-            Material(433.6, 713.1, 30, []),
-            Material(615, 397, 30, [left, middle]),
-            Material(998, 590, 29, [right]),
-            Material(1267.2, 295.2, 30, []),
-            Material(1267.2, 459.2, 30, [])
-        ];
-
-        var tracks = Orbits.Plan(materials, obstacles);
-
-        Assert.All(hosts, host => Assert.Equal(1, Math.Abs(WindingCount(tracks[0], host.Center))));
-        AssertContinuousTrefoil(tracks[0], Assert.IsType<Orbits.Path>(tracks[0].Orbit));
-        AssertSafe(materials, obstacles, tracks);
-
-        static Orbits.Material Material(double x, double y, double radius, Orbits.Body[] orbitHosts) =>
-            new(new Point(x, y), radius, orbitHosts,
-                new Rect(new Point(radius + 1, 83 + radius), new Point(1439 - radius, 819 - radius)));
+        AssertSafe(bounds, hosts, tracks, 31);
     }
 
     [Fact]
     public void Mixed_pairs_and_three_host_materials_share_their_exact_guides_for_a_full_cycle()
     {
-        Orbits.Body academic = new(new Point(510, 501), 46);
-        Orbits.Body memory = new(new Point(720, 278.4), 46);
-        Orbits.Body chat = new(new Point(930, 501), 43);
+        Orbits.Body academic = new(new Point(510, 550), 46);
+        Orbits.Body memory = new(new Point(720, 247.6), 46);
+        Orbits.Body chat = new(new Point(930, 550), 43);
         Orbits.Body[] hosts = [academic, memory, chat];
-        Orbits.Material[] materials =
-        [
-            Material(565.54, 351.04, 31, [academic, memory]),
-            Material(477.78, 580.74, 30, [academic]),
-            Material(687, 431.8, 30, hosts),
-            Material(753, 431.8, 30, [chat, memory, academic]),
-            Material(432.06, 464.66, 29, [academic]),
-            Material(873.01, 352.41, 30, [memory, chat]),
-            Material(987.13, 561.21, 30, [chat])
-        ];
-
-        var tracks = Orbits.Plan(materials, hosts);
-
-        AssertFigureEight(tracks[0], [academic, memory]);
-        AssertFigureEight(tracks[5], [memory, chat]);
-        Assert.Equal(0, WindingCount(tracks[0], chat.Center));
-        Assert.Equal(0, WindingCount(tracks[5], academic.Center));
-        Assert.NotSame(tracks[0].Orbit, tracks[5].Orbit);
-        Assert.Equal(3, tracks[2].HostCount);
-        Assert.Same(tracks[2].Orbit, tracks[3].Orbit);
-        Assert.NotEqual(tracks[2].StartSample, tracks[3].StartSample);
-        Assert.All(hosts, host => AssertHostInsideLobe(tracks[2], host));
-        foreach (var index in new[] { 0, 2, 3, 5 })
-            Assert.Equal(60, tracks[index].PeriodSeconds / tracks[index].Revolutions, 7);
-        AssertSafe(materials, hosts, tracks);
-
-        static Orbits.Material Material(double x, double y, double radius, Orbits.Body[] orbitHosts) =>
-            new(new Point(x, y), radius, orbitHosts,
-                new Rect(new Point(radius + 1, 83 + radius), new Point(1439 - radius, 959 - radius)));
+        var trefoil = Orbits.Trefoil(academic.Center, 420);
+        var left = Assert.IsType<Orbits.Path>(Orbits.FigureEight(academic.Center, memory.Center, 92, 1.18));
+        var right = Assert.IsType<Orbits.Path>(Orbits.FigureEight(memory.Center, chat.Center, 92, 1.18));
+        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials([trefoil, trefoil, left, right], 48));
+        Assert.Same(tracks[0].Orbit, tracks[1].Orbit);
+        Assert.NotEqual(tracks[0].Phase, tracks[1].Phase);
+        AssertFigureEight(tracks[2], [academic, memory]);
+        AssertFigureEight(tracks[3], [memory, chat]);
+        Assert.Equal(0, WindingCount(tracks[2], chat.Center));
+        Assert.Equal(0, WindingCount(tracks[3], academic.Center));
+        Assert.All(hosts, host => AssertHostInsideLobe(tracks[0], host));
+        AssertSafe(new Rect(60, 80, 1320, 810), hosts, tracks, 24);
     }
 
     [Fact]
-    public void Limited_space_parks_a_material_when_no_safe_orbit_wraps_its_host()
+    public void Insufficient_bounds_or_blocked_paths_request_a_new_layout_instead_of_parking_midway()
     {
-        Orbits.Body host = new(new Point(80, 220), 40);
-        var fixedAnchor = new Point(150, 310);
-        Orbits.Material[] materials =
-        [
-            new(new Point(150, 220), 20, [host], new Rect(138, 190, 30, 60)),
-            new(fixedAnchor, 20, [], new Rect(fixedAnchor, fixedAnchor))
-        ];
-        Orbits.Body[] obstacles = [host];
-
-        var tracks = Orbits.Plan(materials, obstacles);
-
-        Assert.False(tracks[0].IsMoving);
-        Assert.Equal(materials[0].Rest, tracks[0].PositionAt(100));
-        Assert.Equal(0, WindingCount(tracks[0], host.Center));
-        Assert.False(tracks[1].IsMoving);
-        Assert.Equal(fixedAnchor, tracks[1].PositionAt(100));
-        AssertSafe(materials, obstacles, tracks);
+        var host = new Orbits.Body(new Point(80, 220), 40);
+        var ring = new Orbits.Path(host.Center, 80);
+        Assert.False(Orbits.FitsDock(ring, new Rect(138, 190, 30, 60), 20, [host]));
+        Assert.False(Orbits.FitsDock(ring, new Rect(0, 0, 400, 400), 20,
+            [host, new Orbits.Body(new Point(80, 300), 20)]));
+        Assert.Null(Orbits.DockMaterials([ring, ring, ring], 145));
     }
 
-    private static Point[] Cycle(Orbits.Track track) => Enumerable.Range(0, 541)
-        .Select(sample => track.Orbit?.PositionAtTurn(sample / 540.0) ?? track.Rest).ToArray();
 
-    private static void AssertFigureEight(Orbits.Track track, Orbits.Body[] hosts)
+    private static Point[] Cycle(Orbits.Dock track) => Enumerable.Range(0, 2161)
+        .Select(sample => track.Orbit.PositionAtTurn(sample / 2160.0)).ToArray();
+
+    private static void AssertFigureEight(Orbits.Dock track, Orbits.Body[] hosts)
     {
-        Assert.Equal(2, track.HostCount);
+        Assert.Equal(2, track.Orbit.HostCount);
         Assert.Equal(-WindingCount(track, hosts[0].Center), WindingCount(track, hosts[1].Center));
         foreach (var host in hosts) AssertHostInsideLobe(track, host);
 
-        var guide = track.GuidePoints;
+        var guide = track.Orbit.GuidePoints;
         Assert.True(guide.Count > 100);
         Assert.Equal(guide[0], guide[^1]);
         var orbit = Assert.IsType<Orbits.Path>(track.Orbit);
@@ -285,7 +132,7 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
         }
     }
 
-    private static void AssertHostInsideLobe(Orbits.Track track, Orbits.Body host)
+    private static void AssertHostInsideLobe(Orbits.Dock track, Orbits.Body host)
     {
         var winding = WindingCount(track, host.Center);
         Assert.Equal(1, Math.Abs(winding));
@@ -334,7 +181,7 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
         }
     }
 
-    private static int WindingCount(Orbits.Track track, Point center)
+    private static int WindingCount(Orbits.Dock track, Point center)
     {
         var points = Cycle(track);
         var angle = 0.0;
@@ -347,12 +194,12 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
         return (int)Math.Round(angle / Math.Tau);
     }
 
-    private static void AssertContinuousTrefoil(Orbits.Track track, Orbits.Path path)
+    private static void AssertContinuousTrefoil(Orbits.Dock track, Orbits.Path path)
     {
         Assert.True(path.IsTrefoil);
-        Assert.Equal(60, track.PeriodSeconds / track.Revolutions, 7);
-        var start = track.ApproachSeconds;
-        Assert.InRange((track.PositionAt(start + 60) - track.PositionAt(start)).Length, 0, 0.000001);
+        Assert.Equal(60, Orbits.PeriodSeconds, 7);
+        var start = 0.0;
+        Assert.InRange((track.At(start + 60) - track.At(start)).Length, 0, 0.000001);
         var count = (int)Math.Ceiling(path.Length);
         var turning = new double[count];
         var directions = Enumerable.Range(0, count)
@@ -370,49 +217,34 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
             Assert.InRange(Math.Abs(turning[i] - turning[(i + 1) % count]) / arcStep, 0, 0.002);
 
         const double frame = 1.0 / 30;
-        for (var time = 2.0; time < start + 0.4; time += frame)
+        for (var time = 2.0; time < 60; time += frame)
         {
-            var before = track.PositionAt(time) - track.PositionAt(time - frame);
-            var after = track.PositionAt(time + frame) - track.PositionAt(time);
+            var before = track.At(time) - track.At(time - frame);
+            var after = track.At(time + frame) - track.At(time);
             Assert.InRange((before * after) / (before.Length * after.Length), 0.995, 1.000001);
         }
     }
 
-    private static int CountVisits(Orbits.Track track, Point center)
+    private static int CountVisits(Orbits.Dock track, Point center)
     {
         var points = Cycle(track).Select(point => (point - center).Length <= 2).ToArray();
         return Enumerable.Range(1, points.Length - 1).Count(index => points[index] && !points[index - 1]);
     }
 
-    private static void AssertSafe(Orbits.Material[] materials, Orbits.Body[] obstacles, Orbits.Track[] tracks)
+    private static void AssertSafe(Rect bounds, Orbits.Body[] obstacles, Orbits.Dock[] tracks, double radius)
     {
-        for (var i = 0; i < materials.Length; i++)
+        Assert.All(tracks, track => Assert.InRange((track.At(60) - track.At(0)).Length, 0, 0.000001));
+        // Sample at a different interval from the phase solver, including the initial frame.
+        for (var time = 0.0; time <= 63; time += 0.177)
         {
-            Assert.Equal(materials[i].Rest, tracks[i].PositionAt(0));
-            var circling = tracks[i].ApproachSeconds + 3;
-            var shift = tracks[i].PositionAt(circling + tracks[i].PeriodSeconds) - tracks[i].PositionAt(circling);
-            Assert.InRange(shift.Length, 0, 0.000001);
-            if (tracks[i].IsMoving && tracks[i].HostCount == 0)
+            for (var i = 0; i < tracks.Length; i++)
             {
-                const double step = 0.05;
-                var maxSpeed = Enumerable.Range(0, (int)(tracks[i].PeriodSeconds / step))
-                    .Max(frame => (tracks[i].PositionAt(circling + (frame + 1) * step) -
-                        tracks[i].PositionAt(circling + frame * step)).Length / step);
-                Assert.InRange(maxSpeed, 3, 5.51);
-            }
-        }
-
-        // Sample a different step from the planner through both the startup and the entire cycle.
-        for (var time = 0.0; time <= tracks.Max(track => track.ApproachSeconds + track.PeriodSeconds) + 3; time += 0.177)
-        {
-            for (var i = 0; i < materials.Length; i++)
-            {
-                var point = tracks[i].PositionAt(time);
-                Assert.True(materials[i].Bounds.Contains(point));
+                var point = tracks[i].At(time);
+                Assert.True(bounds.Contains(point));
                 Assert.All(obstacles, obstacle =>
-                    Assert.True((point - obstacle.Center).Length >= materials[i].Radius + obstacle.Radius));
+                    Assert.True((point - obstacle.Center).Length >= radius + obstacle.Radius));
                 for (var j = 0; j < i; j++)
-                    Assert.True((point - tracks[j].PositionAt(time)).Length >= materials[i].Radius + materials[j].Radius);
+                    Assert.True((point - tracks[j].At(time)).Length >= 2 * radius);
             }
         }
     }
