@@ -146,7 +146,7 @@ public sealed class WheelScrollBehaviorTests
     [Fact]
     public void All_main_window_lists_use_pixel_units()
     {
-        var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var document = WorkspaceLayoutFixture.Load();
         XNamespace presentation = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         var lists = document.Descendants(presentation + "ListBox").ToArray();
         Assert.Equal(6, lists.Length);

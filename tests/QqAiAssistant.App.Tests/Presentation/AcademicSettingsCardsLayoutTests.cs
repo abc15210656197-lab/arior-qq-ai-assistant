@@ -300,7 +300,7 @@ public sealed class AcademicSettingsCardsLayoutTests
 
     private static bool Named(XElement element, string name) => (string?)element.Attribute(Xaml + "Name") == name;
 
-    private static XDocument ReadLayout() => XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+    private static XDocument ReadLayout() => WorkspaceLayoutFixture.Load();
 
     private static void Layout(FrameworkElement element)
     {

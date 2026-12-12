@@ -430,7 +430,7 @@ public sealed class ConversationGroupingLayoutTests
 
     private static XElement Sidebar() => Layout().Descendants(Presentation + "ListBox")
         .Single(item => (string?)item.Attribute(Xaml + "Name") == "GroupedConversationList");
-    private static XDocument Layout() => XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+    private static XDocument Layout() => WorkspaceLayoutFixture.Load();
 
     private static void LayoutRow(FrameworkElement row, double width)
     {

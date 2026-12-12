@@ -54,7 +54,7 @@ public sealed partial class GroupMemoryManagementRenderTests(GroupMemoryManageme
         var window = new MainWindow();
         try
         {
-            var page = Assert.IsType<ScrollViewer>(window.FindName("ModelUsagePage"));
+            var page = Assert.IsType<ModelUsageView>(window.FindName("ModelUsagePage"));
             var dashboard = Assert.IsType<StackPanel>(page.Content);
             page.Content = null;
             dashboard.DataContext = viewModel;

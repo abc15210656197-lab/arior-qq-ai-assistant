@@ -33,6 +33,8 @@
     <None Include="..\..\src\QqAiAssistant.App\MainWindow.xaml" Link="Fixtures\MainWindow.layout.xaml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Include="..\..\src\QqAiAssistant.App\Presentation\Workspace\*.xaml" Link="Fixtures\Presentation\Workspace\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\src\QqAiAssistant.App\Presentation\AcademicDrawer.*.xaml" Link="Fixtures\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\src\QqAiAssistant.App\Presentation\AcademicDrawer.xaml" Link="Fixtures\AcademicDrawer.layout.xaml">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
@@ -40,7 +42,7 @@
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <!-- Source text only (not compiled here): storage actions must not fall back to system dialogs. -->
-    <None Include="..\..\src\QqAiAssistant.App\MainWindow.StorageManagement.cs" Link="Fixtures\MainWindow.StorageManagement.source.txt">
+    <None Include="..\..\src\QqAiAssistant.App\Presentation\Workspace\StorageView.xaml.cs" Link="Fixtures\StorageView.source.txt">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
     <None Include="..\..\src\QqAiAssistant.App\LowSpaceCleanupWindow.cs" Link="Fixtures\LowSpaceCleanupWindow.source.txt">

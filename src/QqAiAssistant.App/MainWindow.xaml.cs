@@ -26,6 +26,9 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
+        InboxPanel.MonitorReturnRequested += ReturnToModelMonitor_OnClick;
+        InboxPanel.BatchNavigationRequested += MoveInboxBatchAnchor;
+        InboxPanel.ViewportChanged += QueueInboxViewportMentionCheck;
         ConfigureAcademicRuleEditor();
         ConfigureAcademicSettingsCards();
         GroupMemoryManagement.AiEditRequested += OpenMemoryAiEditor;
@@ -311,24 +314,6 @@ public partial class MainWindow : Window
         ComposerModelToggle.IsChecked = false;
         _mentionTriggerStart = -1;
         _chatViewModel?.CloseAcademicMentionPopup();
-    }
-
-    // The in-app confirmation of 存储管理 captures the selected file; only that file is deleted, after 删除 there.
-    private void DeleteFileLibraryCopy_OnClick(object sender, RoutedEventArgs eventArgs) =>
-        OpenStorageConfirmation(sender, model => model.BeginFileLibraryDelete());
-
-    private async void QqAttachment_OnClick(object sender, RoutedEventArgs eventArgs)
-    {
-        try
-        {
-            if (sender is FrameworkElement { DataContext: InboxAttachmentOption option } && DataContext is MainWindowViewModel viewModel)
-            {
-                var before = viewModel.AttachedDocuments.Count;
-                await viewModel.PrepareQqAttachmentAsync(option);
-                if (viewModel.AttachedDocuments.Count > before) viewModel.ShowAiCommand.Execute(null);
-            }
-        }
-        catch { /* AttachmentStatus surfaces errors inline without crashing WPF. */ }
     }
 
     private async void AttachmentPreview_OnClick(object sender, RoutedEventArgs eventArgs)

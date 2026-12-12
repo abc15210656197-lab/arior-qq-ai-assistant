@@ -188,7 +188,7 @@ public sealed class InboxQqStyleTests
     [Fact]
     public void InboxPanel_production_xaml_renders_qq_bubbles_cards_and_timestamps_without_errors() => InSta(() =>
     {
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var layout = WorkspaceLayoutFixture.Load();
         var markup = new XElement(layout.Descendants(Ui + "Grid")
             .Single(g => (string?)g.Attribute(Xaml + "Name") == "InboxPanel"));
         WpfFixtureMarkup.LinkApplicationControls(markup);
@@ -338,7 +338,7 @@ public sealed class InboxQqStyleTests
             Assert.True(vm.IsInboxMode);
             Assert.Equal(group.ScopeKey, vm.ActiveConversation?.GroupId);
             Assert.Equal(sources, vm.InboxTimelineMessages.Where(row => row.IsMonitorBatchTarget).Select(row => row.MessageId));
-            var back = Assert.IsType<Button>(window.FindName("InboxMonitorReturnButton"));
+            var back = Assert.IsType<Button>(window.InboxPanel.FindName("InboxMonitorReturnButton"));
             Assert.True(back.IsVisible);
             SaveOptionalInboxCapture();
 

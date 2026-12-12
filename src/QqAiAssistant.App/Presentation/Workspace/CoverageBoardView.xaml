@@ -1,0 +1,133 @@
+<Border x:Class="QqAiAssistant.App.Presentation.CoverageBoardView"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:p="clr-namespace:QqAiAssistant.App.Presentation"
+        Padding="22,6,22,12">
+  <Border.Resources>
+    <ResourceDictionary Source="SettingsStyles.xaml"/>
+  </Border.Resources>
+  <Grid x:Name="CoverageBoardPage" TextElement.Foreground="{StaticResource InkBrush}" IsVisibleChanged="CoverageBoardPage_OnIsVisibleChanged">
+    <Grid.RowDefinitions>
+      <RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/>
+    </Grid.RowDefinitions>
+    <DockPanel Margin="0,0,0,4">
+      <TextBlock Text="参考时间与补查" Style="{StaticResource SettingsHeading}" Margin="0,20,16,8" DockPanel.Dock="Left"/>
+      <p:CoverageLegend x:Name="CoverageBoardLegend" FontSize="11" Foreground="{StaticResource MutedInkBrush}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,0,8"/>
+    </DockPanel>
+    <!-- Upper rail only. Below it: select-all/clear over the name column, and the exact start and end over the bars. -->
+    <Border x:Name="CoverageBoardAxisRow" Grid.Row="1" BorderThickness="1" BorderBrush="Transparent" Padding="10,0" Margin="0,0,0,6">
+      <Grid>
+        <Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+        <WrapPanel DataContext="{Binding TimeRange}" VerticalAlignment="Top" Margin="0,14,10,0">
+          <Button Content="今天" Command="{Binding TodayCommand}" Style="{StaticResource CompactPresetButton}"/><Button Content="近 3 天" Command="{Binding LastThreeDaysCommand}" Style="{StaticResource CompactPresetButton}"/><Button Content="近 7 天" Command="{Binding LastSevenDaysCommand}" Style="{StaticResource CompactPresetButton}"/>
+        </WrapPanel>
+        <ContentControl x:Name="CoverageBoardTimelineHost" Grid.Column="1" DataContext="{Binding TimeRange}" Loaded="CoverageBoardTimeline_OnLoaded" Margin="-14,0,-14,0" HorizontalContentAlignment="Stretch" Focusable="False"/>
+        <WrapPanel Grid.Row="1" VerticalAlignment="Center" Margin="0,2,10,0">
+          <Button Content="全部选" Command="{Binding SelectAllCoverageBoardCommand}" Style="{StaticResource CompactPresetButton}" ToolTip="选中面板里的全部会话（已设为不参与批量选择的除外）"/>
+          <Button Content="全部清" Command="{Binding ClearCoverageBoardSelectionCommand}" Style="{StaticResource CompactPresetButton}" ToolTip="清除全部勾选"/>
+        </WrapPanel>
+        <WrapPanel Grid.Row="1" Grid.Column="1" DataContext="{Binding TimeRange}" VerticalAlignment="Center" Margin="0,2,0,0">
+          <TextBlock Text="起" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+          <TextBox Text="{Binding StartLocalText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="150" Margin="0,0,16,0" AutomationProperties.Name="精确开始时间"/>
+          <TextBlock Text="止" Style="{StaticResource Caption}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+          <TextBox Text="{Binding EndLocalText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="150" Margin="0,0,12,0" AutomationProperties.Name="精确结束时间"/>
+          <CheckBox Content="截至此刻" IsChecked="{Binding FollowNow, Mode=TwoWay}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+          <TextBlock Text="{Binding ValidationMessage}" Style="{StaticResource CoverageBoardCaption}" Foreground="{StaticResource WarningBrush}" VerticalAlignment="Center"/>
+        </WrapPanel>
+      </Grid>
+    </Border>
+    <ScrollViewer x:Name="CoverageBoardScroll" Grid.Row="2" VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" SizeChanged="CoverageBoardScroll_OnSizeChanged" ScrollChanged="CoverageBoardScroll_OnScrollChanged">
+      <ItemsControl x:Name="CoverageBoardCategoryList" ItemsSource="{Binding CoverageBoardCategories}" Focusable="False">
+        <ItemsControl.ItemTemplate>
+          <DataTemplate>
+            <Border Style="{StaticResource CoverageBoardCard}">
+              <StackPanel>
+                <Grid>
+                  <Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                  <DockPanel Margin="0,0,10,0">
+                    <ToggleButton IsChecked="{Binding IsExpanded, Mode=TwoWay}" Style="{StaticResource CoverageBoardChevron}" DockPanel.Dock="Left" Margin="0,0,2,0" AutomationProperties.Name="{Binding Category.Name, StringFormat=展开或收起{0}}"/>
+                    <CheckBox IsChecked="{Binding SelectionState, Mode=OneWay}" Command="{Binding ToggleSelectionCommand}" DockPanel.Dock="Left" VerticalAlignment="Center" Margin="0,0,4,0" AutomationProperties.Name="{Binding Category.Name, StringFormat=选择{0}全部会话}"/>
+                    <TextBlock Text="{Binding SelectionSummary}" DockPanel.Dock="Right" FontSize="11" Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="6,0,0,0"/>
+                    <TextBlock Text="{Binding Category.Name}" FontWeight="SemiBold" FontSize="13" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+                  </DockPanel>
+                  <p:CoverageBar Grid.Column="1" Segments="{Binding Summary}" Height="16" VerticalAlignment="Center"
+                                 Command="{Binding DataContext.SelectCoverageBoardSegmentCommand, RelativeSource={RelativeSource AncestorType=TabControl}}"/>
+                </Grid>
+                <ItemsControl ItemsSource="{Binding Rows}" Focusable="False" Margin="0,5,0,0" Visibility="{Binding IsExpanded, Converter={StaticResource BooleanVisibility}}">
+                  <ItemsControl.ItemTemplate>
+                    <DataTemplate>
+                      <Grid Margin="0,2,0,2">
+                        <Grid.ColumnDefinitions><ColumnDefinition Width="200"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                        <DockPanel Margin="22,0,10,0">
+                          <ToggleButton DockPanel.Dock="Right" Style="{StaticResource CoverageBoardIgnoreToggle}" Margin="4,0,0,0" VerticalAlignment="Center"
+                                        IsChecked="{Binding Conversation.IsBulkSelectionIgnored, Mode=TwoWay}"
+                                        IsEnabled="{Binding DataContext.CanManageWorkspace, RelativeSource={RelativeSource AncestorType=TabControl}}"
+                                        Visibility="{Binding Conversation.IsGroup, Converter={StaticResource BooleanVisibility}}"/>
+                          <CheckBox IsChecked="{Binding Conversation.IsSelected, Mode=TwoWay}" VerticalAlignment="Center" AutomationProperties.Name="{Binding Conversation.DisplayName}" ToolTip="{Binding Conversation.DisplayName}">
+                            <CheckBox.Style><Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
+                              <Style.Triggers><DataTrigger Binding="{Binding Conversation.IsBulkSelectionIgnored}" Value="True"><Setter Property="Opacity" Value="0.5"/></DataTrigger></Style.Triggers>
+                            </Style></CheckBox.Style>
+                            <TextBlock Text="{Binding Conversation.DisplayName}" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                          </CheckBox>
+                        </DockPanel>
+                        <p:CoverageBar Grid.Column="1" Segments="{Binding Segments}" Height="12" VerticalAlignment="Center"
+                                       Command="{Binding DataContext.SelectCoverageBoardSegmentCommand, RelativeSource={RelativeSource AncestorType=TabControl}}"/>
+                      </Grid>
+                    </DataTemplate>
+                  </ItemsControl.ItemTemplate>
+                </ItemsControl>
+              </StackPanel>
+            </Border>
+          </DataTemplate>
+        </ItemsControl.ItemTemplate>
+      </ItemsControl>
+    </ScrollViewer>
+    <Border x:Name="CoverageBoardDetailsCard" Grid.Row="3" Margin="0,8,0,0" Padding="12,8" CornerRadius="8" BorderThickness="1" BorderBrush="{StaticResource LineBrush}" Background="#FBF8FB"
+            Visibility="{Binding HasCoverageBoardDetails, Converter={StaticResource BooleanVisibility}}">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Top" Margin="12,0,0,0">
+          <Button Content="{Binding RetryCoverageBoardSegmentLabel}" Command="{Binding RetryCoverageBoardSegmentCommand}" Margin="0,0,8,0"/>
+          <Button Content="关闭" Command="{Binding CloseCoverageBoardDetailsCommand}" Style="{StaticResource QuietButton}"/>
+        </StackPanel>
+        <TextBlock Text="{Binding CoverageBoardDetails}" TextWrapping="Wrap" FontSize="12" Foreground="{StaticResource InkBrush}"/>
+      </DockPanel>
+    </Border>
+    <StackPanel Grid.Row="4" Margin="0,10,0,0">
+      <WrapPanel VerticalAlignment="Center" Margin="0,0,0,6">
+        <TextBlock Text="QQ 请求强度" FontSize="12" Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="0,0,8,0"/>
+        <TextBlock Text="最稳" FontSize="11" Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+        <Slider x:Name="CoverageBoardRequestIntensitySlider" Width="150" Style="{StaticResource SettingsIntensitySlider}" VerticalAlignment="Center"
+                Minimum="{Binding QqRequestIntensityMin}" Maximum="{Binding QqRequestIntensityMax}"
+                Value="{Binding QqRequestIntensityLevel, Mode=TwoWay}"
+                IsEnabled="{Binding CanManageWorkspace}"
+                ToolTip="{Binding QqRequestIntensitySummary}"
+                AutomationProperties.Name="时间与补查 QQ 请求强度"/>
+        <TextBlock Text="全速" FontSize="11" Foreground="{StaticResource MutedInkBrush}" VerticalAlignment="Center" Margin="4,0,10,0"/>
+        <TextBlock Text="{Binding QqRequestIntensityCompactSummary}" FontSize="12" Foreground="{StaticResource AccentBrush}" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      </WrapPanel>
+      <WrapPanel>
+        <Button Content="补查缺口" Command="{Binding RefreshMessagesCommand}" Margin="0,0,8,6"/>
+        <Button Content="全量重查" Command="{Binding RecheckMessagesCommand}" Style="{StaticResource SecondaryButton}" Margin="0,0,8,6"/>
+        <Button Content="暂停补查" Command="{Binding PauseHistoryCommand}" Style="{StaticResource QuietButton}" Margin="0,0,8,6"/>
+        <Button Content="选用归档时间" Command="{Binding UseArchivedRangeCommand}" Style="{StaticResource QuietButton}" Margin="0,0,16,6"/>
+        <CheckBox Content="发送问题前先补查" IsChecked="{Binding SyncBeforeAsk, Mode=TwoWay}" IsEnabled="{Binding CanChangeAiProvider}" VerticalAlignment="Center" Margin="0,0,0,6"/>
+      </WrapPanel>
+      <WrapPanel Visibility="{Binding CanContinueWithArchived, Converter={StaticResource BooleanVisibility}}">
+        <Button Content="本次仅按已有归档继续" Command="{Binding ContinueWithArchivedCommand}" Margin="0,0,8,6"/>
+        <Button Content="取消本次问题" Command="{Binding CancelAiCommand}" Style="{StaticResource SecondaryButton}" Margin="0,0,0,6"/>
+      </WrapPanel>
+      <!-- Fixed height and single-line captions: status text that changes every page cannot resize the board or flip a scrollbar. -->
+      <ScrollViewer x:Name="CoverageBoardStatusArea" Height="70" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <StackPanel>
+          <TextBlock Text="{Binding CoverageBoardStatus}" Style="{StaticResource CoverageBoardCaption}"/>
+          <TextBlock Text="{Binding AutoSyncStatus}" Style="{StaticResource CoverageBoardCaption}"/>
+          <TextBlock Text="{Binding HistoryStatus}" Style="{StaticResource CoverageBoardCaption}"/>
+          <TextBlock Text="{Binding AutoSyncIssueDetails}" Style="{StaticResource CoverageBoardCaption}"/>
+          <TextBlock Text="{Binding ArchiveAvailabilityText}" Style="{StaticResource CoverageBoardCaption}"/>
+          <TextBlock Text="{Binding ArchivedRangeText}" Style="{StaticResource CoverageBoardCaption}"/>
+        </StackPanel>
+      </ScrollViewer>
+    </StackPanel>
+  </Grid>
+</Border>

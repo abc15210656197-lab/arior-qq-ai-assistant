@@ -196,7 +196,7 @@ public sealed class RangeTimelineTests
     {
         XNamespace ns = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var layout = WorkspaceLayoutFixture.Load();
         var stop = layout.Descendants(ns + "Button").Single(element =>
             (string?)element.Attribute(xaml + "Name") == "ComposerStopButton");
         Assert.Equal("{Binding CancelAiCommand}", (string?)stop.Attribute("Command"));

@@ -2,17 +2,17 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Input;
-using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.ViewModels;
 
-namespace QqAiAssistant.App;
+namespace QqAiAssistant.App.Presentation;
 
 /// <summary>
-/// 存储管理 actions. None deletes from here: each opens the in-app confirmation (StorageConfirmationLayer) at once,
-/// and the model runs only the plan that confirmation shows, after the user confirms it there.
+/// Cleanup actions open the storage confirmation overlay. The model executes only the plan the user confirms.
 /// </summary>
-public partial class MainWindow
+public partial class StorageView : Grid
 {
+    public StorageView() => InitializeComponent();
+
     private void StorageManagement_OnLoaded(object sender, RoutedEventArgs args)
     {
         InstallStorageUsageBar(StorageUsageBarHost);
@@ -52,6 +52,9 @@ public partial class MainWindow
 
     private void RestoreStorageRanges_OnClick(object sender, RoutedEventArgs args) =>
         OpenStorageConfirmation(sender, model => model.BeginStorageRestoreConfirmation());
+
+    private void DeleteFileLibraryCopy_OnClick(object sender, RoutedEventArgs args) =>
+        OpenStorageConfirmation(sender, model => model.BeginFileLibraryDelete());
 
     private void OpenStorageConfirmation(object sender, Func<MainWindowViewModel, StorageConfirmation?> begin)
     {

@@ -1,0 +1,255 @@
+<ScrollViewer x:Class="QqAiAssistant.App.Presentation.ModelSettingsView"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:p="clr-namespace:QqAiAssistant.App.Presentation"
+        VerticalScrollBarVisibility="Visible" HorizontalScrollBarVisibility="Disabled" Foreground="{StaticResource InkBrush}">
+  <ScrollViewer.Resources>
+    <ResourceDictionary Source="SettingsStyles.xaml"/>
+  </ScrollViewer.Resources>
+  <p:SettingsColumnsPanel Margin="22,6,22,24">
+    <StackPanel>
+      <TextBlock Text="模型连接" Style="{StaticResource SettingsHeading}"/>
+      <Border Style="{StaticResource ConnectionCard}" Tag="{Binding IsGlobalCodexProvider}" AutomationProperties.Name="Codex 连接">
+        <StackPanel>
+          <Button Style="{StaticResource ConnectionCardSelect}" Command="{Binding UseGlobalCodexCommand}"
+                  AutomationProperties.AutomationId="UseGlobalCodex" AutomationProperties.Name="使用 Codex">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Grid Width="18" Height="18" Margin="0,1,12,0" VerticalAlignment="Top">
+                <Ellipse Stroke="{StaticResource MutedInkBrush}" StrokeThickness="1.4"/>
+                <Ellipse Style="{StaticResource ConnectionRadioDot}" Tag="{Binding IsGlobalCodexProvider}"/>
+              </Grid>
+              <StackPanel Grid.Column="1">
+                <TextBlock Text="Codex" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"/>
+                <TextBlock Text="本机 Codex CLI · ChatGPT 订阅" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+              </StackPanel>
+            </Grid>
+          </Button>
+          <DockPanel Margin="30,12,0,0" LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+              <Button Content="登录 Codex" Command="{Binding LoginCodexCommand}" Margin="8,0,0,0" MinHeight="30" Padding="12,4">
+                <Button.Style>
+                  <Style TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+                    <Style.Triggers>
+                      <DataTrigger Binding="{Binding CodexConnection}" Value="Connected"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                    </Style.Triggers>
+                  </Style>
+                </Button.Style>
+              </Button>
+              <Button Content="检测连接" Command="{Binding ConnectAiModelCommand}" Style="{StaticResource QuietButton}" Margin="8,0,0,0" MinHeight="30" Padding="12,4"
+                      Visibility="{Binding IsGlobalCodexProvider, Converter={StaticResource BooleanVisibility}}"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Ellipse Style="{StaticResource ConnectionStateDot}" Tag="{Binding CodexConnection}"/>
+              <TextBlock Text="{Binding CodexConnectionLabel}" FontSize="12" Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
+            </StackPanel>
+          </DockPanel>
+          <TextBlock Text="{Binding CodexConnectionDetail}" Style="{StaticResource ConnectionDetail}"/>
+        </StackPanel>
+      </Border>
+      <Border Style="{StaticResource ConnectionCard}" Tag="{Binding IsGlobalQwenProvider}" AutomationProperties.Name="API Key 连接">
+        <StackPanel>
+          <Button Style="{StaticResource ConnectionCardSelect}" Command="{Binding UseGlobalQwenCommand}"
+                  AutomationProperties.AutomationId="UseGlobalQwen" AutomationProperties.Name="使用 API Key">
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Grid Width="18" Height="18" Margin="0,1,12,0" VerticalAlignment="Top">
+                <Ellipse Stroke="{StaticResource MutedInkBrush}" StrokeThickness="1.4"/>
+                <Ellipse Style="{StaticResource ConnectionRadioDot}" Tag="{Binding IsGlobalQwenProvider}"/>
+              </Grid>
+              <StackPanel Grid.Column="1">
+                <TextBlock Text="API Key" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource InkBrush}"/>
+                <TextBlock Text="{Binding ApiConnectionHost}" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+              </StackPanel>
+            </Grid>
+          </Button>
+          <DockPanel Margin="30,12,0,0" LastChildFill="True">
+            <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+              <Button Content="{Binding QwenKeyActionLabel}" Command="{Binding ConfigureQwenKeyCommand}" Style="{StaticResource SecondaryButton}"
+                      Margin="8,0,0,0" MinHeight="30" Padding="12,4"/>
+              <Button Content="检测连接" Command="{Binding ConnectAiModelCommand}" Style="{StaticResource QuietButton}" Margin="8,0,0,0" MinHeight="30" Padding="12,4"
+                      Visibility="{Binding IsGlobalQwenProvider, Converter={StaticResource BooleanVisibility}}"/>
+            </StackPanel>
+            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+              <Ellipse Style="{StaticResource ConnectionStateDot}" Tag="{Binding QwenConnection}"/>
+              <TextBlock Text="{Binding QwenConnectionLabel}" FontSize="12" Foreground="{StaticResource InkBrush}" VerticalAlignment="Center"/>
+            </StackPanel>
+          </DockPanel>
+          <TextBlock Text="{Binding QwenConnectionDetail}" Style="{StaticResource ConnectionDetail}"/>
+        </StackPanel>
+      </Border>
+      <TextBlock Text="{Binding GlobalAiProviderStatus}" Foreground="{StaticResource WarningBrush}" FontSize="12"
+                 TextWrapping="Wrap" Margin="2,0,0,4" AutomationProperties.LiveSetting="Polite">
+        <TextBlock.Style>
+          <Style TargetType="TextBlock">
+            <Style.Triggers>
+              <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+            </Style.Triggers>
+          </Style>
+        </TextBlock.Style>
+      </TextBlock>
+      <Expander Header="单题用量安全上限" Margin="0,18,0,0">
+        <StackPanel Margin="0,10,0,0" IsEnabled="{Binding CanChangeAiProvider}">
+          <TextBlock Text="每题累计 token（0 表示不限）" Style="{StaticResource Caption}" Margin="0,0,0,7"/>
+          <WrapPanel><TextBox Text="{Binding AiBudgetLimitText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" Width="150" HorizontalAlignment="Left" AutomationProperties.Name="单题累计 token 安全上限，0 表示不限"/><Button Content="保存" Command="{Binding SaveAiBudgetPreferenceCommand}" Style="{StaticResource SecondaryButton}" Margin="8,0,0,0" MinHeight="34"/></WrapPanel>
+          <TextBlock Text="{Binding AiBudgetPreferenceStatus}" Style="{StaticResource Caption}" Margin="0,9,0,5"/>
+          <TextBlock Text="主对话的分批阅读和汇总共用额度。发送前预留输入和输出用量，额度不足时停止本题的后续请求。" Style="{StaticResource Caption}" TextWrapping="Wrap"/>
+        </StackPanel>
+      </Expander>
+      <TextBlock Text="AI 附件读取" Style="{StaticResource SettingsHeading}" Margin="0,18,0,6"/>
+      <StackPanel DataContext="{Binding AttachmentAiReading}">
+        <StackPanel.Style>
+          <Style TargetType="StackPanel">
+            <Setter Property="IsEnabled" Value="True"/>
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding IsSaving}" Value="True">
+                <Setter Property="IsEnabled" Value="False"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+        </StackPanel.Style>
+        <CheckBox Content="允许 AI 读取 GIF 的首帧" IsChecked="{Binding ReadGif, Mode=TwoWay}" Margin="0,0,0,8"/>
+        <TextBlock Text="单个文件累计估算输入 token（0 = 不限）" Style="{StaticResource Caption}"
+                   TextWrapping="Wrap" Margin="0,0,0,7"/>
+        <WrapPanel>
+          <TextBox Text="{Binding FileTokenLimit, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                   Width="150" HorizontalAlignment="Left" AutomationProperties.Name="单个文件累计估算输入 token，0 表示不限"/>
+          <Button Content="保存" Command="{Binding SaveCommand}" Style="{StaticResource SecondaryButton}"
+                  Margin="8,0,0,0" MinHeight="34"/>
+        </WrapPanel>
+        <TextBlock Text="{Binding Status}" Style="{StaticResource Caption}" TextWrapping="Wrap"
+                   AutomationProperties.LiveSetting="Polite" Margin="0,6,0,0"/>
+      </StackPanel>
+      <TextBlock Text="对话提问的提示词顺序" Style="{StaticResource SettingsHeading}" Margin="0,18,0,6"/>
+      <ComboBox AutomationProperties.Name="对话提问的提示词顺序" HorizontalAlignment="Left"
+                SelectedIndex="{Binding QuestionPlacement.SelectedIndex, Mode=TwoWay}">
+        <ComboBoxItem Content="前置 · 提问在群聊文字材料之前（默认）"/>
+        <ComboBoxItem Content="后置 · 提问在群聊文字材料之后"/>
+      </ComboBox>
+      <TextBlock Text="{Binding QuestionPlacement.SaveError}" Foreground="{StaticResource WarningBrush}"
+                 AutomationProperties.LiveSetting="Polite" Margin="0,4,0,0">
+        <TextBlock.Style>
+          <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+            <Style.Triggers>
+              <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+            </Style.Triggers>
+          </Style>
+        </TextBlock.Style>
+      </TextBlock>
+      <Button Content="恢复上次草稿" Command="{Binding RestoreAiDraftCommand}" Style="{StaticResource QuietButton}" HorizontalAlignment="Left" Margin="0,12,0,0"
+              Visibility="{Binding HasRecoverableAiDraft, Converter={StaticResource BooleanVisibility}}"/>
+    </StackPanel><StackPanel>
+      <TextBlock Text="参考范围授权" Style="{StaticResource SettingsHeading}"/>
+      <CheckBox Content="按当前选择自动授权 AI（只读）" IsChecked="{Binding AutoAuthorizeSelectedScope, Mode=TwoWay}" Margin="0,0,0,12"/>
+      <CheckBox Content="允许所选时间内有限前后文" IsChecked="{Binding AllowContext, Mode=TwoWay}" Margin="0,0,0,12"/>
+      <WrapPanel><Button Content="授权当前范围" Command="{Binding AuthorizeCommand}" Margin="0,0,8,6"/><Button Content="撤销授权" Command="{Binding RevokeCommand}" Style="{StaticResource SecondaryButton}" Margin="0,0,0,6"/></WrapPanel>
+      <TextBlock Text="{Binding AuthorizationStatus}" Style="{StaticResource Caption}" Margin="0,8,0,0"/>
+      <TextBlock Text="{Binding AiDataDisclosure}" Style="{StaticResource Caption}" Margin="0,8,0,0"/>
+      <StackPanel x:Name="ChatRoleModelsPanel" Margin="0,20,0,0" IsEnabled="{Binding CanChangeAiProvider}">
+        <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,0,0,14"/>
+        <TextBlock Text="分环节模型设置" Style="{StaticResource SettingsHeading}" Margin="0,0,0,4"/>
+        <TextBlock Text="为对话中的语义分流、随手录入建卡分别指定服务来源、模型与思考强度（支持后续接入独立 API 模型；默认 GPT-6.1 Terra · 关闭思考）。"
+                   Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+        <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="14,12">
+          <StackPanel>
+            <TextBlock Text="对话语义分流" FontWeight="SemiBold" Margin="0,0,0,2"/>
+            <TextBlock Text="用于判断直接回答、录入日程、读取群聊或按需联网。" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+            <Grid Margin="0,0,0,12">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.15*"/><ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="1.45*"/><ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="0.95*"/>
+              </Grid.ColumnDefinitions>
+              <ComboBox ItemsSource="{Binding ChatRoleProviderChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                        SelectedValue="{Binding ChatRoutingProvider, Mode=TwoWay}" MinHeight="32"
+                        AutomationProperties.Name="语义分流服务来源" ToolTip="语义分流服务来源"/>
+              <ComboBox Grid.Column="2" ItemsSource="{Binding ChatRoutingModelOptions}" IsEditable="True"
+                        Text="{Binding ChatRoutingModelId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="32"
+                        AutomationProperties.Name="语义分流模型" ToolTip="语义分流模型（可下拉选择或输入自定义 API 模型名）"/>
+              <ComboBox Grid.Column="4" ItemsSource="{Binding ChatRoutingEffortOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                        SelectedValue="{Binding ChatRoutingEffort, Mode=TwoWay}" MinHeight="32"
+                        AutomationProperties.Name="语义分流思考强度" ToolTip="语义分流思考强度"/>
+            </Grid>
+
+            <TextBlock Text="对话随手录入与建卡" FontWeight="SemiBold" Margin="0,0,0,2"/>
+            <TextBlock Text="用于在对话中口述记日程、粘贴信息建卡或 @ 修改事项。" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,6"/>
+            <Grid Margin="0,0,0,12">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.15*"/><ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="1.45*"/><ColumnDefinition Width="8"/>
+                <ColumnDefinition Width="0.95*"/>
+              </Grid.ColumnDefinitions>
+              <ComboBox ItemsSource="{Binding ChatRoleProviderChoices}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                        SelectedValue="{Binding ChatAcademicImportProvider, Mode=TwoWay}" MinHeight="32"
+                        AutomationProperties.Name="随手录入服务来源" ToolTip="随手录入服务来源"/>
+              <ComboBox Grid.Column="2" ItemsSource="{Binding ChatAcademicImportModelOptions}" IsEditable="True"
+                        Text="{Binding ChatAcademicImportModelId, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" MinHeight="32"
+                        AutomationProperties.Name="随手录入模型" ToolTip="随手录入模型（可下拉选择或输入自定义 API 模型名）"/>
+              <ComboBox Grid.Column="4" ItemsSource="{Binding ChatAcademicImportEffortOptions}" DisplayMemberPath="Label" SelectedValuePath="Value"
+                        SelectedValue="{Binding ChatAcademicImportEffort, Mode=TwoWay}" MinHeight="32"
+                        AutomationProperties.Name="随手录入思考强度" ToolTip="随手录入思考强度"/>
+            </Grid>
+
+            <WrapPanel>
+              <Button Content="保存分环节模型" Command="{Binding SaveChatRoleModelsCommand}" Style="{StaticResource SecondaryButton}"
+                      MinHeight="32" Padding="12,4" Margin="0,0,8,0"/>
+              <Button Content="恢复默认（Terra · 关闭思考）" Command="{Binding ResetChatRoleModelsCommand}" Style="{StaticResource QuietButton}"
+                      MinHeight="32" Padding="10,4"/>
+            </WrapPanel>
+            <TextBlock Text="{Binding ChatRoleModelsStatus}" TextWrapping="Wrap" Margin="0,6,0,0" AutomationProperties.LiveSetting="Polite">
+              <TextBlock.Style>
+                <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                  <Style.Triggers>
+                    <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                  </Style.Triggers>
+                </Style>
+              </TextBlock.Style>
+            </TextBlock>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+      <StackPanel x:Name="ChatAdvancedOptionsPanel" Margin="0,20,0,0"
+                  Visibility="{Binding CanManageWorkspace, Converter={StaticResource BooleanVisibility}}">
+        <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="0,1,0,0" Margin="0,0,0,14"/>
+        <TextBlock Text="对话与随手录入" Style="{StaticResource SettingsHeading}" Margin="0,0,0,4"/>
+        <TextBlock Text="在主窗口对话中直接记录或修改学业事项时的识别与上下文规则。" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,0,0,10"/>
+        <Border Background="{StaticResource CardBrush}" BorderBrush="{StaticResource LineBrush}" BorderThickness="1"
+                CornerRadius="10" Padding="14,12">
+          <StackPanel>
+            <ItemsControl ItemsSource="{Binding ChatAdvancedOptionRows}" AutomationProperties.Name="对话与随手录入选项"
+                          KeyboardNavigation.TabNavigation="Continue">
+              <ItemsControl.ItemTemplate><DataTemplate>
+                <StackPanel Margin="0,0,0,12">
+                  <WrapPanel>
+                    <TextBlock Text="{Binding Title}" FontWeight="SemiBold" TextWrapping="Wrap" VerticalAlignment="Center"/>
+                    <Border Background="{StaticResource AcademicGoldTint}" CornerRadius="8" Padding="7,1"
+                            Margin="8,0,0,0" VerticalAlignment="Center"
+                            Visibility="{Binding IsChanged, Converter={StaticResource BooleanVisibility}}">
+                      <TextBlock Text="已修改" FontSize="11" Foreground="{StaticResource AcademicGoldInk}"/>
+                    </Border>
+                  </WrapPanel>
+                  <TextBlock Text="{Binding Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,3,0,6"/>
+                  <ComboBox ItemsSource="{Binding Choices}" SelectedItem="{Binding Selected, Mode=TwoWay}"
+                            DisplayMemberPath="Label" MinWidth="220" HorizontalAlignment="Left"
+                            AutomationProperties.Name="{Binding Title}"
+                            IsEnabled="{Binding DataContext.CanEditLearning, ElementName=ChatAdvancedOptionsPanel}"/>
+                  <TextBlock Text="{Binding Selected.Description}" Style="{StaticResource Caption}" TextWrapping="Wrap" Margin="0,5,0,0"/>
+                </StackPanel>
+              </DataTemplate></ItemsControl.ItemTemplate>
+            </ItemsControl>
+            <TextBlock Text="{Binding ChatOptionsSaveStatus}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite">
+              <TextBlock.Style>
+                <Style TargetType="TextBlock" BasedOn="{StaticResource Caption}">
+                  <Style.Triggers>
+                    <Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger>
+                  </Style.Triggers>
+                </Style>
+              </TextBlock.Style>
+            </TextBlock>
+          </StackPanel>
+        </Border>
+      </StackPanel>
+    </StackPanel>
+  </p:SettingsColumnsPanel>
+</ScrollViewer>

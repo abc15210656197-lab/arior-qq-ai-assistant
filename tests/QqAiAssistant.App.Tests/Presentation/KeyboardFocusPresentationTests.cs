@@ -44,7 +44,7 @@ public sealed class KeyboardFocusPresentationTests
         foreach (var (document, key) in new (XDocument, string?)[]
         {
             (app, null),
-            (XDocument.Load(Path.Combine(fixtures, "AcademicDrawer.layout.xaml")), null),
+            (AcademicDrawerLayoutFixture.Load(), null),
             (XDocument.Load(Path.Combine(fixtures, "GroupMemoryManagementView.layout.xaml")), "MemoryDisclosure")
         })
         {
@@ -57,7 +57,7 @@ public sealed class KeyboardFocusPresentationTests
             Assert.NotEqual("False", (string?)toggle.Attribute("Focusable"));
         }
 
-        var main = XDocument.Load(Path.Combine(fixtures, "MainWindow.layout.xaml"));
+        var main = WorkspaceLayoutFixture.Load();
         var sidebar = Assert.Single(main.Descendants(Ui + "Style"), style =>
             (string?)style.Attribute(Xaml + "Key") == "SidebarCategoryToggle");
         Assert.Contains(sidebar.Elements(Ui + "Setter"), setter =>
@@ -67,7 +67,7 @@ public sealed class KeyboardFocusPresentationTests
     [Fact]
     public void Conversation_lists_leave_focus_to_rows_and_do_not_fill_rows_on_hover()
     {
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var layout = WorkspaceLayoutFixture.Load();
         foreach (var name in new[] { "GroupedConversationList", "GroupingAssignmentList" })
         {
             var list = Assert.Single(layout.Descendants(Ui + "ListBox"), element =>
@@ -87,7 +87,7 @@ public sealed class KeyboardFocusPresentationTests
     [Fact]
     public void Settings_and_personalization_have_non_editing_initial_focus_targets()
     {
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var layout = WorkspaceLayoutFixture.Load();
         var host = layout.Descendants(Ui + "Grid").Single(grid =>
             (string?)grid.Attribute(Xaml + "Name") == "SettingsHost");
         var rail = Assert.Single(layout.Descendants(Ui + "Grid"), grid =>

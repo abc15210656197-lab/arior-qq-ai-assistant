@@ -4,935 +4,144 @@
              xmlns:p="clr-namespace:QqAiAssistant.App.Presentation"
              x:ClassModifier="internal">
   <UserControl.Resources>
-    <!-- Paper surfaces. The drawer sits on AcademicGoldPaper, so nothing in it is pure white:
-         inputs, cards and secondary buttons use a warm off-white with a gold hairline. -->
-    <SolidColorBrush x:Key="AcademicPaperLight" Color="#FFFCF6"/>
-    <SolidColorBrush x:Key="AcademicPaperCardFill" Color="#FBF8F1"/>
-    <SolidColorBrush x:Key="AcademicGoldLineStrong" Color="#CDB48A"/>
-    <SolidColorBrush x:Key="WeekCanvasBrush" Color="#FCF9F4"/>
-    <SolidColorBrush x:Key="WeekAxisBrush" Color="#F1E8DA"/>
-    <SolidColorBrush x:Key="WeekHeadingPaper" Color="#FAF4E9"/>
-    <SolidColorBrush x:Key="WeekTodayPaper" Color="#F1E4CB"/>
-    <SolidColorBrush x:Key="WeekHeadingInk" Color="#3D2E1D"/>
-    <SolidColorBrush x:Key="WeekHeadingGold" Color="#8B6A3E"/>
-    <SolidColorBrush x:Key="WeekGridLineBrush" Color="#E8DED0"/>
-    <SolidColorBrush x:Key="AcademicOfficialSourceFill" Color="#805B24"/>
-    <SolidColorBrush x:Key="AcademicOfficialSourceInk" Color="#FFF6E0"/>
-    <SolidColorBrush x:Key="AcademicCommunitySourceFill" Color="#F4E4BC"/>
-    <SolidColorBrush x:Key="AcademicCommunitySourceInk" Color="#5E471E"/>
-    <p:WeekDetailsSource x:Key="WeekDetailsSourceOpacity"/>
-    <Style x:Key="AcademicCard" TargetType="Border">
-      <Setter Property="Background" Value="{StaticResource AcademicPaperLight}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLine}"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="12"/>
-      <Setter Property="Padding" Value="15,12"/>
-    </Style>
-    <Style x:Key="AcademicPaperCard" TargetType="Border">
-      <Setter Property="Background" Value="{StaticResource AcademicPaperCardFill}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLine}"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="CornerRadius" Value="10"/>
-      <Setter Property="Padding" Value="16,13,16,14"/>
-      <Setter Property="Margin" Value="0,0,0,10"/>
-    </Style>
-    <Style x:Key="AcademicSectionLabel" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="11"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
-      <Setter Property="Margin" Value="0,10,0,3"/>
-    </Style>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceDictionary Source="AcademicDrawer.Controls.xaml"/>
+        <ResourceDictionary Source="AcademicDrawer.Cards.xaml"/>
+        <ResourceDictionary Source="AcademicDrawer.Week.xaml"/>
+      </ResourceDictionary.MergedDictionaries>
 
-    <!-- Keep the paper color steady on hover and use the existing border for feedback. -->
-    <ControlTemplate x:Key="AcademicButtonChrome" TargetType="Button">
-      <Grid SnapsToDevicePixels="True">
-        <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8"/>
-        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                          VerticalAlignment="Center" RecognizesAccessKey="True"/>
-      </Grid>
-      <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource AcademicGoldLineStrong}"/></Trigger>
-        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.8"/></Trigger>
-        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
-      </ControlTemplate.Triggers>
-    </ControlTemplate>
-    <ControlTemplate x:Key="AcademicChipChrome" TargetType="Button">
-      <Grid SnapsToDevicePixels="True">
-        <Border x:Name="Surface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="14"/>
-        <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Left" VerticalAlignment="Center"/>
-      </Grid>
-      <ControlTemplate.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="BorderBrush" Value="{StaticResource AcademicGoldLineStrong}"/></Trigger>
-        <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.8"/></Trigger>
-        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
-      </ControlTemplate.Triggers>
-    </ControlTemplate>
-    <Style x:Key="AcademicAction" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
-      <Setter Property="MinHeight" Value="30"/>
-      <Setter Property="Padding" Value="11,5"/>
-      <Setter Property="Margin" Value="0,0,7,4"/>
-      <Setter Property="Background" Value="{StaticResource AcademicPaperLight}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLine}"/>
-      <Setter Property="Template" Value="{StaticResource AcademicButtonChrome}"/>
-    </Style>
-    <Style x:Key="AcademicPrimaryAction" TargetType="Button" BasedOn="{StaticResource AcademicAction}">
-      <Setter Property="Background" Value="{StaticResource AcademicOfficialSourceFill}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource AcademicOfficialSourceFill}"/>
-      <Setter Property="Foreground" Value="{StaticResource AcademicOfficialSourceInk}"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-    </Style>
-    <Style x:Key="AcademicChoiceChip" TargetType="Button" BasedOn="{StaticResource AcademicAction}">
-      <Setter Property="FontWeight" Value="Normal"/>
-      <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
-      <Setter Property="Background" Value="#FBF2DF"/>
-      <Setter Property="MinHeight" Value="28"/>
-      <Setter Property="Padding" Value="13,5"/>
-      <Setter Property="Margin" Value="0,0,7,6"/>
-      <Setter Property="Template" Value="{StaticResource AcademicChipChrome}"/>
-    </Style>
-
-    <!-- Inputs: warm paper instead of white, gold outline that strengthens on hover and focus. -->
-    <Style TargetType="TextBox" BasedOn="{StaticResource {x:Type TextBox}}">
-      <Setter Property="Background" Value="{StaticResource AcademicPaperLight}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLine}"/>
-      <Setter Property="SelectionBrush" Value="{StaticResource AcademicGoldFrame}"/>
-      <Setter Property="CaretBrush" Value="{StaticResource BrandGoldInkBrush}"/>
-      <Style.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLineStrong}"/></Trigger>
-        <Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="{StaticResource AcademicGoldFrame}"/></Trigger>
-      </Style.Triggers>
-    </Style>
-    <Style TargetType="ComboBox" BasedOn="{StaticResource {x:Type ComboBox}}">
-      <Setter Property="Background" Value="{StaticResource AcademicPaperLight}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLine}"/>
-    </Style>
-    <Style TargetType="ComboBoxItem" BasedOn="{StaticResource {x:Type ComboBoxItem}}">
-      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="ComboBoxItem">
-            <Border x:Name="Option" Background="Transparent" CornerRadius="5" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Option" Property="Background" Value="{StaticResource AcademicGoldTint}"/></Trigger>
-              <Trigger Property="IsSelected" Value="True">
-                <Setter TargetName="Option" Property="Background" Value="{StaticResource AcademicGoldTint}"/>
-                <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <!-- The global lilac-grey thumb sits oddly on paper; the drawer's lists scroll with a soft gold one. -->
-    <Style TargetType="ScrollBar" BasedOn="{StaticResource {x:Type ScrollBar}}">
-      <Setter Property="Foreground" Value="#C8B38C"/>
-    </Style>
-    <Style TargetType="CheckBox" BasedOn="{StaticResource {x:Type CheckBox}}">
-      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="CheckBox">
-            <StackPanel Orientation="Horizontal" Background="Transparent">
-              <Border x:Name="CheckBorder" Width="18" Height="18" CornerRadius="9" Background="{StaticResource AcademicPaperLight}"
-                      BorderBrush="{StaticResource AcademicGoldLineStrong}" BorderThickness="1">
-                <TextBlock x:Name="Tick" Text="✓" Foreground="White" FontWeight="Bold" FontSize="13"
-                           HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="Collapsed"/>
-              </Border>
-              <ContentPresenter Margin="7,0,0,0" VerticalAlignment="Center"/>
-            </StackPanel>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CheckBorder" Property="BorderBrush" Value="{StaticResource AcademicGoldFrame}"/></Trigger>
-              <Trigger Property="IsChecked" Value="True">
-                <Setter TargetName="CheckBorder" Property="Background" Value="{StaticResource AcademicOfficialSourceFill}"/>
-                <Setter TargetName="CheckBorder" Property="BorderBrush" Value="{StaticResource AcademicOfficialSourceFill}"/>
-                <Setter TargetName="Tick" Property="Visibility" Value="Visible"/>
-              </Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.5"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-
-    <!-- The chevron responds to pointer input without recoloring the row. -->
-    <Style TargetType="Expander">
-      <Setter Property="Focusable" Value="False"/>
-      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-      <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Expander">
-        <StackPanel>
-          <ToggleButton FocusVisualStyle="{StaticResource DisclosureKeyboardFocus}" HorizontalContentAlignment="Stretch" Cursor="Hand"
-                        Foreground="{TemplateBinding Foreground}"
-                        IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-            <ToggleButton.Template><ControlTemplate TargetType="ToggleButton">
-              <Border x:Name="DisclosureSurface" Background="Transparent" CornerRadius="6" Padding="3,4">
-                <DockPanel>
-                  <Path x:Name="Arrow" DockPanel.Dock="Left" Data="M 0 0 L 4 4 L 8 0" Stroke="{StaticResource AcademicGoldFrame}"
-                        StrokeThickness="1.4" StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"
-                        Width="8" Height="5" Margin="3,0,9,0" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
-                    <Path.RenderTransform><RotateTransform Angle="-90"/></Path.RenderTransform>
-                  </Path>
-                  <ContentPresenter VerticalAlignment="Center"/>
-                </DockPanel>
+      <!-- Keep event handlers on the drawer and resolve styles shared by the dictionaries here. -->
+      <p:WeekDetailsSource x:Key="WeekDetailsSourceOpacity"/>
+      <DataTemplate x:Key="AcademicRelatedItemButtonTemplate">
+        <Button Click="OpenLinkedItem_OnClick" Style="{StaticResource AcademicCompactLinkCard}"
+                HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,2"
+                AutomationProperties.Name="{Binding Title, StringFormat=打开 {0}}">
+          <DockPanel>
+            <Path DockPanel.Dock="Right" Width="4" Height="8" Data="M0,0 L4,4 L8,0" Stretch="Fill"
+                  Stroke="#95703E" StrokeThickness="1.3" Margin="8,0,0,0" VerticalAlignment="Center"/>
+            <Border DockPanel.Dock="Right" Background="#F5EBD8" CornerRadius="4" Padding="5,2"
+                    Margin="8,1,0,0" VerticalAlignment="Top">
+              <TextBlock Text="{Binding KindLabel}" FontSize="10.5" Foreground="{StaticResource AcademicGoldInk}"/>
+            </Border>
+            <TextBlock Text="{Binding Title}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"
+                       Foreground="{StaticResource InkBrush}"/>
+          </DockPanel>
+        </Button>
+      </DataTemplate>
+      <Style x:Key="WeekNavigationButton" TargetType="Button" BasedOn="{StaticResource ChecklistAction}">
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="BorderBrush" Value="Transparent"/>
+        <Setter Property="MinHeight" Value="28"/>
+        <Setter Property="Margin" Value="0"/>
+      </Style>
+      <Style x:Key="WeekCardButton" TargetType="Button" BasedOn="{StaticResource AcademicAction}">
+        <Setter Property="MinHeight" Value="0"/>
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Margin" Value="0"/>
+        <Setter Property="Padding" Value="0"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
+        <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+        <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="Button">
+              <Border x:Name="WeekButtonSurface" Background="Transparent" CornerRadius="8" ClipToBounds="True">
+                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
               </Border>
               <ControlTemplate.Triggers>
-                <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Arrow" Property="StrokeThickness" Value="1.8"/></Trigger>
-                <Trigger Property="IsPressed" Value="True"><Setter TargetName="DisclosureSurface" Property="Opacity" Value="0.8"/></Trigger>
-                <Trigger Property="IsChecked" Value="True">
-                  <Trigger.EnterActions><BeginStoryboard><Storyboard>
-                    <DoubleAnimation Storyboard.TargetName="Arrow" Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)"
-                                     To="0" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
-                  </Storyboard></BeginStoryboard></Trigger.EnterActions>
-                  <Trigger.ExitActions><BeginStoryboard><Storyboard>
-                    <DoubleAnimation Storyboard.TargetName="Arrow" Storyboard.TargetProperty="(UIElement.RenderTransform).(RotateTransform.Angle)"
-                                     To="-90" Duration="0:0:0.18"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
-                  </Storyboard></BeginStoryboard></Trigger.ExitActions>
-                </Trigger>
+                <Trigger Property="IsPressed" Value="True"><Setter TargetName="WeekButtonSurface" Property="Opacity" Value="0.82"/></Trigger>
               </ControlTemplate.Triggers>
-            </ControlTemplate></ToggleButton.Template>
-            <ContentPresenter ContentSource="Header"/>
-          </ToggleButton>
-          <ContentPresenter x:Name="ExpandedBody" Visibility="Collapsed" ContentSource="Content"
-                            HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" RenderTransformOrigin="0.5,0">
-            <ContentPresenter.RenderTransform><TranslateTransform/></ContentPresenter.RenderTransform>
-          </ContentPresenter>
-        </StackPanel>
-        <ControlTemplate.Triggers>
-          <Trigger Property="IsExpanded" Value="True">
-            <Setter TargetName="ExpandedBody" Property="Visibility" Value="Visible"/>
-            <Trigger.EnterActions><BeginStoryboard><Storyboard>
-              <DoubleAnimation Storyboard.TargetName="ExpandedBody" Storyboard.TargetProperty="Opacity" From="0" To="1" Duration="0:0:0.2"/>
-              <DoubleAnimation Storyboard.TargetName="ExpandedBody" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)"
-                               From="-5" To="0" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction></DoubleAnimation>
-            </Storyboard></BeginStoryboard></Trigger.EnterActions>
-          </Trigger>
-        </ControlTemplate.Triggers>
-      </ControlTemplate></Setter.Value></Setter>
-    </Style>
-    <Style x:Key="AcademicSourceBadge" TargetType="Border">
-      <Setter Property="HorizontalAlignment" Value="Left"/>
-      <Setter Property="CornerRadius" Value="4"/>
-      <Setter Property="Padding" Value="5,2"/>
-      <Setter Property="Margin" Value="0,0,0,3"/>
-    </Style>
-    <Style x:Key="AcademicOfficialSourceBadge" TargetType="Border" BasedOn="{StaticResource AcademicSourceBadge}">
-      <Setter Property="TextElement.Foreground" Value="{StaticResource MutedInkBrush}"/>
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding HasOfficialOrManualSource}" Value="True">
-          <Setter Property="Background" Value="{StaticResource AcademicOfficialSourceFill}"/>
-          <Setter Property="TextElement.Foreground" Value="{StaticResource AcademicOfficialSourceInk}"/>
-        </DataTrigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="AcademicCommunitySourceBadge" TargetType="Border" BasedOn="{StaticResource AcademicSourceBadge}">
-      <Setter Property="Background" Value="{StaticResource AcademicCommunitySourceFill}"/>
-      <Setter Property="TextElement.Foreground" Value="{StaticResource AcademicCommunitySourceInk}"/>
-    </Style>
-    <Style x:Key="AcademicEvidenceAction" TargetType="Button" BasedOn="{StaticResource AcademicAction}">
-      <Setter Property="Background" Value="{StaticResource AcademicOfficialSourceFill}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource AcademicOfficialSourceFill}"/>
-      <Setter Property="Foreground" Value="{StaticResource AcademicOfficialSourceInk}"/>
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding IsCommunity}" Value="True">
-          <Setter Property="Background" Value="{StaticResource AcademicCommunitySourceFill}"/>
-          <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldLine}"/>
-          <Setter Property="Foreground" Value="{StaticResource AcademicCommunitySourceInk}"/>
-        </DataTrigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="AcademicEvidenceRowAction" TargetType="Button" BasedOn="{StaticResource AcademicAction}">
-      <Setter Property="Background" Value="#FAEDC8"/>
-      <Setter Property="BorderBrush" Value="#DDCDB0"/>
-      <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
-      <Setter Property="Margin" Value="0,0,6,4"/>
-      <Setter Property="MaxWidth" Value="330"/>
-    </Style>
-    <Style x:Key="AcademicNav" TargetType="ToggleButton">
-      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="#F5E8F3"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="MinHeight" Value="30"/>
-      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-      <Setter Property="Padding" Value="9,6"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Margin" Value="0,0,6,3"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="ToggleButton">
-            <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}" CornerRadius="7">
-              <DockPanel>
-                <Path DockPanel.Dock="Left" Width="14" Height="14" Stretch="Uniform" Margin="0,0,9,0"
-                      Stroke="#FBE3AC" StrokeThickness="1.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
-                      StrokeLineJoin="Round" VerticalAlignment="Center"
-                      Data="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}"/>
-                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
-              </DockPanel>
-            </Border>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-      <Style.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="#FFF0D0"/></Trigger>
-        <Trigger Property="IsChecked" Value="True">
-          <Setter Property="Background" Value="#2CE3C28C"/>
-          <Setter Property="Foreground" Value="#FFF0D0"/>
-          <Setter Property="FontWeight" Value="SemiBold"/>
-        </Trigger>
-        <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.62"/></Trigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="AcademicNavCount" TargetType="Border">
-      <Setter Property="DockPanel.Dock" Value="Right"/>
-      <Setter Property="Background" Value="#23FBE3AC"/>
-      <Setter Property="CornerRadius" Value="5"/>
-      <Setter Property="Margin" Value="8,0,0,0"/>
-      <Setter Property="Padding" Value="5,1"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="TextElement.Foreground" Value="#FBE3AC"/>
-      <Setter Property="TextElement.FontSize" Value="10"/>
-    </Style>
-    <Style x:Key="HeldWeekSidebarCard" TargetType="Button">
-      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
-      <Setter Property="Background" Value="#20E6AACB"/>
-      <Setter Property="BorderBrush" Value="#4CE9C4A3"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Foreground" Value="#FFF6ED"/>
-      <Setter Property="Padding" Value="10,8,9,8"/>
-      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="CardSurface" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}"
-                    SnapsToDevicePixels="True">
-              <Border.RenderTransform><TranslateTransform X="0"/></Border.RenderTransform>
-              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="CardSurface" Property="Background" Value="#34E6AACB"/>
-                <Setter TargetName="CardSurface" Property="BorderBrush" Value="#A4F3D0A8"/>
-                <Trigger.EnterActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="CardSurface"
-                                       Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
-                                       To="3" Duration="0:0:0.15">
-                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.EnterActions>
-                <Trigger.ExitActions>
-                  <BeginStoryboard>
-                    <Storyboard>
-                      <DoubleAnimation Storyboard.TargetName="CardSurface"
-                                       Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.X)"
-                                       To="0" Duration="0:0:0.14">
-                        <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
-                      </DoubleAnimation>
-                    </Storyboard>
-                  </BeginStoryboard>
-                </Trigger.ExitActions>
-              </Trigger>
-              <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="CardSurface" Property="Opacity" Value="0.86"/>
-              </Trigger>
-              <Trigger Property="IsEnabled" Value="False">
-                <Setter Property="Opacity" Value="0.45"/>
-                <Setter Property="Cursor" Value="Arrow"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="AcademicFieldLabel" TargetType="TextBlock" BasedOn="{StaticResource Caption}">
-      <Setter Property="Margin" Value="0,8,0,4"/>
-    </Style>
-    <Style x:Key="ChecklistAction" TargetType="Button" BasedOn="{StaticResource QuietButton}">
-      <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="MinHeight" Value="24"/>
-      <Setter Property="Padding" Value="7,3"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Grid SnapsToDevicePixels="True">
-              <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="6"/>
-              <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                VerticalAlignment="Center" RecognizesAccessKey="True"/>
-            </Grid>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#1FB9914D"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Background" Value="#32B9914D"/></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="AcademicCompactLinkCard" TargetType="Button">
-      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
-      <Setter Property="Background" Value="#FFFCF6"/>
-      <Setter Property="BorderBrush" Value="#DFCBA8"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Padding" Value="8,5"/>
-      <Setter Property="Margin" Value="0,4,6,2"/>
-      <Setter Property="MinHeight" Value="36"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="HorizontalAlignment" Value="Left"/>
-      <Setter Property="HorizontalContentAlignment" Value="Left"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="8" Padding="{TemplateBinding Padding}">
-              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
-            </Border>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-      <Style.Triggers>
-        <Trigger Property="IsMouseOver" Value="True">
-          <Setter Property="Background" Value="#F8EFE0"/>
-          <Setter Property="BorderBrush" Value="#B9914D"/>
-        </Trigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="AcademicViewToggle" TargetType="ToggleButton">
-      <Setter Property="FocusVisualStyle" Value="{StaticResource KeyboardFocusOutline}"/>
-      <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="FontSize" Value="12"/>
-      <Setter Property="Padding" Value="9,4"/>
-      <Setter Property="Cursor" Value="Hand"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="ToggleButton">
-            <Border Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-      <Style.Triggers>
-        <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="{StaticResource WeekHeadingInk}"/></Trigger>
-        <Trigger Property="IsChecked" Value="True">
-          <Setter Property="Background" Value="#38B9914D"/>
-        </Trigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="AcademicTwoZoneCardBorder" TargetType="Border">
-      <Setter Property="CornerRadius" Value="12"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Margin" Value="13,5,13,5"/>
-      <Setter Property="Background" Value="#FAF5EB"/>
-      <Setter Property="BorderBrush" Value="#CEB68B"/>
-      <Setter Property="SnapsToDevicePixels" Value="True"/>
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding CardToneKey}" Value="Official">
-          <Setter Property="BorderBrush" Value="#D1B382"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding CardToneKey}" Value="Community">
-          <Setter Property="BorderBrush" Value="#D5BE95"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding CardToneKey}" Value="Neutral">
-          <Setter Property="BorderBrush" Value="#D6CBB8"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding CardToneKey}" Value="Archive">
-          <Setter Property="BorderBrush" Value="#DCD4C6"/>
-        </DataTrigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="AcademicBottomCardExpander" TargetType="Expander">
-      <Setter Property="Foreground" Value="#634922"/>
-      <Setter Property="Background" Value="#F8F1E4"/>
-      <Setter Property="BorderBrush" Value="#DBCCB3"/>
-      <Setter Property="BorderThickness" Value="1,0,1,1"/>
-      <Setter Property="Padding" Value="8,6"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Expander">
-            <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
-                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="0,0,8,8">
-              <StackPanel>
-                <ToggleButton x:Name="HeaderSite" FontSize="11.5" FontWeight="SemiBold"
-                              Foreground="{TemplateBinding Foreground}" FocusVisualStyle="{x:Null}"
-                              AutomationProperties.Name="{Binding Header, RelativeSource={RelativeSource TemplatedParent}}"
-                              IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-                  <ToggleButton.Template>
-                    <ControlTemplate TargetType="ToggleButton">
-                      <Border x:Name="Surface" Background="Transparent"
-                              Padding="9,2" MinHeight="26" CornerRadius="0,0,7,7">
-                        <ContentPresenter VerticalAlignment="Center"/>
-                      </Border>
-                      <ControlTemplate.Triggers>
-                        <Trigger Property="IsMouseOver" Value="True">
-                          <Setter TargetName="Surface" Property="Background" Value="#F1E5CF"/>
-                        </Trigger>
-                      </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                  </ToggleButton.Template>
-                  <DockPanel>
-                    <Path x:Name="Chevron" DockPanel.Dock="Right" Width="8" Height="4" Data="M0,0 L4,4 L8,0"
-                          Stretch="Fill" Stroke="#95703E" StrokeThickness="1.3" VerticalAlignment="Center"
-                          Margin="8,0,0,0"/>
-                    <ContentPresenter ContentSource="Header"/>
-                  </DockPanel>
-                </ToggleButton>
-                <Border x:Name="ExpandedPanel" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="0,1,0,0"
-                        Padding="{TemplateBinding Padding}" Visibility="Collapsed">
-                  <ContentPresenter ContentSource="Content"/>
-                </Border>
-              </StackPanel>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsExpanded" Value="True">
-                <Setter TargetName="ExpandedPanel" Property="Visibility" Value="Visible"/>
-                <Setter TargetName="Chevron" Property="Data" Value="M0,4 L4,0 L8,4"/>
-              </Trigger>
-              <Trigger SourceName="HeaderSite" Property="IsKeyboardFocused" Value="True">
-                <Setter TargetName="HeaderSite" Property="FontWeight" Value="Bold"/>
-                <Setter TargetName="Chevron" Property="Stroke" Value="#634922"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <DataTemplate x:Key="AcademicRelatedItemButtonTemplate">
-      <Button Click="OpenLinkedItem_OnClick" Style="{StaticResource AcademicCompactLinkCard}"
-              HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch" Margin="0,2"
-              AutomationProperties.Name="{Binding Title, StringFormat=打开 {0}}">
-        <DockPanel>
-          <Path DockPanel.Dock="Right" Width="4" Height="8" Data="M0,0 L4,4 L8,0" Stretch="Fill"
-                Stroke="#95703E" StrokeThickness="1.3" Margin="8,0,0,0" VerticalAlignment="Center"/>
-          <Border DockPanel.Dock="Right" Background="#F5EBD8" CornerRadius="4" Padding="5,2"
-                  Margin="8,1,0,0" VerticalAlignment="Top">
-            <TextBlock Text="{Binding KindLabel}" FontSize="10.5" Foreground="{StaticResource AcademicGoldInk}"/>
-          </Border>
-          <TextBlock Text="{Binding Title}" FontSize="12" FontWeight="SemiBold" TextWrapping="Wrap"
-                     Foreground="{StaticResource InkBrush}"/>
-        </DockPanel>
-      </Button>
-    </DataTemplate>
-    <Style x:Key="AcademicCardDecisionRow" TargetType="DockPanel">
-      <Setter Property="Margin" Value="0,3,0,0"/>
-    </Style>
-    <Style x:Key="AcademicCardDecisionQuestion" TargetType="TextBlock">
-      <Setter Property="TextWrapping" Value="Wrap"/>
-      <Setter Property="FontSize" Value="12.5"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="Foreground" Value="#4A361A"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="Margin" Value="0,0,10,0"/>
-    </Style>
-    <Style x:Key="AcademicCardBottomBars" TargetType="StackPanel">
-      <Setter Property="Margin" Value="23,-6,23,5"/>
-      <Setter Property="Visibility" Value="Collapsed"/>
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding HasUpdateHistory}" Value="True">
-          <Setter Property="Visibility" Value="Visible"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding Links.HasPendingRelatedItems}" Value="True">
-          <Setter Property="Visibility" Value="Visible"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding Links.HasArchivedRelatedItems}" Value="True">
-          <Setter Property="Visibility" Value="Visible"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding IsHistoricalActivity}" Value="True">
-          <Setter Property="Visibility" Value="Collapsed"/>
-        </DataTrigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="AcademicCardHeaderAction" TargetType="Button" BasedOn="{StaticResource QuietButton}">
-      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-      <Setter Property="Foreground" Value="#634922"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="FontSize" Value="11.5"/>
-      <Setter Property="FontWeight" Value="Medium"/>
-      <Setter Property="MinHeight" Value="24"/>
-      <Setter Property="Padding" Value="7,3"/>
-      <Setter Property="Margin" Value="2,0,0,0"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Grid SnapsToDevicePixels="True">
-              <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="5"/>
-              <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center"
-                                VerticalAlignment="Center" RecognizesAccessKey="True"/>
-            </Grid>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True">
-                <Setter TargetName="Surface" Property="Background" Value="#247E5C28"/>
-              </Trigger>
-              <Trigger Property="IsPressed" Value="True">
-                <Setter TargetName="Surface" Property="Background" Value="#387E5C28"/>
-              </Trigger>
-              <DataTrigger Binding="{Binding IsDarkCardHeader}" Value="True">
-                <Setter Property="Foreground" Value="#F5E6C8"/>
-              </DataTrigger>
-              <MultiDataTrigger>
-                <MultiDataTrigger.Conditions>
-                  <Condition Binding="{Binding IsDarkCardHeader}" Value="True"/>
-                  <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True"/>
-                </MultiDataTrigger.Conditions>
-                <Setter TargetName="Surface" Property="Background" Value="#2AFFFBF2"/>
-                <Setter Property="Foreground" Value="#FFFFFF"/>
-              </MultiDataTrigger>
-              <Trigger Property="IsEnabled" Value="False">
-                <Setter Property="Opacity" Value="0.45"/>
-                <Setter Property="Cursor" Value="Arrow"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="AcademicCardHeaderPrimaryAction" TargetType="Button" BasedOn="{StaticResource QuietButton}">
-      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-      <Setter Property="Foreground" Value="#FFFCF6"/>
-      <Setter Property="Background" Value="#7E5C28"/>
-      <Setter Property="FontSize" Value="11.5"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="MinHeight" Value="24"/>
-      <Setter Property="Padding" Value="9,3"/>
-      <Setter Property="Margin" Value="2,0,0,0"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.88"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.76"/></Trigger>
-              <DataTrigger Binding="{Binding IsDarkCardHeader}" Value="True">
-                <Setter Property="Background" Value="#FFF8EA"/>
-                <Setter Property="Foreground" Value="#5E4118"/>
-              </DataTrigger>
-              <Trigger Property="IsEnabled" Value="False">
-                <Setter Property="Opacity" Value="0.45"/>
-                <Setter Property="Cursor" Value="Arrow"/>
-              </Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <Style x:Key="AcademicLightPanePrimaryAction" TargetType="Button" BasedOn="{StaticResource QuietButton}">
-      <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
-      <Setter Property="Foreground" Value="#FFFCF6"/>
-      <Setter Property="Background" Value="#7E5C28"/>
-      <Setter Property="FontSize" Value="11.5"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="MinHeight" Value="24"/>
-      <Setter Property="Padding" Value="9,3"/>
-      <Setter Property="Margin" Value="2,0,0,0"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="5" Padding="{TemplateBinding Padding}" SnapsToDevicePixels="True">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Background" Value="#64471C"/></Trigger>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.82"/></Trigger>
-              <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <!-- Pure warm earthy kind pills (zero purple anywhere) -->
-    <Style x:Key="AcademicCardKindBadge" TargetType="Border">
-      <Setter Property="CornerRadius" Value="9"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Padding" Value="8,2"/>
-      <Setter Property="VerticalAlignment" Value="Center"/>
-      <Setter Property="Background" Value="#EFE1C4"/>
-      <Setter Property="BorderBrush" Value="#D5BA8A"/>
-      <Setter Property="TextElement.Foreground" Value="#6B4A1A"/>
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding CardKindVariant}" Value="Task">
-          <Setter Property="Background" Value="#F5E2CC"/>
-          <Setter Property="BorderBrush" Value="#DFB98F"/>
-          <Setter Property="TextElement.Foreground" Value="#874714"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding CardKindVariant}" Value="Notice">
-          <Setter Property="Background" Value="#E3ECE7"/>
-          <Setter Property="BorderBrush" Value="#BFD5CA"/>
-          <Setter Property="TextElement.Foreground" Value="#29594A"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding CardKindVariant}" Value="Course">
-          <Setter Property="Background" Value="#E5E9ED"/>
-          <Setter Property="BorderBrush" Value="#C5D0DA"/>
-          <Setter Property="TextElement.Foreground" Value="#394E61"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding CardKindVariant}" Value="Cancel">
-          <Setter Property="Background" Value="#F6E3E0"/>
-          <Setter Property="BorderBrush" Value="#E1BAB4"/>
-          <Setter Property="TextElement.Foreground" Value="#8C2B21"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding CardKindVariant}" Value="Muted">
-          <Setter Property="Background" Value="#EAE6DF"/>
-          <Setter Property="BorderBrush" Value="#D4CCC0"/>
-          <Setter Property="TextElement.Foreground" Value="#6E6670"/>
-        </DataTrigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="AcademicCardContextPillBorder" TargetType="Border">
-      <Setter Property="CornerRadius" Value="6"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="Padding" Value="8,3"/>
-      <Setter Property="Margin" Value="0,0,6,4"/>
-      <Setter Property="Background" Value="#F6EFE2"/>
-      <Setter Property="BorderBrush" Value="#E5D8C1"/>
-      <Setter Property="TextElement.Foreground" Value="#5B4E3C"/>
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding IsWarn}" Value="True">
-          <Setter Property="Background" Value="#FBF0D6"/>
-          <Setter Property="BorderBrush" Value="#DFBD7D"/>
-          <Setter Property="TextElement.Foreground" Value="#8A5110"/>
-        </DataTrigger>
-        <DataTrigger Binding="{Binding IsCancel}" Value="True">
-          <Setter Property="Background" Value="#F6E4E1"/>
-          <Setter Property="BorderBrush" Value="#E3BEB8"/>
-          <Setter Property="TextElement.Foreground" Value="#8B2C22"/>
-        </DataTrigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="ChecklistCompletion" TargetType="Button" BasedOn="{StaticResource ChecklistAction}">
-      <Setter Property="Width" Value="18"/>
-      <Setter Property="Height" Value="18"/>
-      <Setter Property="MinHeight" Value="0"/>
-      <Setter Property="Padding" Value="0"/>
-      <Setter Property="BorderBrush" Value="{StaticResource AcademicGoldFrame}"/>
-      <Setter Property="Background" Value="{StaticResource AcademicGoldTint}"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="CheckSurface" Background="{TemplateBinding Background}"
-                    BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="4">
-              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="CheckSurface" Property="Opacity" Value="0.72"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-    </Style>
-    <ItemsPanelTemplate x:Key="WeekDayColumns"><UniformGrid Columns="7" Rows="1"/></ItemsPanelTemplate>
-    <Style x:Key="WeekDayHeader" TargetType="Border">
-      <Setter Property="Background" Value="{StaticResource WeekHeadingPaper}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource WeekGridLineBrush}"/>
-      <Setter Property="BorderThickness" Value="0,0,1,1"/>
-      <Setter Property="Height" Value="55"/>
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding IsToday}" Value="True"><Setter Property="Background" Value="{StaticResource WeekTodayPaper}"/></DataTrigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="WeekNavigationButton" TargetType="Button" BasedOn="{StaticResource ChecklistAction}">
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="BorderThickness" Value="1"/>
-      <Setter Property="BorderBrush" Value="Transparent"/>
-      <Setter Property="MinHeight" Value="28"/>
-      <Setter Property="Margin" Value="0"/>
-    </Style>
-    <Style x:Key="WeekCardButton" TargetType="Button" BasedOn="{StaticResource AcademicAction}">
-      <Setter Property="MinHeight" Value="0"/>
-      <Setter Property="BorderThickness" Value="0"/>
-      <Setter Property="Margin" Value="0"/>
-      <Setter Property="Padding" Value="0"/>
-      <Setter Property="Background" Value="Transparent"/>
-      <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
-      <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
-      <Setter Property="VerticalContentAlignment" Value="Stretch"/>
-      <Setter Property="Template">
-        <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Border x:Name="WeekButtonSurface" Background="Transparent" CornerRadius="8" ClipToBounds="True">
-              <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
-                                VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
-            </Border>
-            <ControlTemplate.Triggers>
-              <Trigger Property="IsPressed" Value="True"><Setter TargetName="WeekButtonSurface" Property="Opacity" Value="0.82"/></Trigger>
-            </ControlTemplate.Triggers>
-          </ControlTemplate>
-        </Setter.Value>
-      </Setter>
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding IsPast}" Value="True"><Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/></DataTrigger>
-      </Style.Triggers>
-    </Style>
-    <Style x:Key="WeekUntimedHeader" TargetType="Border">
-      <Setter Property="Background" Value="{StaticResource WeekAxisBrush}"/>
-      <Setter Property="BorderBrush" Value="{StaticResource WeekGridLineBrush}"/>
-      <Setter Property="BorderThickness" Value="0,1,0,1"/>
-      <Setter Property="Padding" Value="12,7"/>
-    </Style>
-    <Style x:Key="WeekNoticeFill" TargetType="Border">
-      <Setter Property="Background" Value="{Binding WeekBackground}"/>
-      <Setter Property="BorderBrush" Value="{Binding WeekAccent}"/>
-    </Style>
-    <Style x:Key="WeekCardTitle" TargetType="TextBlock">
-      <Setter Property="FontSize" Value="14"/>
-      <Setter Property="FontWeight" Value="SemiBold"/>
-      <Setter Property="LineHeight" Value="17"/>
-      <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
-      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-    </Style>
-    <Style x:Key="WeekCardClock" TargetType="TextBlock">
-      <Setter Property="FontFamily" Value="Segoe UI, Microsoft YaHei UI"/>
-      <Setter Property="FontSize" Value="11.5"/>
-      <Setter Property="LineHeight" Value="14"/>
-      <Setter Property="LineStackingStrategy" Value="BlockLineHeight"/>
-      <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
-      <Setter Property="TextTrimming" Value="CharacterEllipsis"/>
-    </Style>
-    <DataTemplate x:Key="WeekTimedCardText">
-      <StackPanel>
-        <StackPanel.Style>
-          <Style TargetType="StackPanel">
-            <Setter Property="Margin" Value="5,4,3,3"/>
-            <Style.Triggers>
-              <DataTrigger Binding="{Binding IsNarrow}" Value="True">
-                <Setter Property="Margin" Value="3,4,1,3"/>
-              </DataTrigger>
-              <DataTrigger Binding="{Binding IsCutoff}" Value="True">
-                <Setter Property="VerticalAlignment" Value="Bottom"/>
-              </DataTrigger>
-            </Style.Triggers>
-          </Style>
-        </StackPanel.Style>
-        <TextBlock x:Name="WeekCardTitleText" Text="{Binding Row.WeekDetailsTitle}">
-          <TextBlock.Style>
-            <Style TargetType="TextBlock" BasedOn="{StaticResource WeekCardTitle}">
-              <Style.Triggers>
-                <DataTrigger Binding="{Binding CanWrapTitle}" Value="True">
-                  <Setter Property="TextWrapping" Value="Wrap"/>
-                  <Setter Property="MaxHeight" Value="34"/>
-                </DataTrigger>
-              </Style.Triggers>
-            </Style>
-          </TextBlock.Style>
-        </TextBlock>
-        <TextBlock x:Name="WeekCardTimeText" Text="{Binding ClockLabel}" Style="{StaticResource WeekCardClock}"
-                   FontSize="10.5" Margin="0,1,0,0"/>
-        <TextBlock x:Name="WeekCardLocationText" Text="{Binding Row.WeekLocation}" Style="{StaticResource WeekCardClock}"
-                   Margin="0,3,0,0" Visibility="{Binding HasRoomForLocation, Converter={StaticResource BooleanVisibility}}"/>
-      </StackPanel>
-    </DataTemplate>
-    <DataTemplate x:Key="WeekCompactCardText">
-      <StackPanel Margin="3,0,1,2">
-        <StackPanel.Style>
-          <Style TargetType="StackPanel">
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Style.Triggers>
-              <DataTrigger Binding="{Binding IsCutoff}" Value="True">
-                <Setter Property="VerticalAlignment" Value="Bottom"/>
-              </DataTrigger>
-            </Style.Triggers>
-          </Style>
-        </StackPanel.Style>
-        <TextBlock x:Name="WeekCardTitleText" Text="{Binding Row.WeekDetailsTitle}" Style="{StaticResource WeekCardTitle}" FontSize="13"/>
-        <TextBlock x:Name="WeekCardTimeText" Text="{Binding ClockLabel}" Style="{StaticResource WeekCardClock}" FontSize="10.5"/>
-      </StackPanel>
-    </DataTemplate>
-    <DataTemplate x:Key="WeekCardToolTip">
-      <StackPanel MaxWidth="320">
-        <TextBlock Text="{Binding WeekDetailsTitle}" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
-        <TextBlock Text="{Binding TimeLabel}" Style="{StaticResource WeekCardClock}" Margin="0,3,0,0"/>
-        <TextBlock Text="{Binding WeekLocation}" Style="{StaticResource WeekCardClock}"/>
-      </StackPanel>
-    </DataTemplate>
-    <DataTemplate x:Key="WeekUntimedCardTemplate">
-      <Button x:Name="WeekUntimedCard" Click="WeekItemDetails_OnClick" Style="{StaticResource WeekCardButton}"
-              PreviewMouseLeftButtonDown="WeekCard_OnPreviewMouseLeftButtonDown"
-              PreviewMouseMove="WeekCard_OnPreviewMouseMove"
-              AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding TimeLabel}">
-        <Button.ToolTip><ContentControl Content="{Binding}" ContentTemplate="{StaticResource WeekCardToolTip}"/></Button.ToolTip>
-        <Border x:Name="WeekUntimedCardVisual" Style="{StaticResource WeekNoticeFill}" BorderThickness="2,0,0,0" CornerRadius="8" Margin="4,4" Padding="8,6">
-          <Border.Opacity>
-            <MultiBinding Converter="{StaticResource WeekDetailsSourceOpacity}">
-              <Binding Path="Item.Id"/>
-              <Binding Path="(p:WeekDetailsSource.HiddenItem)" RelativeSource="{RelativeSource Self}"/>
-            </MultiBinding>
-          </Border.Opacity>
-          <StackPanel>
-            <TextBlock Text="{Binding WeekDetailsTitle}" Style="{StaticResource WeekCardTitle}" TextWrapping="Wrap"/>
-            <TextBlock Text="{Binding TimeLabel}" Style="{StaticResource WeekCardClock}"
-                       Visibility="{Binding HasWeekTimeWording, Converter={StaticResource BooleanVisibility}}"/>
-          </StackPanel>
-        </Border>
-      </Button>
-    </DataTemplate>
-    <DataTemplate x:Key="ScheduleNoticeCitation">
-      <StackPanel Margin="0,3,0,0">
-        <TextBlock p:LinkText.Text="{Binding Quote}" TextWrapping="Wrap" FontSize="12"/>
-        <Button DataContext="{Binding Original}" Content="查看 QQ 原消息" Click="OpenEvidence_OnClick"
-                Style="{StaticResource AcademicEvidenceAction}" HorizontalAlignment="Left" ToolTip="{Binding Label}"
-                AutomationProperties.Name="{Binding Label}"/>
-        <Button Content="{Binding LinkLabel}" Click="OpenScheduleMaterial_OnClick" HorizontalAlignment="Left"
-                Style="{StaticResource AcademicEvidenceAction}" ToolTip="{Binding LinkToolTip}"
-                Visibility="{Binding HasLink, Converter={StaticResource BooleanVisibility}}"/>
-      </StackPanel>
-    </DataTemplate>
-    <Style x:Key="WeekScheduleCitation" TargetType="ContentControl">
-      <Setter Property="ContentTemplate" Value="{StaticResource ScheduleNoticeCitation}"/>
-      <Style.Triggers>
-        <DataTrigger Binding="{Binding Visibility, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="Visible">
-          <Setter Property="Visibility" Value="Collapsed"/>
-        </DataTrigger>
-      </Style.Triggers>
-    </Style>
-    <DataTemplate x:Key="ScheduleNoticeDetails">
-      <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,0,0,1" Padding="0,4,0,9" Margin="0,0,0,6">
-        <StackPanel>
-          <TextBlock Text="{Binding DetailHeading}" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,5"/>
-          <Grid>
-            <Grid.Style>
-              <Style TargetType="Grid"><Style.Triggers>
-                <DataTrigger Binding="{Binding IsCancellation}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
-              </Style.Triggers></Style>
-            </Grid.Style>
-            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-            <StackPanel Margin="0,0,8,0">
-              <TextBlock Text="{Binding PreviousHeading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
-              <TextBlock Text="{Binding PreviousSchedule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
-              <ContentControl Content="{Binding PreviousCitation}" Style="{StaticResource WeekScheduleCitation}"/>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding IsPast}" Value="True"><Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/></DataTrigger>
+        </Style.Triggers>
+      </Style>
+      <DataTemplate x:Key="WeekUntimedCardTemplate">
+        <Button x:Name="WeekUntimedCard" Click="WeekItemDetails_OnClick" Style="{StaticResource WeekCardButton}"
+                PreviewMouseLeftButtonDown="WeekCard_OnPreviewMouseLeftButtonDown"
+                PreviewMouseMove="WeekCard_OnPreviewMouseMove"
+                AutomationProperties.Name="{Binding Title}" AutomationProperties.HelpText="{Binding TimeLabel}">
+          <Button.ToolTip><ContentControl Content="{Binding}" ContentTemplate="{StaticResource WeekCardToolTip}"/></Button.ToolTip>
+          <Border x:Name="WeekUntimedCardVisual" Style="{StaticResource WeekNoticeFill}" BorderThickness="2,0,0,0" CornerRadius="8" Margin="4,4" Padding="8,6">
+            <Border.Opacity>
+              <MultiBinding Converter="{StaticResource WeekDetailsSourceOpacity}">
+                <Binding Path="Item.Id"/>
+                <Binding Path="(p:WeekDetailsSource.HiddenItem)" RelativeSource="{RelativeSource Self}"/>
+              </MultiBinding>
+            </Border.Opacity>
+            <StackPanel>
+              <TextBlock Text="{Binding WeekDetailsTitle}" Style="{StaticResource WeekCardTitle}" TextWrapping="Wrap"/>
+              <TextBlock Text="{Binding TimeLabel}" Style="{StaticResource WeekCardClock}"
+                         Visibility="{Binding HasWeekTimeWording, Converter={StaticResource BooleanVisibility}}"/>
             </StackPanel>
-            <StackPanel Grid.Column="1" Margin="8,0,0,0">
-              <TextBlock Text="{Binding CurrentHeading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
-              <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+          </Border>
+        </Button>
+      </DataTemplate>
+      <DataTemplate x:Key="ScheduleNoticeCitation">
+        <StackPanel Margin="0,3,0,0">
+          <TextBlock p:LinkText.Text="{Binding Quote}" TextWrapping="Wrap" FontSize="12"/>
+          <Button DataContext="{Binding Original}" Content="查看 QQ 原消息" Click="OpenEvidence_OnClick"
+                  Style="{StaticResource AcademicEvidenceAction}" HorizontalAlignment="Left" ToolTip="{Binding Label}"
+                  AutomationProperties.Name="{Binding Label}"/>
+          <Button Content="{Binding LinkLabel}" Click="OpenScheduleMaterial_OnClick" HorizontalAlignment="Left"
+                  Style="{StaticResource AcademicEvidenceAction}" ToolTip="{Binding LinkToolTip}"
+                  Visibility="{Binding HasLink, Converter={StaticResource BooleanVisibility}}"/>
+        </StackPanel>
+      </DataTemplate>
+      <Style x:Key="WeekScheduleCitation" TargetType="ContentControl">
+        <Setter Property="ContentTemplate" Value="{StaticResource ScheduleNoticeCitation}"/>
+        <Style.Triggers>
+          <DataTrigger Binding="{Binding Visibility, RelativeSource={RelativeSource AncestorType=ListBoxItem}}" Value="Visible">
+            <Setter Property="Visibility" Value="Collapsed"/>
+          </DataTrigger>
+        </Style.Triggers>
+      </Style>
+      <DataTemplate x:Key="ScheduleNoticeDetails">
+        <Border BorderBrush="{StaticResource AcademicGoldLine}" BorderThickness="0,0,0,1" Padding="0,4,0,9" Margin="0,0,0,6">
+          <StackPanel>
+            <TextBlock Text="{Binding DetailHeading}" FontSize="13" FontWeight="SemiBold" Margin="0,0,0,5"/>
+            <Grid>
+              <Grid.Style>
+                <Style TargetType="Grid"><Style.Triggers>
+                  <DataTrigger Binding="{Binding IsCancellation}" Value="True"><Setter Property="Visibility" Value="Collapsed"/></DataTrigger>
+                </Style.Triggers></Style>
+              </Grid.Style>
+              <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <StackPanel Margin="0,0,8,0">
+                <TextBlock Text="{Binding PreviousHeading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
+                <TextBlock Text="{Binding PreviousSchedule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                <ContentControl Content="{Binding PreviousCitation}" Style="{StaticResource WeekScheduleCitation}"/>
+              </StackPanel>
+              <StackPanel Grid.Column="1" Margin="8,0,0,0">
+                <TextBlock Text="{Binding CurrentHeading}" Foreground="{StaticResource AcademicGoldInk}" FontSize="11"/>
+                <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" FontWeight="SemiBold"/>
+                <ContentControl Content="{Binding Citation}" Style="{StaticResource WeekScheduleCitation}"/>
+              </StackPanel>
+            </Grid>
+            <Button Content="采用新时间" Click="AdoptUserSchedule_OnClick" Style="{StaticResource AcademicChoiceChip}"
+                    IsEnabled="{Binding DataContext.CanChangeActivity, RelativeSource={RelativeSource AncestorType={x:Type p:AcademicRoundedClipHost}}, FallbackValue=True}"
+                    HorizontalAlignment="Right" Visibility="{Binding CanAdopt, Converter={StaticResource BooleanVisibility}}"/>
+            <StackPanel Visibility="{Binding IsCancellation, Converter={StaticResource BooleanVisibility}}">
+              <DockPanel>
+                <Button DockPanel.Dock="Right" Content="从周历移除" Click="RemoveCancelledSchedule_OnClick"
+                        IsEnabled="{Binding DataContext.CanChangeActivity, RelativeSource={RelativeSource AncestorType={x:Type p:AcademicRoundedClipHost}}, FallbackValue=True}"
+                        Style="{StaticResource AcademicChoiceChip}" Visibility="{Binding CanRemove, Converter={StaticResource BooleanVisibility}}"/>
+                <TextBlock Text="已从周历移除" DockPanel.Dock="Right" FontSize="11" VerticalAlignment="Center"
+                           Visibility="{Binding Removed, Converter={StaticResource BooleanVisibility}}"/>
+                <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center"/>
+              </DockPanel>
               <ContentControl Content="{Binding Citation}" Style="{StaticResource WeekScheduleCitation}"/>
             </StackPanel>
-          </Grid>
-          <Button Content="采用新时间" Click="AdoptUserSchedule_OnClick" Style="{StaticResource AcademicChoiceChip}"
-                  IsEnabled="{Binding DataContext.CanChangeActivity, RelativeSource={RelativeSource AncestorType={x:Type p:AcademicRoundedClipHost}}, FallbackValue=True}"
-                  HorizontalAlignment="Right" Visibility="{Binding CanAdopt, Converter={StaticResource BooleanVisibility}}"/>
-          <StackPanel Visibility="{Binding IsCancellation, Converter={StaticResource BooleanVisibility}}">
-            <DockPanel>
-              <Button DockPanel.Dock="Right" Content="从周历移除" Click="RemoveCancelledSchedule_OnClick"
-                      IsEnabled="{Binding DataContext.CanChangeActivity, RelativeSource={RelativeSource AncestorType={x:Type p:AcademicRoundedClipHost}}, FallbackValue=True}"
-                      Style="{StaticResource AcademicChoiceChip}" Visibility="{Binding CanRemove, Converter={StaticResource BooleanVisibility}}"/>
-              <TextBlock Text="已从周历移除" DockPanel.Dock="Right" FontSize="11" VerticalAlignment="Center"
-                         Visibility="{Binding Removed, Converter={StaticResource BooleanVisibility}}"/>
-              <TextBlock Text="{Binding Schedule}" TextWrapping="Wrap" FontWeight="SemiBold" VerticalAlignment="Center"/>
-            </DockPanel>
-            <ContentControl Content="{Binding Citation}" Style="{StaticResource WeekScheduleCitation}"/>
           </StackPanel>
-        </StackPanel>
-      </Border>
-    </DataTemplate>
+        </Border>
+      </DataTemplate>
+    </ResourceDictionary>
   </UserControl.Resources>
 
   <Grid x:Name="DrawerRoot">

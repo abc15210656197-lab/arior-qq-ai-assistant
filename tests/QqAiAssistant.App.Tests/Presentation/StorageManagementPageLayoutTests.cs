@@ -28,7 +28,7 @@ public sealed class StorageManagementPageLayoutTests
     [InlineData(1240)]
     public void StorageNamesAndSizesRemainReadableWithWhiteNavigationForeground(double width) => InSta(() =>
     {
-        var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var document = WorkspaceLayoutFixture.Load();
         var markup = new XElement(document.Descendants(Ui + "ScrollViewer").Single(element => (string?)element.Attribute(Xaml + "Name") == "StorageManagementPage"));
         WpfFixtureMarkup.LinkApplicationControls(markup);
         foreach (var element in markup.DescendantsAndSelf()) { element.Attribute("Loaded")?.Remove(); element.Attribute("Click")?.Remove(); }
@@ -49,12 +49,12 @@ public sealed class StorageManagementPageLayoutTests
         var backupButtons = Descendants(backupCard).OfType<Button>().Select(item => item.Content as string ?? string.Empty).ToArray();
         Assert.Equal(["导出密钥恢复文件…", "校验密钥恢复文件…", "导出归档（明文）…"], backupButtons);
         var cleanup = Assert.IsType<StackPanel>(expanders[1].Content);
-        var panel = MainWindow.InstallSettingsColumns(Assert.Single(cleanup.Children.OfType<Grid>()));
+        var panel = Assert.Single(cleanup.Children.OfType<SettingsColumnsPanel>());
         TextElement.SetFontFamily(frame, new FontFamily("Microsoft YaHei UI, Segoe UI")); TextElement.SetFontSize(frame, 13);
         TextElement.SetForeground(frame, Brushes.White);
         frame.DataContext = new PageState(); frame.Measure(new(width, 660)); frame.Arrange(new Rect(0, 0, width, 660)); frame.UpdateLayout();
         Assert.Equal(ScrollBarVisibility.Disabled, page.HorizontalScrollBarVisibility);
-        var bar = MainWindow.InstallStorageUsageBar(Descendants(content).OfType<Border>()
+        var bar = StorageView.InstallStorageUsageBar(Descendants(content).OfType<Border>()
             .Single(item => item.Name == "StorageUsageBarHost"));
         frame.UpdateLayout();
         Assert.Equal([75d, 25d], bar.Rows!.Select(item => item.SharePercent));
@@ -134,7 +134,7 @@ public sealed class StorageManagementPageLayoutTests
     [Fact]
     public void DeletionHasOnlyAnExplicitConfirmationHandlerAndNoDirectExecuteCommand()
     {
-        var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var document = WorkspaceLayoutFixture.Load();
         var tab = document.Descendants(Ui + "TabItem").Single(element => (string?)element.Attribute("Header") == "存储管理");
         var delete = tab.Descendants(Ui + "Button").Single(element => (string?)element.Attribute("Content") == "确认清理此计划…");
         Assert.Equal("StorageCleanup_OnClick", (string?)delete.Attribute("Click")); Assert.Null(delete.Attribute("Command"));
@@ -166,7 +166,7 @@ public sealed class StorageManagementPageLayoutTests
     }
 
     [Theory]
-    [InlineData("MainWindow.StorageManagement.source.txt")]
+    [InlineData("StorageView.source.txt")]
     [InlineData("LowSpaceCleanupWindow.source.txt")]
     public void StorageActionsConfirmInTheAppInsteadOfASystemDialog(string file)
     {

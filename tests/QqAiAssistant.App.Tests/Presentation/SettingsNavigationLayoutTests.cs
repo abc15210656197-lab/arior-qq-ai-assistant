@@ -360,7 +360,7 @@ public sealed class SettingsNavigationLayoutTests
     private static XElement Brush(string key, string color) => new(Presentation + "SolidColorBrush",
         new XAttribute(Xaml + "Key", key), new XAttribute("Color", color));
 
-    private static XDocument ReadLayout() => XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+    private static XDocument ReadLayout() => WorkspaceLayoutFixture.Load();
 
     private static Rect BoundsIn(FrameworkElement element, Visual ancestor) =>
         element.TransformToAncestor(ancestor).TransformBounds(new Rect(element.RenderSize));

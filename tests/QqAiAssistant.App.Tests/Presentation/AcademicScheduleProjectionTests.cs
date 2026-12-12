@@ -500,7 +500,7 @@ public sealed class AcademicScheduleProjectionTests
     private static Border LoadWeekTemplate()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Fixtures");
-        var document = XDocument.Load(Path.Combine(path, "AcademicDrawer.layout.xaml"));
+        var document = AcademicDrawerLayoutFixture.Load();
         var markup = new XElement(document.Descendants(Ui + "ScrollViewer").Single(element => (string?)element.Attribute(Xaml + "Name") == "WeekCalendar"));
         markup.SetAttributeValue("Visibility", "Visible");
         markup.Attribute("Grid.Row")?.Remove();

@@ -1,13 +1,14 @@
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
-using QqAiAssistant.App.Presentation;
 using QqAiAssistant.App.ViewModels;
 
-namespace QqAiAssistant.App;
+namespace QqAiAssistant.App.Presentation;
 
-public partial class MainWindow
+public partial class CoverageBoardView : Border
 {
+    public CoverageBoardView() => InitializeComponent();
+
     private readonly CoverageBoardViewer _coverageBoardViewer = new();
     private bool _coverageBoardContextHooked;
 
@@ -33,7 +34,7 @@ public partial class MainWindow
         _coverageBoardViewer.Hide();
         _ = Dispatcher.InvokeAsync(() =>
         {
-            if (!_closed && page.IsVisible) _coverageBoardViewer.Show(page.DataContext as MainWindowViewModel);
+            if (IsLoaded && page.IsVisible) _coverageBoardViewer.Show(page.DataContext as MainWindowViewModel);
         }, DispatcherPriority.Loaded);
     }
 

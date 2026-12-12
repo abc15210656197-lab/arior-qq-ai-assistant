@@ -22,7 +22,7 @@ public sealed class FileLibraryPageLayoutTests
     [InlineData(1240)]
     public void DiskCountsFailureAndDeleteActionsRemainInsideThePage(double width) => InSta(() =>
     {
-        var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var document = WorkspaceLayoutFixture.Load();
         // 文件库 is a sub-page of 存储管理.
         var markup = new XElement(document.Descendants(Ui + "Grid").Single(element => (string?)element.Attribute(Xaml + "Name") == "FileLibraryPage"));
         markup.Attribute("Visibility")!.Remove(); // Sub-page switching; resolved by the storage page, not by this page.

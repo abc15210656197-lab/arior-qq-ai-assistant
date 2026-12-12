@@ -406,7 +406,7 @@ public sealed class AnswerViewTests
     public void FileLibraryPassesDocumentsAndCameraFilesToTheWindowsAssociation(string name, bool direct)
     {
         var path = Path.Combine(@"D:\Arior Local Files\引用", name);
-        var start = MainWindow.FileLibraryStartInfo(path);
+        var start = StorageView.FileLibraryStartInfo(path);
 
         Assert.Equal(direct, start.UseShellExecute);
         if (direct) Assert.Equal(path, start.FileName);

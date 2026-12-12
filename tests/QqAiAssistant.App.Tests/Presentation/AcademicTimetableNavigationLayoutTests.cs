@@ -53,7 +53,7 @@ public sealed class AcademicTimetableNavigationLayoutTests
     private static Border LoadNavigation()
     {
         var path = Path.Combine(AppContext.BaseDirectory, "Fixtures");
-        var document = XDocument.Load(Path.Combine(path, "AcademicDrawer.layout.xaml"));
+        var document = AcademicDrawerLayoutFixture.Load();
         var markup = new XElement(document.Descendants(Ui + "Border").Single(element =>
             (string?)element.Attribute(Xaml + "Name") == "WeekNavigation"));
         markup.SetAttributeValue("Visibility", "Visible");

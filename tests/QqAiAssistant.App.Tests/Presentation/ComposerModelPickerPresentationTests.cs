@@ -144,7 +144,7 @@ public sealed class ComposerModelPickerPresentationTests
     [Fact]
     public void PopupUsesTheFixedComposerSlotAndOffersBothScreenEdgePlacements()
     {
-        var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var document = WorkspaceLayoutFixture.Load();
         var popup = document.Descendants(Ui + "Popup").Single(element =>
             (string?)element.Attribute(Xaml + "Name") == "ComposerModelPopup");
         Assert.Equal("{Binding ElementName=ComposerActionSlot}", (string?)popup.Attribute("PlacementTarget"));
@@ -186,7 +186,7 @@ public sealed class ComposerModelPickerPresentationTests
 
     private static PopupFixture CreatePopup()
     {
-        var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var document = WorkspaceLayoutFixture.Load();
         var editor = document.Descendants().Single(element => (string?)element.Attribute(Xaml + "Name") == "QuestionComposerEditor");
         var popup = editor.Descendants(Ui + "Popup").Single(element => (string?)element.Attribute(Xaml + "Name") == "ComposerModelPopup");
         var markup = new XElement(popup.Element(Ui + "Border")!);

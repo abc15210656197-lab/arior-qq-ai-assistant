@@ -236,7 +236,7 @@ public sealed class AcademicCardDesignTests
     [Fact]
     public void ItemListTemplatesOmitCheckboxesAndPurpleAndUseUnifiedSingleStrokeGroupAndCenteredClarification()
     {
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "AcademicDrawer.layout.xaml"));
+        var layout = AcademicDrawerLayoutFixture.Load();
         var list = Assert.Single(layout.Descendants(Ui + "ListBox"), e => (string?)e.Attribute(Xaml + "Name") == "ItemList");
         var resources = Assert.Single(list.Elements(Ui + "ListBox.Resources"));
 
@@ -268,7 +268,7 @@ public sealed class AcademicCardDesignTests
         Assert.DoesNotContain("#8E24AA", layout.ToString(), StringComparison.OrdinalIgnoreCase);
 
         // Main chat "正在整理回答" active step indicator uses warm gold/yellow instead of purple.
-        var mainLayout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var mainLayout = WorkspaceLayoutFixture.Load();
         var loadingSteps = Assert.Single(mainLayout.Descendants(Ui + "ItemsControl"),
             e => (string?)e.Attribute("ItemsSource") == "{Binding AiLoadingSteps}");
         var loadingXml = loadingSteps.ToString();

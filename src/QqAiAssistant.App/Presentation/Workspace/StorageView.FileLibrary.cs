@@ -5,11 +5,24 @@ using System.Windows;
 using System.Windows.Controls;
 using QqAiAssistant.App.ViewModels;
 
-namespace QqAiAssistant.App;
+namespace QqAiAssistant.App.Presentation;
 
-public partial class MainWindow
+public partial class StorageView
 {
     private readonly Dictionary<Image, CancellationTokenSource> _fileThumbnailLoads = new();
+
+    private void FileLibraryList_OnSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (args.WidthChanged && args.NewSize.Width > 0 && DataContext is MainWindowViewModel model)
+            model.ResizeFileLibraryGallery(args.NewSize.Width);
+    }
+
+    private void ToggleFileLibrarySelection_OnClick(object sender, RoutedEventArgs args)
+    {
+        if (sender is FrameworkElement { DataContext: FileLibraryItemViewModel item } &&
+            DataContext is MainWindowViewModel model)
+            model.ToggleFileLibrarySelection(item);
+    }
 
     private async void OpenFileLibraryItem_OnClick(object sender, RoutedEventArgs args)
     {
@@ -28,7 +41,7 @@ public partial class MainWindow
         try { using var process = Process.Start(launch); }
         catch (Win32Exception error) when (launch.UseShellExecute && error.NativeErrorCode is 31 or 1155)
         {
-            using var process = Process.Start(AnswerAttachmentStartInfo(path, selectInExplorer: true));
+            using var process = Process.Start(MainWindow.AnswerAttachmentStartInfo(path, selectInExplorer: true));
             return "Windows 尚未为这个格式设置默认应用，已在文件夹中选中文件。";
         }
         return launch.UseShellExecute ? "已用默认应用打开。" : "已在文件夹中选中文件。";
@@ -41,7 +54,7 @@ public partial class MainWindow
             ".raf" or ".raw" or ".arw" or ".cr2" or ".cr3" or ".dng" or ".nef" or ".orf" or ".rw2" or
             ".psd" or ".ai" or ".avi" or ".wmv" or ".aac" or ".ogg" or ".webm" or ".zip" or ".7z" or ".rar")
             return new(path) { UseShellExecute = true, Verb = "open" };
-        return AnswerAttachmentStartInfo(path, selectInExplorer: false);
+        return MainWindow.AnswerAttachmentStartInfo(path, selectInExplorer: false);
     }
 
     private void FileThumbnail_OnLoaded(object sender, RoutedEventArgs args) => UpdateFileThumbnail((Image)sender);

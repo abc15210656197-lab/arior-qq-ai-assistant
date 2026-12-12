@@ -62,7 +62,7 @@ public sealed class AiBudgetPresentationTests
     [Fact]
     public void BudgetEditorStaysInSettingsAndSelectionEstimateIsPlainTextBelowTheComposer()
     {
-        var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var document = WorkspaceLayoutFixture.Load();
         XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         var editor = document.Descendants(ui + "TextBox").Single(element =>
             ((string?)element.Attribute("Text"))?.Contains("AiBudgetLimitText", StringComparison.Ordinal) == true);

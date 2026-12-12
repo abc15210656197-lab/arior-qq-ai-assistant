@@ -40,10 +40,10 @@ public sealed class SettingsColumnsLayoutTests
     [InlineData(1240)]
     public void ActualTimeBoardKeepsItsLegendAndAxisOutsideTheScrollingCategories(double width) => InSta(() =>
     {
-        var doc = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var doc = WorkspaceLayoutFixture.Load();
         var tab = doc.Descendants(Ui + "TabItem").Single(item => (string?)item.Attribute("Header") == "时间与补查");
         var markup = new XElement(tab.Element(Ui + "Border")!);
-        QualifyLocalControls(markup);
+        WpfFixtureMarkup.LinkApplicationControls(markup);
         foreach (var attribute in markup.DescendantsAndSelf().Attributes()
                      .Where(attribute => attribute.Name.LocalName is "Loaded" or "IsVisibleChanged" or "SizeChanged" or "ScrollChanged").ToArray())
             attribute.Remove();
@@ -85,16 +85,6 @@ public sealed class SettingsColumnsLayoutTests
         }
     });
 
-    private static void QualifyLocalControls(XElement markup)
-    {
-        XNamespace local = "clr-namespace:QqAiAssistant.App.Presentation";
-        XNamespace qualified = "clr-namespace:QqAiAssistant.App.Presentation;assembly=QqAiAssistant.App";
-        foreach (var element in markup.DescendantsAndSelf().Where(element => element.Name.Namespace == local).ToArray())
-            element.Name = qualified + element.Name.LocalName;
-        // Declare the prefix, or serialization makes it the default namespace and markup extensions stop resolving.
-        markup.SetAttributeValue(XNamespace.Xmlns + "p", qualified.NamespaceName);
-    }
-
     private static IEnumerable<DependencyObject> Ancestors(DependencyObject element)
     {
         for (var current = VisualTreeHelper.GetParent(element); current is not null; current = VisualTreeHelper.GetParent(current))
@@ -107,7 +97,7 @@ public sealed class SettingsColumnsLayoutTests
     [InlineData(1240)]
     public void SelectingActualNavigationPagesKeepsTheirContentTopAlignedAndTheirHeadingsReadable(double contentWidth) => InSta(() =>
     {
-        var document = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var document = WorkspaceLayoutFixture.Load();
         var markup = new XElement(document.Descendants(Ui + "TabControl").Single(element =>
             (string?)element.Attribute("Style") == "{StaticResource SettingsNavigation}"));
         markup.Attribute("SelectedIndex")!.Remove();
@@ -115,7 +105,7 @@ public sealed class SettingsColumnsLayoutTests
         foreach (var attribute in markup.Descendants().Attributes()
                      .Where(attribute => attribute.Name.LocalName is "Loaded" or "IsVisibleChanged" or "SizeChanged" or "ScrollChanged").ToArray())
             attribute.Remove();
-        QualifyLocalControls(markup);
+        WpfFixtureMarkup.LinkApplicationControls(markup);
         var styles = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "App.styles.xaml"));
         var wrapper = new XElement(Ui + "Border", new XAttribute("Background", "White"),
             new XElement(Ui + "Border.Resources", new XElement(Ui + "ResourceDictionary",
@@ -133,9 +123,6 @@ public sealed class SettingsColumnsLayoutTests
         var totalWidth = contentWidth + 280;
         var ink = Assert.IsType<SolidColorBrush>(frame.Resources["InkBrush"]).Color;
         var headings = new[] { "QQ 连接", "参考时间与补查", "模型连接" };
-        // 时间与补查 is a board (legend, axis, scrolling categories) rather than two setting columns.
-        foreach (TabItem item in navigation.Items)
-            if (item.Content is ScrollViewer { Content: Grid host }) host.Loaded += (_, _) => MainWindow.InstallSettingsColumns(host);
 
         foreach (var selected in new[] { 0, 1, 2, 1, 0 })
         {
@@ -143,9 +130,9 @@ public sealed class SettingsColumnsLayoutTests
             LayoutNavigation(frame, totalWidth);
             var tab = Assert.IsType<TabItem>(navigation.SelectedItem);
             var page = Assert.IsAssignableFrom<FrameworkElement>(tab.Content);
-            var host = Assert.IsType<Grid>(page is Border board ? board.Child : Assert.IsType<ScrollViewer>(page).Content);
-            host.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
-            LayoutNavigation(frame, totalWidth);
+            Panel host = page is Border board
+                ? Assert.IsType<Grid>(board.Child)
+                : Assert.IsType<SettingsColumnsPanel>(Assert.IsType<ScrollViewer>(page).Content);
             var contentArea = Assert.IsType<Border>(navigation.Template.FindName("SettingsContentPanel", navigation));
             var presenter = Assert.IsType<ContentPresenter>(navigation.Template.FindName("PART_SelectedContentHost", navigation));
             Assert.Equal(HorizontalAlignment.Stretch, presenter.HorizontalAlignment);
@@ -168,7 +155,7 @@ public sealed class SettingsColumnsLayoutTests
                 CaptureWhenRequested(frame, $"settings-navigation-{selected}-{contentWidth:0}.png");
                 continue;
             }
-            var columns = Assert.IsType<SettingsColumnsPanel>(Assert.Single(host.Children.Cast<UIElement>()));
+            var columns = Assert.IsType<SettingsColumnsPanel>(host);
             var right = (FrameworkElement)columns.Children[1];
             Assert.Equal(0, right.TranslatePoint(new(), columns).X);
             Assert.InRange(columns.TranslatePoint(new(), contentArea).X, presenter.Margin.Left + 21.9, presenter.Margin.Left + 22.1);

@@ -562,7 +562,7 @@ public sealed class TimelineComposerPresentationTests
         using var output = File.Create(Path.Combine(directory, fileName));
         encoder.Save(output);
     }
-    private static XDocument ReadLayout() => XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+    private static XDocument ReadLayout() => WorkspaceLayoutFixture.Load();
     private static XElement NamedMarkup(XContainer document, string name) => document.Descendants()
         .Single(element => (string?)element.Attribute(Xaml + "Name") == name);
     private static T Named<T>(FrameworkElement root, string name) where T : FrameworkElement => Assert.IsType<T>(root.FindName(name));

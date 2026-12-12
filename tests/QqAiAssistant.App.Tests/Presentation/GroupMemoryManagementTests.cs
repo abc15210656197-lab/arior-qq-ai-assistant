@@ -266,7 +266,7 @@ public sealed class GroupMemoryManagementTests
         XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace app = "clr-namespace:QqAiAssistant.App.Presentation";
         XNamespace xaml = "http://schemas.microsoft.com/winfx/2006/xaml";
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var layout = WorkspaceLayoutFixture.Load();
         Assert.DoesNotContain(layout.Descendants(ui + "TabItem"), item => (string?)item.Attribute("Header") == "记忆管理");
         var memory = Assert.Single(layout.Descendants(ui + "Grid"), item => (string?)item.Attribute(xaml + "Name") == "MemoryManagementPage");
         Assert.Equal("{Binding IsMemoryManagementVisible, Converter={StaticResource BooleanVisibility}}", (string?)memory.Attribute("Visibility"));

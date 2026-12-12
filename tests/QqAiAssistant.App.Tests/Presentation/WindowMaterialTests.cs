@@ -50,7 +50,7 @@ public sealed class WindowMaterialTests
     {
         // WindowStyle="None" removes the native caption style, and with it Windows' maximize, restore and
         // minimize animations. WindowChrome alone already hides the native title bar.
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var layout = WorkspaceLayoutFixture.Load();
 
         Assert.NotEqual("None", (string?)layout.Root!.Attribute("WindowStyle"));
     }

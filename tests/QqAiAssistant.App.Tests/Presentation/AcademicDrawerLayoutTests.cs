@@ -84,7 +84,7 @@ public sealed class AcademicDrawerLayoutTests
     [Fact]
     public void Expanded_checklist_reaches_every_workspace_edge_except_its_inner_corner()
     {
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "AcademicDrawer.layout.xaml"));
+        var layout = AcademicDrawerLayoutFixture.Load();
         var frame = layout.Descendants(Ui + "Border").Single(border =>
             (string?)border.Attribute(Xaml + "Name") == "ChecklistFrame");
         Assert.Equal("{StaticResource AcademicGoldPaper}", (string?)frame.Attribute("Background"));
@@ -361,7 +361,7 @@ public sealed class AcademicDrawerLayoutTests
     [Fact]
     public void Agenda_exposes_the_pending_timeline_held_tray_and_seven_day_calendar()
     {
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "AcademicDrawer.layout.xaml"));
+        var layout = AcademicDrawerLayoutFixture.Load();
         var names = layout.Descendants().Select(element => (string?)element.Attribute(Xaml + "Name")).ToArray();
         Assert.Contains("TimelineViewButton", names);
         Assert.Contains("WeeklyViewButton", names);
@@ -462,7 +462,7 @@ public sealed class AcademicDrawerLayoutTests
     [Fact]
     public void Academic_navigation_keeps_unrelated_notices_and_clarifications_without_duplicate_memory_entries()
     {
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "AcademicDrawer.layout.xaml"));
+        var layout = AcademicDrawerLayoutFixture.Load();
         var sidebarRoot = Assert.Single(layout.Descendants(Ui + "Grid"), element =>
             (string?)element.Attribute(Xaml + "Name") == "AcademicSidebarVisual");
         Assert.Equal("学业日程", (string?)sidebarRoot.Elements(Ui + "TextBlock").Single().Attribute("Text"));
@@ -561,8 +561,8 @@ public sealed class AcademicDrawerLayoutTests
     [Fact]
     public void Academic_authorization_lives_in_rules_view_and_deadlines_keep_a_separate_quote()
     {
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "AcademicDrawer.layout.xaml"));
-        var settings = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var layout = AcademicDrawerLayoutFixture.Load();
+        var settings = WorkspaceLayoutFixture.Load();
         Assert.DoesNotContain(settings.Descendants(Ui + "Button"), element =>
             (string?)element.Attribute(Xaml + "Name") == "AcademicReadingScopeButton");
         Assert.Contains(settings.Descendants(), element => element.Name.LocalName == "AcademicReadingRulesView");
@@ -585,7 +585,7 @@ public sealed class AcademicDrawerLayoutTests
     [Fact]
     public void Academic_drawer_shows_a_clipped_schedule_column_above_the_composer_and_covers_only_the_white_workspace()
     {
-        var layout = XDocument.Load(Path.Combine(AppContext.BaseDirectory, "Fixtures", "MainWindow.layout.xaml"));
+        var layout = WorkspaceLayoutFixture.Load();
         var layer = layout.Descendants(Ui + "Grid").Single(node => (string?)node.Attribute(Xaml + "Name") == "AcademicDrawerLayer");
         Assert.Equal("1", (string?)layer.Attribute("Grid.Column"));
         Assert.Equal("2", (string?)layer.Attribute("Grid.RowSpan"));
@@ -651,7 +651,7 @@ public sealed class AcademicDrawerLayoutTests
         Assert.Single(styles.Descendants(Ui + "SolidColorBrush"), brush =>
             (string?)brush.Attribute(Xaml + "Key") == "AcademicGoldFrame");
 
-        var layout = XDocument.Load(Path.Combine(fixtures, "MainWindow.layout.xaml"));
+        var layout = WorkspaceLayoutFixture.Load();
         var preview = layout.Descendants(Ui + "Button").Single(button =>
             (string?)button.Attribute(Xaml + "Name") == "AcademicSchedulePeek");
         var previewFrame = preview.Descendants(Ui + "Border").Single(border =>
