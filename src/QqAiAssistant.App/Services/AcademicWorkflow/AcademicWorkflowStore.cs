@@ -351,17 +351,13 @@ public sealed partial class AcademicWorkflowStore
             var updates = new List<AcademicJob>();
             var retries = eligible.Where(job => job.Attempts > 0 || job.ManualRetryGranted).ToArray();
             var manualFlushes = manualFlushTimesUtc?.Order().ToArray() ?? [];
-            var hasQueueCapacity = _pending.Count < MaximumPendingJobs;
-            var deferArchiveRefresh = archiveRefreshPending && hasQueueCapacity;
-            var deferStartupBackfill = hasQueueCapacity && (startupBackfillRunning ||
-                deferDispatchGroupIds is { Count: > 0 } &&
-                (availableGroupIds is null || deferDispatchGroupIds.Any(availableGroupIds.Contains)));
+            var deferArchiveRefresh = archiveRefreshPending && _pending.Count < MaximumPendingJobs;
+            var deferStartupBackfill = ShouldDeferStartupBackfill(availableGroupIds, deferDispatchGroupIds, startupBackfillRunning);
             bool IsDeferredArchiveRefresh(AcademicJob job) =>
                 deferArchiveRefresh && NeedsQuietWindow(job) && job.ReceivedAtUtc is null &&
                 job.RetryAtUtc <= now && !(job.NotBeforeUtc > now);
             bool IsBufferEligible(AcademicJob job) =>
-                !job.IsPreview && !job.ManualRetryGranted && job.Attempts == 0 &&
-                !job.ManuallyFlushedQuietBatch && !job.ReplacesEarlierResults &&
+                UsesSharedOfficialBuffer(job) &&
                 job.RetryAtUtc <= now && !(job.NotBeforeUtc > now) && !IsDeferredArchiveRefresh(job);
             var effectiveCooldown = cooldownWindow > TimeSpan.Zero ? cooldownWindow : TimeSpan.Zero;
             var effectiveSettle = quietSettleWindow > TimeSpan.Zero ? quietSettleWindow : TimeSpan.Zero;
@@ -641,6 +637,16 @@ public sealed partial class AcademicWorkflowStore
             };
         }
     }
+
+    internal static bool UsesSharedOfficialBuffer(AcademicJob job) =>
+        !job.IsPreview && !job.ManualRetryGranted && job.Attempts == 0 &&
+        !job.ManuallyFlushedQuietBatch && !job.ReplacesEarlierResults;
+
+    internal bool ShouldDeferStartupBackfill(IReadOnlySet<string>? availableGroupIds,
+        IReadOnlySet<string>? deferDispatchGroupIds, bool startupBackfillRunning) =>
+        (startupBackfillRunning || deferDispatchGroupIds is { Count: > 0 } &&
+            (availableGroupIds is null || deferDispatchGroupIds.Any(availableGroupIds.Contains))) &&
+        OfficialQueueCapacity(1) > 0;
 
     internal bool HasAdditionalUnstartedBatchMembers(IReadOnlyList<AcademicJob> selected, DateTimeOffset now)
     {

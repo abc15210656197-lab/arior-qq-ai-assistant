@@ -1031,7 +1031,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             if (memory.Unavailable) return false;
             var model = SummaryModel(store.ReadLearningSnapshot().Settings, selectedProvider);
             if (!await PrepareModelAsync(model, token)) return false;
-            if (selected.Count == batch.Count && selected.Count < AcademicNoticeExtractor.MaximumBatchSize &&
+            // The queue page is capped before filtering incompatible groups and retries. On a full
+            // page, reselecting to pick up an overflow member would just return the same page forever.
+            if (selected.Count == batch.Count && jobs.Count < AcademicNoticeExtractor.MaximumBatchSize &&
                 store.HasAdditionalUnstartedBatchMembers(selected, _clock.GetUtcNow()))
                 return true;
             IReadOnlyDictionary<string, IReadOnlyList<AcademicCandidate>> extracted;
@@ -1078,6 +1080,12 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
                     if (!sent)
                     {
                         token.ThrowIfCancellationRequested();
+                        // Backfill can begin while the model or attachments are being prepared,
+                        // before its first receipt has changed any of the sealed jobs.
+                        if (AcademicWorkflowStore.UsesSharedOfficialBuffer(first) &&
+                            store.ShouldDeferStartupBackfill(allowedSet, _session.GetActiveStartupBackfillGroups(),
+                                _session.IsStartupBackfillRunning))
+                            throw new OfficialDispatchDeferredException();
                         dispatchedAccount = store.CaptureAcademicAccount();
                         attempted = store.BeginOfficialAttempts(selected, DateTimeOffset.UtcNow);
                         if (attempted.Length == 0) throw new OfficialDispatchDeferredException();
