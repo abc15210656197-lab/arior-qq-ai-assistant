@@ -40,7 +40,9 @@ $receipt = New-DDriveBuildReceipt `
     -LifetimeMinutes 30
 $result = 1
 try {
-    & $dotnetExe test $solutionPath --configuration $Configuration --no-restore --no-build --results-directory $devEnvironment.TestResults
+    # The Windows storage probe validates the entire managed tree. Running other
+    # assemblies during that scan can remove a transient database mid-validation.
+    & $dotnetExe test $solutionPath -m:1 --configuration $Configuration --no-restore --no-build --results-directory $devEnvironment.TestResults
     $result = $LASTEXITCODE
 }
 finally {
