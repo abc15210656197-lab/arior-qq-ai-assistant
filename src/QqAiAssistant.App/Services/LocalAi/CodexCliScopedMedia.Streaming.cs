@@ -22,7 +22,7 @@ internal sealed partial class CodexCliScopedMedia
     private bool _streamSupportsImages = true;
     private string? _streamModelId;
     private HashSet<(string? GroupId, string MessageId, int Position)> _cachedCatalogFilePositions = [];
-    private readonly HashSet<(string? GroupId, string MessageId, int Position)> _selectedImagePositions = [];
+    private readonly Dictionary<(string? GroupId, string MessageId, int Position), HarnessImageAsset> _selectedImagesByPosition = [];
     private int _unmatchedCatalogItems;
     private readonly List<string> _streamFailedFileDescriptions = [];
     private readonly List<string> _streamLimitedFiles = [];
@@ -79,13 +79,12 @@ internal sealed partial class CodexCliScopedMedia
         };
         var selectedMarkers = attachedEvidence.Select((evidence, index) => (Evidence: evidence, Index: index))
             .ToDictionary(item => item.Evidence.MessageId, StringComparer.Ordinal);
-        var selectedImageIds = result._images.Select(image => image.SourceEvidenceId).ToHashSet(StringComparer.Ordinal);
         foreach (var image in readyEvidence)
         {
             if (image is { FullReadAnchorMessageId: { } anchor, LocalAttachment.IsImage: true, Metadata: { } metadata } &&
-                selectedImageIds.Contains(image.MessageId) &&
+                result.FindImage(image.MessageId) is { } selectedImage &&
                 metadata.Resources.FirstOrDefault(resource => resource.Kind is "image" or "图片")?.ElementPosition is { } position)
-                result._selectedImagePositions.Add((metadata.GroupId, anchor, position));
+                result._selectedImagesByPosition.TryAdd((metadata.GroupId, anchor, position), selectedImage);
         }
         // Catalog order is shared with on-demand discovery. Independent selected files
         // follow the order captured from the question; QQ files later sort by original position.
@@ -262,12 +261,21 @@ internal sealed partial class CodexCliScopedMedia
         }
         var origin = StreamingOrigin(image.GroupId, image.SourceMessageId, image.SourceLabel, image.SentAtUtc,
             "QQ 图片", "image", image.ElementPosition, parent);
+        // Selected and catalog images use different evidence IDs. After source verification, credit
+        // the selected ID for this exact QQ slot only when it already carries the same encoded bytes.
+        var selected = _selectedImagesByPosition.GetValueOrDefault((origin.Metadata.GroupId, image.SourceMessageId, image.ElementPosition));
+        if (selected is not null && selected.Sha256 == captured.Sha256)
+        {
+            _qqImages.Add(selected.SourceEvidenceId);
+            StreamProgress.RecordOutcome(image: true, CodexMediaPreparationOutcome.Ready, countsAsNewAttachment: false);
+            return null;
+        }
         var evidence = await StageStreamingVisualAsync(captured, image.Id,
             "[此 QQ 图片以画面提供；请从附带图像读取内容。]", CleanLabel(image.SourceLabel), origin, null, token).ConfigureAwait(false);
         if (evidence is not null) _qqImages.Add(evidence.MessageId);
         StreamProgress.RecordOutcome(image: true, evidence is not null
             ? CodexMediaPreparationOutcome.Ready : CodexMediaPreparationOutcome.Skipped,
-            countsAsNewAttachment: !_selectedImagePositions.Contains((origin.Metadata.GroupId, image.SourceMessageId, image.ElementPosition)),
+            countsAsNewAttachment: selected is null,
             sourceSlot: new(origin.Metadata.GroupId, image.SourceMessageId, image.ElementPosition, IsImage: true));
         return evidence;
     }
