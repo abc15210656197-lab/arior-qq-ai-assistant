@@ -379,9 +379,9 @@ public sealed partial class MainWindowViewModel
             ChatHistoryLastSaveSucceeded = true;
             ChatHistoryStatus = "对话已加密保存在 D 盘；不会自动重发。";
             if (!updateSessionList) return;
-            var existing = HistorySessions.FirstOrDefault(item => item.SessionId == session.SessionId);
-            if (existing is not null) HistorySessions.Remove(existing);
-            HistorySessions.Insert(0, session);
+            // A list refresh can already hold a snapshot from before this local save.
+            // Replay our own updates alongside saves published by other chat windows.
+            MergeSharedHistorySession(session);
         }
         catch (QqAiAssistant.Platform.Windows.Storage.ChatHistoryLimitException)
         { if (!_disposed) ReportHistoryFailure(limitReached: true, pending: turn.Status == ChatHistoryTurnStatus.Pending); }
