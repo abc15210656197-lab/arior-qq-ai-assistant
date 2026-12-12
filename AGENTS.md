@@ -2,6 +2,8 @@
 
 本文件是 **Claude Code**、**Codex**、**Antigravity（Gemini）** 三个 Agent 共享的项目权威操作入口。任何 Agent 开始改动本仓库代码前，请先阅读并遵守本规范。
 
+按功能找源码、测试和协作边界，请看[架构与修改入口](docs/architecture.md)。在 PowerShell 7 运行 `./eng/Test-ProjectArchitecture.ps1 -ShowGraph -TopFiles 10` 可检查项目依赖并查看大文件排行。
+
 ---
 
 ## 1. 目录边界与 D 盘铁律
