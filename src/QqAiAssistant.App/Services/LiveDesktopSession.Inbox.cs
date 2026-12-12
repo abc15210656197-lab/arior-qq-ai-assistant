@@ -570,7 +570,7 @@ public sealed partial class LiveDesktopSession : IArchiveFullRecheckSession, IAu
 
         HistoryPageStoreResult StoreHistoryPageWithReport(IReadOnlyList<SourceMessageEnvelope> messages)
         {
-            return HistoryPageWriter.Store(messages, ArchiveHistoryMessages, _archive.RecordHistoryContentConflict,
+            return HistoryPageWriter.Store(messages, ArchiveHistoryBatch, _archive.RecordHistoryContentConflict,
                 report =>
                 {
                     WakeQqAttachmentDownloads();

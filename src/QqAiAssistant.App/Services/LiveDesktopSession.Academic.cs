@@ -15,7 +15,11 @@ public sealed partial class LiveDesktopSession
     internal Func<string, string, bool>? CanTrackAcademicMessage { get; set; }
     internal Func<string, string, DateTimeOffset, bool>? CanTrackAcademicHistoryMessage { get; set; }
 
-    private IngestionReport ArchiveHistoryMessages(IReadOnlyList<SourceMessageEnvelope> messages)
+    private IngestionReport ArchiveHistoryMessages(IReadOnlyList<SourceMessageEnvelope> messages) =>
+        ArchiveHistoryBatch(messages, null);
+
+    private IngestionReport ArchiveHistoryBatch(IReadOnlyList<SourceMessageEnvelope> messages,
+        EncryptedMessageArchive.HistoryPageMergeContext? retryContext)
     {
         var account = _boundAccountId ?? _archive.BoundAccountId;
         // Capture eligibility before entering the archive transaction. The academic worker
@@ -27,7 +31,7 @@ public sealed partial class LiveDesktopSession
                 CanTrackAcademicHistoryMessage?.Invoke(account, envelope.Message.GroupId,
                     envelope.Message.ServerTimestampUtc) == true)
             .Select(envelope => envelope.Message.MessageId).ToHashSet(StringComparer.Ordinal);
-        var report = _archive.IngestHistory(messages, eligible);
+        var report = _archive.IngestHistory(messages, eligible, retryContext);
         // Repeated pages create neither new receipts nor extra model work. The existing
         // wake semaphore coalesces adjacent pages; the durable receipt survives shutdown.
         if (report.NewMessages > 0 && eligible.Count > 0) AcademicMessageArchived?.Invoke();

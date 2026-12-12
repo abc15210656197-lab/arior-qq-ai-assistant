@@ -122,9 +122,14 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
 
     /// <summary>Retain selected new group messages for the academic worker in the same transaction.</summary>
     public IngestionReport IngestHistory(IReadOnlyList<SourceMessageEnvelope> envelopes,
-        IReadOnlySet<string>? academicMessageIds)
+        IReadOnlySet<string>? academicMessageIds) => IngestHistory(envelopes, academicMessageIds, null);
+
+    public IngestionReport IngestHistory(IReadOnlyList<SourceMessageEnvelope> envelopes,
+        IReadOnlySet<string>? academicMessageIds, HistoryPageMergeContext? retryContext)
     {
         ArgumentNullException.ThrowIfNull(envelopes);
+        if (retryContext is not null && envelopes.Count != 1)
+            throw new ArgumentException("A page retry must contain one message.", nameof(envelopes));
         if (envelopes.Any(envelope => !SourceNativeIdentity.IsOneBot(envelope.Observation.SourceType) ||
                 !SourceNativeIdentity.IsBackfill(envelope.Observation.SourceType)))
             throw new ArgumentException("History ingestion accepts only authenticated history source envelopes.", nameof(envelopes));
@@ -134,11 +139,12 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                 (envelope.Message.Conversation?.Kind == ConversationKind.Private ||
                     envelope.Message.GroupId.StartsWith("qqdm:", StringComparison.Ordinal)))))
             throw new ArgumentException("Academic history receipts require group messages in the current page.", nameof(academicMessageIds));
-        return IngestCore(envelopes, StorageWriteKind.HistoryBackfill, academicMessageIds: retained);
+        return IngestCore(envelopes, StorageWriteKind.HistoryBackfill, academicMessageIds: retained, retryContext: retryContext);
     }
 
     private IngestionReport IngestCore(IReadOnlyList<SourceMessageEnvelope> envelopes, StorageWriteKind writeKind,
-        bool retainAcademicReceipt = false, IReadOnlySet<string>? academicMessageIds = null)
+        bool retainAcademicReceipt = false, IReadOnlySet<string>? academicMessageIds = null,
+        HistoryPageMergeContext? retryContext = null)
     {
         ArgumentNullException.ThrowIfNull(envelopes);
         if (envelopes.Count > 500) throw new ArgumentException("An ingest transaction cannot exceed 500 messages.", nameof(envelopes));
@@ -164,7 +170,7 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                     var account = ReadBoundAccount();
                     var retentionCutoffs = ReadManualRetentionCutoffsLocked(serialized.Select(item => item.Envelope.Message.GroupId));
                     var conversations = new Dictionary<string, (CanonicalMessage FirstMessage, long LastActivityTicks)>(StringComparer.Ordinal);
-                    var ambiguousSlots = AmbiguousSnowLumaSlots(envelopes);
+                    var mergeContext = retryContext ?? new HistoryPageMergeContext(envelopes);
                     foreach (var entry in serialized)
                     {
                         var envelope = entry.Envelope;
@@ -176,7 +182,7 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                             envelope.Message.ServerTimestampUtc.UtcTicks < cutoff)
                         { skippedByManualRetention++; continue; }
                         if (SourceNativeIdentity.IsSnowLuma(envelope.Observation.SourceType) &&
-                            ResolveSnowLumaTargetLocked(envelope.Message, ambiguousSlots) is { } archived)
+                            ResolveSnowLumaTargetLocked(envelope.Message, mergeContext) is { } archived)
                         {
                             // The same QQ message reached the archive earlier through NapCat. Keep its
                             // identity and original content; record this observation against it.
@@ -207,10 +213,9 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                             // Older archives hashed temporary Image/File URLs as original content.
                             // Compare their decoded core on a hash mismatch without rewriting the
                             // stored hash or replacing the original payload with a later observation.
-                            // A merged message matched on kernel-independent content; its reply ids and
-                            // media handles legitimately differ, so it is not compared attribute by attribute.
                             if (!HasCompatibleIdentity(old, message) ||
-                                (!rebound && previous[0][0] != contentHash && !HasSameOriginalContent(old, message)))
+                                (rebound ? !HasSameMergedContent(old, message) :
+                                    previous[0][0] != contentHash && !HasSameOriginalContent(old, message)))
                             {
                                 retainedUnavailable = CanRetainUnavailableHistoryObservation(old, envelope);
                                 if (!retainedUnavailable)

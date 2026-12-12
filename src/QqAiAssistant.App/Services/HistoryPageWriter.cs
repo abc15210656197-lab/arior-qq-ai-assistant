@@ -1,5 +1,5 @@
 using QqAiAssistant.Contracts.Sources;
-using QqAiAssistant.Core.Storage;
+using QqAiAssistant.Platform.Windows.Storage;
 using QqAiAssistant.Search.Catalog;
 
 namespace QqAiAssistant.App.Services;
@@ -7,7 +7,7 @@ namespace QqAiAssistant.App.Services;
 internal static class HistoryPageWriter
 {
     internal static HistoryPageStoreResult Store(IReadOnlyList<SourceMessageEnvelope> messages,
-        Func<IReadOnlyList<SourceMessageEnvelope>, IngestionReport> ingest,
+        Func<IReadOnlyList<SourceMessageEnvelope>, EncryptedMessageArchive.HistoryPageMergeContext?, IngestionReport> ingest,
         Action<SourceMessageEnvelope> recordConflict, Action<IngestionReport> committed, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
@@ -16,17 +16,19 @@ internal static class HistoryPageWriter
         {
             // IngestHistory is transactional. A conflict rolls this attempt back
             // before the existing per-message preservation path is used.
-            var report = ingest(messages);
+            var report = ingest(messages, null);
             committed(report);
             return new(messages.Count, 0);
         }
         catch (MessageIdentityConflictException) { }
+        token.ThrowIfCancellationRequested();
+        var retryContext = new EncryptedMessageArchive.HistoryPageMergeContext(messages);
         var stored = 0;
         var conflicts = 0;
         foreach (var envelope in messages)
         {
             token.ThrowIfCancellationRequested();
-            try { var report = ingest([envelope]); committed(report); stored++; }
+            try { var report = ingest([envelope], retryContext); committed(report); stored++; }
             catch (MessageIdentityConflictException) { recordConflict(envelope); conflicts++; }
         }
         return new(stored, conflicts);

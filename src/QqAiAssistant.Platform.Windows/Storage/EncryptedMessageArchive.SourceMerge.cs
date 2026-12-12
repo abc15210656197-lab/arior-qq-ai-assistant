@@ -27,18 +27,46 @@ public sealed partial class EncryptedMessageArchive
     private static (string Group, string Sender, long Ticks, string Key) MergeSlot(CanonicalMessage message) =>
         (message.GroupId, message.SenderId, message.ServerTimestampUtc.UtcTicks, MergeKey(message));
 
-    /// <summary>Slots that occur more than once among this batch's SnowLuma messages.</summary>
-    private static HashSet<(string, string, long, string)> AmbiguousSnowLumaSlots(IEnumerable<SourceMessageEnvelope> envelopes) =>
-        envelopes.Where(envelope => SourceNativeIdentity.IsSnowLuma(envelope.Observation.SourceType))
-            .GroupBy(envelope => MergeSlot(envelope.Message)).Where(group => group.Count() > 1)
-            .Select(group => group.Key).ToHashSet();
+    /// <summary>Keep the original page's ambiguity across per-message retries after a transaction rollback.</summary>
+    public sealed class HistoryPageMergeContext
+    {
+        private readonly HashSet<(string, string, long, string)> _ambiguous;
+
+        public HistoryPageMergeContext(IReadOnlyList<SourceMessageEnvelope> page)
+        {
+            ArgumentNullException.ThrowIfNull(page);
+            if (page.Count > 500) throw new ArgumentException("A history page cannot exceed 500 messages.", nameof(page));
+            _ambiguous = page.Where(envelope => SourceNativeIdentity.IsSnowLuma(envelope.Observation.SourceType))
+                .GroupBy(envelope => MergeSlot(envelope.Message)).Where(group => group.Count() > 1)
+                .Select(group => group.Key).ToHashSet();
+        }
+
+        internal bool IsAmbiguous((string, string, long, string) slot) => _ambiguous.Contains(slot);
+    }
+
+    // A recorded alias proves the identity mapping only. Check each observation again,
+    // allowing the kernels to use different reply references and media handles.
+    private static bool HasSameMergedContent(CanonicalMessage stored, CanonicalMessage incoming)
+    {
+        if (stored.SenderId != incoming.SenderId || stored.ServerTimestampUtc != incoming.ServerTimestampUtc ||
+            stored.Elements.Count != incoming.Elements.Count) return false;
+        for (var i = 0; i < stored.Elements.Count; i++)
+        {
+            var first = stored.Elements[i];
+            var second = incoming.Elements[i];
+            if (first.Position != second.Position || first.Kind != second.Kind ||
+                (first.Kind != MessageElementKind.ReplyReference && first.Text != second.Text &&
+                 !IsUnnamedFilePlaceholderPair(first, second))) return false;
+        }
+        return true;
+    }
 
     /// <summary>
     /// The archived message an incoming SnowLuma identity belongs to, or null when it is new
     /// (or already stored under its own identity). Must run inside the ingest transaction.
     /// </summary>
     private CanonicalMessage? ResolveSnowLumaTargetLocked(CanonicalMessage incoming,
-        HashSet<(string, string, long, string)> ambiguousSlots)
+        HistoryPageMergeContext mergeContext)
     {
         if (_connection.Query("SELECT 1 FROM messages WHERE id=?", incoming.MessageId).Count != 0) return null;
         var alias = _connection.Query("SELECT message_id FROM source_message_aliases WHERE alias_id=?", incoming.MessageId);
@@ -48,7 +76,7 @@ public sealed partial class EncryptedMessageArchive
             return aliased.Count == 0 ? null : StoredMessageCodec.Decode(aliased[0][0]!);
         }
         var slot = MergeSlot(incoming);
-        if (ambiguousSlots.Contains(slot)) return null;
+        if (mergeContext.IsAmbiguous(slot)) return null;
         var rows = _connection.Query("SELECT id, payload FROM messages WHERE group_id=? AND sent_ticks=? AND sender_id=? LIMIT ?",
             incoming.GroupId, incoming.ServerTimestampUtc.UtcTicks, incoming.SenderId, MaximumMergeCandidates + 1);
         if (rows.Count > MaximumMergeCandidates) return null;

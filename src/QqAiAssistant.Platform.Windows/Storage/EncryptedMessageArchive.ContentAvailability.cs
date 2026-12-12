@@ -111,9 +111,21 @@ public sealed partial class EncryptedMessageArchive
                 bool changed;
                 try
                 {
-                    var rows = _connection.Query("SELECT payload FROM messages WHERE id=?", message.MessageId);
+                    // The failed transaction rolls back before this callback receives the original
+                    // SnowLuma identity. Only a previously committed alias can identify its stored row.
+                    var alias = SourceNativeIdentity.IsSnowLuma(observation.SourceType)
+                        ? ReadAliasTargetLocked(message.MessageId) : null;
+                    var rows = _connection.Query("SELECT payload FROM messages WHERE id=?", alias ?? message.MessageId);
                     if (rows.Count != 1) throw new MessageIdentityConflictException("The conflicting history message is not in the archive.");
                     var stored = StoredMessageCodec.Decode(rows[0][0]!);
+                    if (alias is not null)
+                    {
+                        if (stored.MessageId != alias ||
+                            SourceNativeIdentity.TryCreate(observation.SourceType, message.GroupId, observation.ExternalId,
+                                message.Conversation?.Kind != ConversationKind.Private) != message.Identity)
+                            throw new MessageIdentityConflictException("The history alias does not match the source observation.");
+                        message = RebindToArchived(envelope, stored).Message;
+                    }
                     if (!HasCompatibleIdentity(stored, message) || stored.SenderId != message.SenderId ||
                         stored.ServerTimestampUtc != message.ServerTimestampUtc)
                         throw new MessageIdentityConflictException("The conflict cannot be safely linked to the archived message.");

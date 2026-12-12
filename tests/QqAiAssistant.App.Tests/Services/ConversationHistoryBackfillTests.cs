@@ -735,16 +735,25 @@ public sealed class ConversationHistoryBackfillTests
         var messages = Enumerable.Range(0, 50).Select(index => Message(Private, index.ToString(), Start.AddMinutes(index))).ToArray();
         var calls = 0;
         var committed = 0;
-        var normal = HistoryPageWriter.Store(messages, batch => { calls++; return new(batch.Count, 0, batch.Count, 0); },
+        var normal = HistoryPageWriter.Store(messages, (batch, context) =>
+            { Assert.Null(context); calls++; return new(batch.Count, 0, batch.Count, 0); },
             _ => throw new InvalidOperationException(), report => committed += report.NewMessages, default);
         Assert.Equal(new HistoryPageStoreResult(50, 0), normal);
         Assert.Equal(1, calls);
         Assert.Equal(50, committed);
         calls = committed = 0;
         var conflicts = 0;
-        var recovered = HistoryPageWriter.Store(messages, batch =>
+        EncryptedMessageArchive.HistoryPageMergeContext? retries = null;
+        var recovered = HistoryPageWriter.Store(messages, (batch, context) =>
         {
             calls++;
+            if (batch.Count > 1) Assert.Null(context);
+            else
+            {
+                Assert.NotNull(context);
+                retries ??= context;
+                Assert.Same(retries, context);
+            }
             if (batch.Count > 1 || ReferenceEquals(batch[0], messages[12])) throw new MessageIdentityConflictException("synthetic conflict");
             return new(1, 0, 1, 0);
         }, _ => conflicts++, report => committed += report.NewMessages, default);
@@ -758,7 +767,7 @@ public sealed class ConversationHistoryBackfillTests
     public void StorageFailureDoesNotFallBackAndConsumeMoreWrites()
     {
         var calls = 0;
-        Assert.Throws<IOException>(() => HistoryPageWriter.Store([Message(Private, "one", Start)], _ =>
+        Assert.Throws<IOException>(() => HistoryPageWriter.Store([Message(Private, "one", Start)], (_, _) =>
         { calls++; throw new IOException("synthetic"); }, _ => throw new InvalidOperationException(), _ => { }, default));
         Assert.Equal(1, calls);
     }
