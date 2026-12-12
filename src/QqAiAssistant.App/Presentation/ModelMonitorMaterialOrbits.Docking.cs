@@ -49,108 +49,114 @@ internal static partial class ModelMonitorMaterialOrbits
 
     private const int Slots = 64;
 
-    // All guides run at exactly one turn per minute. Two travelers therefore
-    // need checking only for their relative phase, including at self-crossings.
-    // A 64-bit set represents the possible phases for one remaining traveler.
-    internal static Dock[]? DockMaterials(Path[] paths, double diameter)
+    // One guide, one clock. A bit in the mask means that a relative phase
+    // clears the other ball during the whole minute, including all crossings.
+    internal static Dock[]? DockMaterials(Path path, int count, double diameter)
     {
-        var count = paths.Length;
         if (count == 0) return [];
-        if (paths[0].HostCount == 1 && paths.All(path => path == paths[0]))
+        if (count == 1) return [new Dock(path, 0.75)];
+        if (path.HostCount == 1)
         {
-            // A lone circle has no crossing, so space it exactly even for counts
-            // that don't divide the phase grid, such as six or seven.
-            if (count > 1 && paths[0].Bounds.Width * Math.Sin(Math.PI / count) < diameter) return null;
-            return paths.Select((path, i) => new Dock(path, 0.75 + i / (double)count)).ToArray();
-        }
-        var masks = new Dictionary<(Path, Path), ulong>();
-        var allowed = new ulong[count, count];
-        var chosen = new int[count];
-        var desired = new int[count];
-        for (var i = 0; i < count; i++)
-        {
-            var groupSize = paths.Count(path => path == paths[i]);
-            var rank = paths.Take(i).Count(path => path == paths[i]);
-            desired[i] = (int)Math.Round(Slots * rank / (double)groupSize);
-            for (var j = 0; j < i; j++)
-            {
-                var pair = (paths[j], paths[i]);
-                if (!masks.TryGetValue(pair, out var mask))
-                    masks[pair] = mask = SafePhases(pair.Item1, pair.Item2, diameter);
-                if (mask == 0) return null;
-                allowed[j, i] = mask;
-            }
+            if (path.Bounds.Width * Math.Sin(Math.PI / count) < diameter) return null;
+            return Enumerable.Range(0, count).Select(i => new Dock(path, 0.75 + i / (double)count)).ToArray();
         }
 
-        // The first phase defines the common time origin. Try even spacing
-        // first, then nearby alternatives, retaining a bounded search on resize.
-        var attempts = 4096;
-        if (!Place(1)) return null;
-        var start = BestStart();
-        return paths.Select((path, index) => new Dock(path, (chosen[index] + start) % Slots / (double)Slots)).ToArray();
+        var safe = SafePhases(path, path, diameter);
+        var slots = SpreadPhases(count, safe);
+        if (slots is null) return null;
+        var start = BestStart(path, slots);
+        return slots.Select(slot => new Dock(path, (slot + start) % Slots / (double)Slots)).ToArray();
+    }
 
-        bool Place(int index)
+    // The first collision-free assignment can leave an entire lobe empty.
+    // Minimize the variance of the gaps (their sum is always one turn).
+    // Cyclic symmetry lets us put the longest gap first and start at slot 0.
+    private static int[]? SpreadPhases(int count, ulong safe)
+    {
+        if (Bits.PopCount(safe) < count - 1) return null;
+        var current = new int[count];
+        int[]? best = null;
+        var bestCost = int.MaxValue;
+        for (var longest = (Slots + count - 1) / count; longest < Slots; longest++)
         {
-            if (index == count) return true;
-            ulong options = ulong.MaxValue;
-            for (var j = 0; j < index; j++)
-                options &= Bits.RotateLeft(allowed[j, index], chosen[j]);
-            while (options != 0 && --attempts >= 0)
-            {
-                var rotated = Bits.RotateRight(options, desired[index]);
-                var forward = Bits.TrailingZeroCount(rotated);
-                var backward = Bits.LeadingZeroCount(rotated) + 1;
-                var slot = (desired[index] + (forward <= backward ? forward : Slots - backward)) % Slots;
-                options &= ~(1UL << slot);
-                chosen[index] = slot;
-                if (Place(index + 1)) return true;
-            }
-            return false;
+            if ((safe & (1UL << longest)) == 0) continue;
+            current[1] = longest;
+            Search(2, safe & Bits.RotateLeft(safe, longest), longest * longest);
         }
+        return best;
 
-        // Prefer an opening frame distributed across the lobes over one
-        // concentrated along the straight connectors between two crossings.
-        int BestStart()
+        void Search(int index, ulong available, int cost)
         {
-            var groups = Enumerable.Range(0, count).GroupBy(i => paths[i])
-                .Where(group => group.Key.HostCount >= 2 && group.Count() >= 2).ToArray();
-            if (groups.Length == 0) return Slots * 3 / 4;
-            var best = 0;
-            var bestScore = -1.0;
-            for (var phase = 0; phase < Slots; phase++)
+            var last = current[index - 1];
+            var remaining = Slots - last;
+            var gaps = count - index + 1;
+            // Equal gaps give a lower bound, even before accounting for crossings.
+            if (cost + remaining * remaining / gaps >= bestCost) return;
+            if (index == count)
             {
-                var score = 0.0;
-                foreach (var group in groups)
-                {
-                    // A bounding box rewards a diagonal queue. Measure the
-                    // area spanned by the travelers in both axes instead.
-                    var points = group.Key.Samples;
-                    var origin = points[(chosen[group.First()] + phase) % Slots * (SampleCount / Slots)];
-                    double xx = 0, yy = 0, xy = 0;
-                    foreach (var i in group)
-                    {
-                        var v = points[(chosen[i] + phase) % Slots * (SampleCount / Slots)] - origin;
-                        xx += v.X * v.X;
-                        yy += v.Y * v.Y;
-                        xy += v.X * v.Y;
-                    }
-                    var bounds = group.Key.Bounds;
-                    score += group.Count() == 2
-                        ? (xx + yy) / (bounds.Width * bounds.Width + bounds.Height * bounds.Height)
-                        : Math.Sqrt(Math.Max(0, xx * yy - xy * xy)) / (bounds.Width * bounds.Height);
-                }
-                if (score <= bestScore) continue;
-                bestScore = score;
-                best = phase;
+                bestCost = cost + remaining * remaining;
+                best ??= new int[count];
+                current.CopyTo(best, 0);
+                return;
             }
-            return best;
+
+            var earliest = Math.Max(last + 1, Slots - (gaps - 1) * current[1]);
+            if (earliest >= Slots) return;
+            var options = available & (ulong.MaxValue << earliest);
+            while (options != 0)
+            {
+                var slot = Bits.TrailingZeroCount(options);
+                var gap = slot - last;
+                if (gap > current[1]) break;
+                current[index] = slot;
+                options &= options - 1;
+                Search(index + 1, options & Bits.RotateLeft(safe, slot), cost + gap * gap);
+            }
         }
     }
 
-    internal static Dock[] WidestDocks(Path[] paths)
+    // Prefer equal occupancy of the two lobes at rest. Within that constraint,
+    // maximize the area covered in both axes to avoid a row on a connector.
+    private static int BestStart(Path path, int[] slots)
     {
-        var docks = new Dock[paths.Length];
-        for (var i = 0; i < paths.Length; i++)
+        var best = 0;
+        var smallestImbalance = int.MaxValue;
+        var bestScore = -1.0;
+        var bounds = path.Bounds;
+        var center = new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2);
+        var points = path.Samples;
+        for (var phase = 0; phase < Slots; phase++)
+        {
+            double x = 0, y = 0, xx = 0, yy = 0, xy = 0;
+            var balance = 0;
+            foreach (var slot in slots)
+            {
+                var v = points[(slot + phase) % Slots * (SampleCount / Slots)] - center;
+                if (path.HostCount == 2) balance += Math.Sign(v.X);
+                x += v.X;
+                y += v.Y;
+                xx += v.X * v.X;
+                yy += v.Y * v.Y;
+                xy += v.X * v.Y;
+            }
+            var imbalance = Math.Abs(balance);
+            xx -= x * x / slots.Length;
+            yy -= y * y / slots.Length;
+            xy -= x * y / slots.Length;
+            var score = slots.Length == 2 ? xx + yy : xx * yy - xy * xy;
+            if (imbalance > smallestImbalance || imbalance == smallestImbalance && score <= bestScore) continue;
+            smallestImbalance = imbalance;
+            bestScore = score;
+            best = phase;
+        }
+        return best;
+    }
+
+    internal static Dock[] WidestDocks(Path path, int count)
+    {
+        var docks = new Dock[count];
+        var points = path.Samples;
+        for (var i = 0; i < count; i++)
         {
             var best = -1.0;
             for (var slot = 0; slot < Slots; slot++)
@@ -159,14 +165,12 @@ internal static partial class ModelMonitorMaterialOrbits
                 for (var j = 0; j < i && nearest > best; j++)
                 {
                     var offset = (slot - (int)(docks[j].Phase * Slots) + Slots) % Slots * (SampleCount / Slots);
-                    var a = paths[j].Samples;
-                    var b = paths[i].Samples;
                     for (var sample = 0; sample < SampleCount && nearest > best; sample++)
-                        nearest = Math.Min(nearest, (a[sample] - b[(sample + offset) % SampleCount]).LengthSquared);
+                        nearest = Math.Min(nearest, (points[sample] - points[(sample + offset) % SampleCount]).LengthSquared);
                 }
                 if (nearest <= best) continue;
                 best = nearest;
-                docks[i] = new Dock(paths[i], slot / (double)Slots);
+                docks[i] = new Dock(path, slot / (double)Slots);
             }
         }
         return docks;

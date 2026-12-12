@@ -289,8 +289,12 @@ public sealed partial class GroupMemoryManagementRenderTests
             {
                 Assert.True(PumpMonitorMotionUntil(() => chat.Text == label && canvas.ActivePlanetNodeCount == 2), chat.Text);
                 canvas.SettleLayoutForTest();
-                var (planet, material) = Positions(docked);
-                Assert.InRange((material - planet).Length, 75, 90);
+                var orbit = canvas.GetMaterialDock(docked)?.Orbit;
+                Assert.NotNull(orbit);
+                Assert.Equal(2, orbit.HostCount);
+                var (_, material) = Positions(docked);
+                Assert.Contains(orbit.Samples, point => (point - material).Length <= orbit.SampleError);
+                Assert.Null(canvas.GetMaterialDock(other));
                 Assert.Equal(otherHome, Positions(other).Material);
             }
         }

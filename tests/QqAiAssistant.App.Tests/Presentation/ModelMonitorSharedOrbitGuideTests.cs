@@ -308,7 +308,7 @@ public sealed partial class GroupMemoryManagementRenderTests
     });
 
     [Fact]
-    public void Shared_route_is_drawn_under_the_moving_material_and_cleared_when_sharing_ends() => host.Run(() =>
+    public void Figure_eight_survives_ownership_changes_until_the_second_center_leaves() => host.Run(() =>
     {
         var canvas = new ModelMonitorCanvas { Width = 1060, Height = 660 };
         var qq = new ModelActivityMaterial(ModelMaterialKind.QqMessages, "QQ消息", "原消息", 1, 1, 100, "");
@@ -355,8 +355,16 @@ public sealed partial class GroupMemoryManagementRenderTests
             canvas.SetOpenDetailTargets([]);
             canvas.UpdateState(state with { Planets = [academic, memory, chat with { PreparingMaterial = null }] });
             canvas.SettleLayoutForTest();
+            Assert.Equal(stopped, canvas.GetSelectionAnchor(selection).Center);
+            canvas.AdvanceMotionFrame(0.03);
+            Assert.NotNull(SharedGuide());
+            Assert.Equal(2, canvas.GetMaterialDock(qq.Kind)?.Orbit.HostCount);
+
+            canvas.UpdateState(state with { Planets = [academic, memory, chat with { IsActive = false, PreparingMaterial = null }] });
+            canvas.SettleLayoutForTest();
             canvas.AdvanceMotionFrame(0.03);
             Assert.Null(SharedGuide());
+            Assert.Equal(1, canvas.GetMaterialDock(qq.Kind)?.Orbit.HostCount);
         }
         finally { window.RootVisual = null; }
 
@@ -366,7 +374,7 @@ public sealed partial class GroupMemoryManagementRenderTests
     [Theory]
     [InlineData(false, 1440, 960)]
     [InlineData(true, 1060, 660)]
-    public void Shared_materials_follow_the_rendered_guide_for_their_exact_hosts(
+    public void All_active_materials_follow_one_guide_even_when_their_owners_differ(
         bool includeChat, double width, double height) => host.Run(() =>
     {
         var canvas = new ModelMonitorCanvas { Width = width, Height = height };
@@ -384,10 +392,8 @@ public sealed partial class GroupMemoryManagementRenderTests
             Planet: planet.Kind, CallId: planet.CallId)).ToArray();
         var materialSelections = Enum.GetValues<ModelMaterialKind>().Select(kind =>
             new MonitorSelection(MonitorSelectionKind.Material, Material: kind)).ToArray();
-        ModelMaterialKind[] common = [ModelMaterialKind.GroupBackground, ModelMaterialKind.QqMessages];
-        (int[] Hosts, ModelMaterialKind[] Materials)[] routes = includeChat
-            ? [([0, 1], [ModelMaterialKind.Rules]), ([1, 2], [ModelMaterialKind.Profile]), ([0, 1, 2], common)]
-            : [([0, 1], [ModelMaterialKind.Rules, .. common])];
+        var hosts = Enumerable.Range(0, planets.Length).Where(i => planets[i].IsActive).ToArray();
+        var materials = planets.SelectMany(p => p.Materials).Select(m => m.Kind).Distinct().ToArray();
 
         using var window = new HwndSource(new HwndSourceParameters("Multiple shared orbit guides", 1800, 1200)
         {
@@ -408,21 +414,16 @@ public sealed partial class GroupMemoryManagementRenderTests
                 Assert.True(guide.IsFrozen);
                 return PathGeometry.CreateFromGeometry(guide).Figures;
             }).Select(MeasureGuide).ToArray();
-            Assert.Equal(routes.Length, guides.Length);
-            var assigned = routes.Select(route =>
+            var guide = Assert.Single(guides);
+            Assert.Equal(planets.Select(p => p.IsActive ? 1 : 0), guide.Windings.Select(winding => Math.Abs(winding)));
+            if (hosts.Length == 2)
+                Assert.Equal(guide.Windings[hosts[0]], -guide.Windings[hosts[1]]);
+            foreach (var i in hosts)
             {
-                var expected = Enumerable.Range(0, planets.Length).Select(i => route.Hosts.Contains(i) ? 1 : 0);
-                var guide = Assert.Single(guides, guide => guide.Windings.Select(winding => Math.Abs(winding)).SequenceEqual(expected));
-                if (route.Hosts.Length == 2)
-                    Assert.Equal(guide.Windings[route.Hosts[0]], -guide.Windings[route.Hosts[1]]);
-                foreach (var i in route.Hosts)
-                {
-                    var (center, radius) = planetAnchors[i];
-                    Vector[] offsets = [new(radius, 0), new(-radius, 0), new(0, radius), new(0, -radius)];
-                    Assert.All(offsets, offset => Assert.Equal(guide.Windings[i], Winding(guide.Points, center + offset)));
-                }
-                return (route.Hosts, route.Materials, guide.Stroke);
-            }).ToArray();
+                var (center, radius) = planetAnchors[i];
+                Vector[] offsets = [new(radius, 0), new(-radius, 0), new(0, radius), new(0, -radius)];
+                Assert.All(offsets, offset => Assert.Equal(guide.Windings[i], Winding(guide.Points, center + offset)));
+            }
 
             if (!SystemParameters.ClientAreaAnimation) return;
 
@@ -432,14 +433,13 @@ public sealed partial class GroupMemoryManagementRenderTests
             var viewport = new Rect(canvas.RenderSize);
             for (var frame = 0; frame <= 120; frame++)
             {
-                foreach (var route in assigned)
-                    foreach (var kind in route.Materials)
-                    {
-                        var (center, _) = canvas.GetSelectionAnchor(materialSelections[(int)kind]);
-                        Assert.True(route.Stroke.FillContains(center), $"{kind} left its rendered guide at sample {frame}.");
-                        if (frame == 1)
-                            Assert.True((center - initial[(int)kind].Center).Length > 0.01, $"{kind} did not advance.");
-                    }
+                foreach (var kind in materials)
+                {
+                    var (center, _) = canvas.GetSelectionAnchor(materialSelections[(int)kind]);
+                    Assert.True(guide.Stroke.FillContains(center), $"{kind} left its rendered guide at sample {frame}.");
+                    if (frame == 1)
+                        Assert.True((center - initial[(int)kind].Center).Length > 0.01, $"{kind} did not advance.");
+                }
 
                 var positions = selections.Select(canvas.GetSelectionAnchor).ToArray();
                 for (var i = planets.Length; i < positions.Length; i++)
@@ -453,12 +453,11 @@ public sealed partial class GroupMemoryManagementRenderTests
                 if (frame < 120) canvas.AdvanceMotionFrame(0.5);
             }
 
-            foreach (var route in assigned.Where(route => route.Hosts.Length == 3))
-                foreach (var kind in route.Materials)
-                {
-                    var (center, _) = canvas.GetSelectionAnchor(materialSelections[(int)kind]);
-                    Assert.InRange((center - initial[(int)kind].Center).Length, 0, 0.001);
-                }
+            foreach (var kind in materials)
+            {
+                var (center, _) = canvas.GetSelectionAnchor(materialSelections[(int)kind]);
+                Assert.InRange((center - initial[(int)kind].Center).Length, 0, 0.001);
+            }
 
             (Point[] Points, int[] Windings, PathGeometry Stroke) MeasureGuide(PathFigure figure)
             {

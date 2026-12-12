@@ -230,16 +230,17 @@ public sealed class ModelMonitorOrbitTests
         Resize(size);
         Update(unshared);
         var original = CurrentBodies();
-        Assert.All(original[..idle.Length], body => Assert.Equal(size.Height * 0.57, body.Center.Y));
+        Assert.All(original[..idle.Length], body => Assert.True(body.Center.Y > size.Height * 0.57));
 
         Update(shared);
         var bodies = CurrentBodies();
-        Assert.Equal(original[idle.Length..], bodies[idle.Length..]);
-        for (var i = 0; i < idle.Length; i++)
-            Assert.True(bodies[i].Center.Y > original[i].Center.Y);
+        Assert.Equal(original, bodies);
 
         var hosts = bodies[idle.Length..];
         var orbit = Assert.IsType<Orbits.Dock>(canvas.GetMaterialDock(qq.Kind)).Orbit;
+        Assert.Equal(2, orbit.HostCount);
+        foreach (var material in left.Materials)
+            Assert.Same(orbit, canvas.GetMaterialDock(material.Kind)?.Orbit);
         foreach (var host in hosts)
         {
             var angle = 0.0;

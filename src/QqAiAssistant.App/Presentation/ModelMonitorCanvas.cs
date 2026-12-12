@@ -47,7 +47,7 @@ public sealed record MonitorCanvasState(
 /// - Wide, organically feathered 9-strand pinched gold filament bundles flowing from Star glow to each active planet
 /// - Concurrent calls retain independent selectable centers and shared material guides
 /// - Flat deep-beige double-ringed Feature Core Planets and zero-tether magnetically docked Material Planets
-/// - Spring-damper physics with Lagrange midpoint equilibrium for shared materials and per-call drag-to-abort
+/// - One orbital guide for all active materials, with independent per-call drag-to-abort
 /// </summary>
 public sealed partial class ModelMonitorCanvas : FrameworkElement
 {
@@ -266,7 +266,6 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         {
             ClearDrawingCaches();
             ReconcileOrbitLayout(state.Planets);
-            _materialOrbitSeconds = 0;
             SyncTargets();
             _orbitIsSettling = HasMovingNodes();
             OrbitLayoutChanged?.Invoke();
@@ -624,8 +623,11 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         var height = Math.Max(1, h - top);
         var span = Math.Min(420, Math.Min(w * 0.48, height * 0.66));
         var baseY = top + height * 0.5 + span * 0.36;
-        var pairY = Math.Min(top + height * 0.40, Math.Max(top + Math.Min(126, height * 0.32), h * 0.57 - 172));
         var pairOffset = Math.Min(w * 0.20, height * 0.65);
+        // Leave room above the lobes for a wide crossing. Flattening the
+        // eight forces travelers to bunch up just to clear the intersection.
+        var headroom = Math.Max(Math.Min(126, height * 0.32), pairOffset * 0.52 + 33);
+        var pairY = Math.Min(top + height * 0.40, Math.Max(top + headroom, h * 0.57 - 172));
         Point[] centers = hosts.Length switch
         {
             0 => [],
@@ -633,32 +635,17 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             2 => [new(w / 2 - pairOffset, pairY), new(w / 2 + pairOffset, pairY)],
             _ => [new((w - span) / 2, baseY), new(w / 2, baseY - span * 0.72), new((w + span) / 2, baseY)]
         };
-        if (centers.Length == 3)
-        {
-            _trefoilPlanets = hosts[..3];
-            if (_readingOrbit is null || _guideLeft != centers[0] || _guideSpan != span)
-            {
-                _guideLeft = centers[0];
-                _guideSpan = span;
-                _readingOrbit = Orbits.Trefoil(_guideLeft, span);
-                _readingOrbitGuide = CreateOrbitGuide([_readingOrbit.GuidePoints]);
-            }
-        }
-        else
-        {
-            _trefoilPlanets = [];
-            _readingOrbit = null;
-            _readingOrbitGuide = null;
-        }
+        _trefoilPlanets = centers.Length == 3 ? hosts[..3] : [];
+        var trefoil = centers.Length != 3 ? null
+            : _displayOrbit is { IsTrefoil: true } && _trefoilLeft == centers[0] && _trefoilSpan == span
+                ? _displayOrbit : Orbits.Trefoil(centers[0], span);
 
         // More than three simultaneous calls share three spatial groups. Keep
         // each call visible, independently selectable and in the byte totals.
-        var clusters = new Dictionary<PlanetNode, int>();
         var clusterSize = (hosts.Length + 2) / 3;
         for (var i = 0; i < hosts.Length; i++)
         {
             var cluster = i % 3;
-            clusters[hosts[i]] = cluster;
             var members = (hosts.Length - 1 - cluster) / 3 + 1;
             var center = centers[cluster];
             if (members > 1)
@@ -669,9 +656,12 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             SetPlanetCenter(hosts[i], center);
         }
 
-        var captured = _materials.Where(m => m.CapturedBy.Count > 0)
-            .OrderByDescending(m => m.CapturedBy.Count).ToArray();
-        var routes = captured.Select(m => m.CapturedBy.Aggregate(0, (mask, host) => mask | (1 << clusters[host]))).ToArray();
+        // Owners drive names, shares and details only. All travelers use the
+        // same guide, in stable material order even when an owner joins/leaves.
+        var captured = _materials.Where(m => m.CapturedBy.Count > 0).ToArray();
+        if (_displayOrbit?.HostCount != centers.Length || _materialTracks is null ||
+            _materials.Where((material, i) => (material.CapturedBy.Count > 0) != _materialTracks[i].HasValue).Any())
+            _materialOrbitSeconds = 0;
         var scale = Math.Min(1, Math.Min(w / 740, height / 388));
         if (hosts.Length > 3)
             scale = Math.Min(scale, span * 0.105 * Math.Sin(Math.PI / clusterSize) / 49);
@@ -711,59 +701,39 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
             var bounds = new Rect(new Point(edge, top + edge),
                 new Point(Math.Max(edge, w - edge), Math.Max(top + edge, h - edge)));
             var bodies = hosts.Select(p => new Orbits.Body(new(p.TargetX, p.TargetY), p.Radius)).ToArray();
-            var paths = new Dictionary<int, Orbits.Path>();
             var margin = maxRadius + gap;
-            foreach (var mask in routes.Distinct())
+            Orbits.Path? path = trefoil;
+            if (centers.Length == 1)
             {
-                var indices = Enumerable.Range(0, centers.Length).Where(i => (mask & (1 << i)) != 0).ToArray();
-                var first = centers[indices[0]];
-                var extent = bodies.Select((body, i) => (body, i)).Where(pair => (mask & (1 << (pair.i % 3))) != 0)
-                    .Max(pair => (pair.body.Center - centers[pair.i % 3]).Length + pair.body.Radius);
-                Orbits.Path? path;
-                if (indices.Length == 1)
-                {
-                    var radius = extent + Math.Max(NearOrbitOffset * scale, margin + scale);
-                    if (compact) radius = Math.Max(radius, span * 0.17);
-                    // Match the nearby lobe's direction. Running the right-hand
-                    // circle against the eight would force unnecessary shrinking.
-                    var reverse = centers.Length == 2 && mask == 2 && routes.Contains(3);
-                    path = new Orbits.Path(first, radius, reverse);
-                }
-                else if (indices.Length == 2)
-                {
-                    var second = centers[indices[1]];
-                    var distance = (second - first).Length;
-                    // Traverse the two diagonals in opposite directions so
-                    // neither follows the trefoil through its central crossings.
-                    if (mask == 6) (first, second) = (second, first);
-                    var radius = Math.Max(extent + margin + scale, distance * 0.26);
-                    if (centers.Length == 2) radius = Math.Min(radius, first.Y - bounds.Top - scale);
-                    path = radius > 0 ? Orbits.FigureEight(first, second, radius, 1.18) : null;
-                    if (compact)
-                        path = Orbits.FigureEight(first, second, distance * 0.26, 1.18);
-                    else if (path is null || !Orbits.FitsDock(path, bounds, margin, bodies))
-                        path = Orbits.FigureEight(first, second, extent + margin + scale, 1);
-                }
-                else path = _readingOrbit;
-                if (!compact && (path is null || !Orbits.FitsDock(path, bounds, margin, bodies)))
-                    return false;
-                paths.Add(mask, path!);
+                var radius = bodies[0].Radius + Math.Max(NearOrbitOffset * scale, margin + scale);
+                path = new Orbits.Path(centers[0], compact ? Math.Max(radius, span * 0.17) : radius);
             }
-
-            var guides = routes.Select(mask => paths[mask]).ToArray();
-            var docks = Orbits.DockMaterials(guides, 2 * maxRadius + gap);
-            if (docks is null)
+            else if (centers.Length == 2)
             {
-                if (!compact) return false;
-                // Keep all the current guides even if the bounded search ran
-                // out of phases. Use the widest available clearance per ball.
-                docks = Orbits.WidestDocks(guides);
+                var first = centers[0];
+                var second = centers[1];
+                var preferred = (second.X - first.X) * 0.26;
+                var minimum = Math.Max(bodies[0].Radius, bodies[1].Radius) + margin + scale;
+                var radius = compact ? preferred : Math.Min(Math.Max(minimum, preferred), first.Y - bounds.Top - scale);
+                path = radius > 0 ? Orbits.FigureEight(first, second, radius, 1.18) : null;
+                if (!compact && (path is null || !Orbits.FitsDock(path, bounds, margin, bodies)))
+                    path = Orbits.FigureEight(first, second, minimum, 1);
+            }
+            if (centers.Length > 0 && (path is null || !compact && !Orbits.FitsDock(path, bounds, margin, bodies)))
+                return false;
+
+            Orbits.Dock[] docks = [];
+            if (path is not null)
+            {
+                var placement = Orbits.DockMaterials(path, captured.Length, 2 * maxRadius + gap);
+                if (placement is null && !compact) return false;
+                docks = placement ?? Orbits.WidestDocks(path, captured.Length);
             }
             var occupied = bodies.Select(body => (body.Center, body.Radius)).ToList();
             // Reserve the entire path rather than only the current position.
             // Half an interval covers every point between the sampled disks.
             const int samples = 128;
-            foreach (var path in paths.Values)
+            if (path is not null)
             {
                 var radius = maxRadius + path.Length / (2 * samples) + path.SampleError;
                 for (var i = 0; i < samples; i++)
@@ -779,7 +749,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                     x = idle.Length == 1 ? w / 2 : w * (0.18 + 0.64 * i / (idle.Length - 1));
                     y = h - planet.Radius - 48 * scale;
                 }
-                else if (centers.Length == 2 && (routes.Contains(3) || w < 500))
+                else if (centers.Length == 2)
                 {
                     y = Math.Max(y, pairY + Math.Max(w * 0.12, 90 * scale) +
                         margin + planet.Radius + 12 * scale);
@@ -803,9 +773,13 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
                 _materialTracks[Array.IndexOf(_materials, captured[i])] = docks[i];
             }
             _hasMovingMaterialTrack = captured.Length > 0;
-            _singleOrbitGuideBounds = paths.Values.Where(path => path.HostCount == 1).Select(path => path.Bounds).ToArray();
-            var pairs = paths.Values.Where(path => path.HostCount == 2).Select(path => path.GuidePoints).ToArray();
-            _sharedOrbitGuide = pairs.Length > 0 ? CreateOrbitGuide(pairs) : null;
+            if (path != _displayOrbit)
+            {
+                _displayOrbit = path;
+                _orbitGuide = path is null ? null : CreateOrbitGuide(path);
+                if (trefoil is not null)
+                    (_trefoilLeft, _trefoilSpan) = (centers[0], span);
+            }
             return true;
 
             bool PlaceFree(Point preferred, double radius, out Point point)
@@ -946,7 +920,7 @@ public sealed partial class ModelMonitorCanvas : FrameworkElement
         DrawStarGlowHorizon(dc, w, timeSec, dpi);
 
         // 4. Dashed orbit guides.
-        DrawMaterialOrbitGuides(dc, activePlanets);
+        DrawMaterialOrbitGuide(dc);
 
         // 5. Gold filament bundles from the star to each active planet
         foreach (var p in activePlanets)

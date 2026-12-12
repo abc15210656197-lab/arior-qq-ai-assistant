@@ -12,13 +12,11 @@ public sealed partial class ModelMonitorCanvas
     private bool _orbitCanvasLoaded;
     private Orbits.Dock?[]? _materialTracks;
     private static readonly Pen SharedOrbitPen = FreezeDashedPen(Color.FromArgb(0xD0, 0xE7, 0xCF, 0x8C), 1.0, 3.5, 4.5);
-    private StreamGeometry? _readingOrbitGuide;
-    private ModelMonitorMaterialOrbits.Path? _readingOrbit;
-    private Point _guideLeft;
+    private Orbits.Path? _displayOrbit;
+    private Geometry? _orbitGuide;
+    private Point _trefoilLeft;
     private PlanetNode[] _trefoilPlanets = [];
-    private double _guideSpan;
-    private StreamGeometry? _sharedOrbitGuide;
-    private Rect[] _singleOrbitGuideBounds = [];
+    private double _trefoilSpan;
     private bool _hasMovingMaterialTrack;
     private bool _detailPaneClosing;
     private double _materialOrbitSeconds;
@@ -103,36 +101,30 @@ public sealed partial class ModelMonitorCanvas
 
     private bool PrepareMaterialOrbits() => _hasMovingMaterialTrack && CanAdvanceMaterialOrbits();
 
-    private static StreamGeometry CreateOrbitGuide(IEnumerable<IReadOnlyList<Point>> paths)
+    private static Geometry CreateOrbitGuide(Orbits.Path path)
     {
+        if (path.HostCount == 1)
+        {
+            var ring = new EllipseGeometry(path.Bounds);
+            ring.Freeze();
+            return ring;
+        }
+        var points = path.GuidePoints;
         var geometry = new StreamGeometry();
         using (var context = geometry.Open())
         {
-            foreach (var points in paths)
-            {
-                context.BeginFigure(points[0], isFilled: false, isClosed: true);
-                for (var i = 1; i < points.Count - 1; i++)
-                    context.LineTo(points[i], isStroked: true, isSmoothJoin: true);
-            }
+            context.BeginFigure(points[0], isFilled: false, isClosed: true);
+            for (var i = 1; i < points.Count - 1; i++)
+                context.LineTo(points[i], isStroked: true, isSmoothJoin: true);
         }
         geometry.Freeze();
         return geometry;
     }
 
-    private void DrawMaterialOrbitGuides(DrawingContext dc, PlanetNode[] activePlanets)
+    private void DrawMaterialOrbitGuide(DrawingContext dc)
     {
-        if (_dragMoved) return;
-        if (_readingOrbitGuide is not null) dc.DrawGeometry(null, SharedOrbitPen, _readingOrbitGuide);
-        if (_sharedOrbitGuide is not null) dc.DrawGeometry(null, SharedOrbitPen, _sharedOrbitGuide);
-        foreach (var planet in activePlanets)
-        {
-            if (_trefoilPlanets.Contains(planet) || _materials.Any(material => material.CapturedBy.Contains(planet))) continue;
-            var radius = planet.Radius + NearOrbitOffset * _orbitScale;
-            dc.DrawEllipse(null, NearOrbitDashedPen, new Point(planet.X, planet.Y), radius, radius);
-        }
-        foreach (var bounds in _singleOrbitGuideBounds)
-            dc.DrawEllipse(null, NearOrbitDashedPen, new Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2),
-                bounds.Width / 2, bounds.Height / 2);
+        if (_dragMoved || _orbitGuide is null) return;
+        dc.DrawGeometry(null, _orbitGuide is EllipseGeometry ? NearOrbitDashedPen : SharedOrbitPen, _orbitGuide);
     }
 
     private void StepMaterialOrbits(double seconds)

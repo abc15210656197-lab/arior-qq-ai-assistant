@@ -45,7 +45,7 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
         Orbits.Body host = new(new Point(500, 300), 47);
         var radius = host.Radius + Orbits.CircleClearance;
         var ring = new Orbits.Path(host.Center, radius);
-        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials(Enumerable.Repeat(ring, count).ToArray(), 62));
+        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials(ring, count, 62));
         Assert.All(tracks, track =>
         {
             Assert.Equal(1, track.Orbit.HostCount);
@@ -79,7 +79,7 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
         var bounds = new Rect(new Point(40, hosts[0].Center.Y - 80), new Point(1080, hosts[1].Center.Y + 80));
         var path = Assert.IsType<Orbits.Path>(Orbits.FigureEight(hosts[0].Center, hosts[1].Center, 78, 1));
         Assert.True(Orbits.FitsDock(path, bounds, 30, hosts));
-        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials(Enumerable.Repeat(path, count).ToArray(), 60));
+        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials(path, count, 60));
         Assert.All(tracks, track => AssertFigureEight(track, hosts));
         Assert.Equal(2, CountVisits(tracks[0], hub));
         AssertSafe(bounds, hosts, tracks, 30);
@@ -100,7 +100,7 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
         var path = Orbits.Trefoil(left, axis);
         var bounds = new Rect(100, 70, 1200, 1100);
         Assert.True(Orbits.FitsDock(path, bounds, 31, hosts));
-        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials(Enumerable.Repeat(path, count).ToArray(), 62));
+        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials(path, count, 62));
         Assert.All(hosts, host => AssertHostInsideLobe(tracks[0], host));
         AssertTrefoilCrossings(path);
         AssertContinuousTrefoil(tracks[0], path);
@@ -108,24 +108,17 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
     }
 
     [Fact]
-    public void Mixed_pairs_and_three_host_materials_share_their_exact_guides_for_a_full_cycle()
+    public void Six_materials_start_three_per_lobe_and_never_leave_half_the_eight_empty()
     {
-        Orbits.Body academic = new(new Point(510, 550), 46);
-        Orbits.Body memory = new(new Point(720, 247.6), 46);
-        Orbits.Body chat = new(new Point(930, 550), 43);
-        Orbits.Body[] hosts = [academic, memory, chat];
-        var trefoil = Orbits.Trefoil(academic.Center, 420);
-        var left = Assert.IsType<Orbits.Path>(Orbits.FigureEight(academic.Center, memory.Center, 92, 1.18));
-        var right = Assert.IsType<Orbits.Path>(Orbits.FigureEight(memory.Center, chat.Center, 92, 1.18));
-        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials([trefoil, trefoil, left, right], 48));
-        Assert.Same(tracks[0].Orbit, tracks[1].Orbit);
-        Assert.NotEqual(tracks[0].Phase, tracks[1].Phase);
-        AssertFigureEight(tracks[2], [academic, memory]);
-        AssertFigureEight(tracks[3], [memory, chat]);
-        Assert.Equal(0, WindingCount(tracks[2], chat.Center));
-        Assert.Equal(0, WindingCount(tracks[3], academic.Center));
-        Assert.All(hosts, host => AssertHostInsideLobe(tracks[0], host));
-        AssertSafe(new Rect(60, 80, 1320, 810), hosts, tracks, 24);
+        Orbits.Body[] hosts = [new(new Point(315, 230), 44), new(new Point(735, 230), 39)];
+        var path = Assert.IsType<Orbits.Path>(Orbits.FigureEight(hosts[0].Center, hosts[1].Center, 93, 1.18));
+        var tracks = Assert.IsType<Orbits.Dock[]>(Orbits.DockMaterials(path, 6, 67));
+        Assert.Equal(3, tracks.Count(track => track.At(0).X < 525));
+        Assert.Equal(3, tracks.Count(track => track.At(0).X > 525));
+        var phases = tracks.Select(track => track.Phase).Order().ToArray();
+        var gaps = phases.Skip(1).Append(1 + phases[0]).Zip(phases, (next, previous) => next - previous);
+        Assert.All(gaps, gap => Assert.InRange(gap, 0.06, 0.27));
+        AssertSafe(new Rect(0, 0, 1050, 600), hosts, tracks, 33.5);
     }
 
     [Fact]
@@ -136,7 +129,7 @@ public sealed class ModelMonitorMaterialOrbitGeometryTests
         Assert.False(Orbits.FitsDock(ring, new Rect(138, 190, 30, 60), 20, [host]));
         Assert.False(Orbits.FitsDock(ring, new Rect(0, 0, 400, 400), 20,
             [host, new Orbits.Body(new Point(80, 300), 20)]));
-        Assert.Null(Orbits.DockMaterials([ring, ring, ring], 145));
+        Assert.Null(Orbits.DockMaterials(ring, 3, 145));
     }
 
 

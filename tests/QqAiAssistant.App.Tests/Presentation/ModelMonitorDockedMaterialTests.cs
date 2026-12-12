@@ -38,6 +38,9 @@ public sealed partial class GroupMemoryManagementRenderTests
             Apply("one", [1, 1, 1, 1, 1, 1, 1], 1);
             Apply("pair", [3, 3, 3, 3, 3, 3, 3], 2);
             Apply("pair-mixed", [3, 1, 3, 3, 1, 2, 0], 2);
+            Apply("pair-disjoint", [1, 1, 1, 2, 1, 2, 0], 2);
+            Apply("pair-preparing", [1, 1, 1, 3, 1, 1, 0], 2);
+            Apply("pair-answering", [3, 3, 3, 3, 1, 3, 0], 2);
             Apply("triple", [7, 7, 7, 7, 7, 7, 7], 3);
             Apply("triple-mixed", [3, 1, 7, 7, 1, 6, 4], 3);
             Apply("two-of-three", [5, 5, 5, 5, 1, 0, 4], 3, idleSlot: 1);
@@ -56,12 +59,22 @@ public sealed partial class GroupMemoryManagementRenderTests
                 canvas.UpdateLayout();
                 Assert.True(canvas.IsMaterialMotionReady, scenario);
                 var shared = RenderedSharedGuides(canvas).ToArray();
+                if (lanes > 1)
+                    Assert.Single(PathGeometry.CreateFromGeometry(Assert.Single(shared)).Figures);
+                else
+                    Assert.Empty(shared);
                 var circles = Drawings(VisualTreeHelper.GetDrawing(canvas))
                     .Where(item => item.Pen?.DashStyle.Dashes is { Count: > 0 })
                     .Select(item => item.Geometry).OfType<EllipseGeometry>().Where(ellipse => ellipse.RadiusX > 0)
                     .ToArray();
                 var bodies = planetSelections.Select(canvas.GetSelectionAnchor).ToArray();
                 CheckFrame();
+                if (scenario is "pair-preparing" or "pair-answering" or "pair-disjoint")
+                {
+                    var opening = items.Take(6).Select(item => canvas.GetMaterialDock(item.Kind)!.Value.At(0)).ToArray();
+                    Assert.Equal(3, opening.Count(point => point.X < width / 2.0));
+                    Assert.Equal(3, opening.Count(point => point.X > width / 2.0));
+                }
                 if (scenario == "pair-mixed")
                 {
                     var a = canvas.GetSelectionAnchor(selections[0]).Center;
@@ -116,9 +129,15 @@ public sealed partial class GroupMemoryManagementRenderTests
                         Assert.True(new Rect(canvas.RenderSize).Contains(new Rect(center.X - radius, center.Y - radius, 2 * radius, 2 * radius)));
                         Assert.DoesNotContain(occupied, other => (center - other.Center).Length < radius + other.Radius);
                         occupied.Add((center, radius));
-                        if (membership[i] == 0) continue;
-                        if ((membership[i] & (membership[i] - 1)) != 0)
-                            Assert.True(shared.Any(guide => guide.StrokeContains(pen, center)), $"{scenario}, shared material {i}");
+                        var dock = canvas.GetMaterialDock(items[i].Kind);
+                        if (membership[i] == 0)
+                        {
+                            Assert.Null(dock);
+                            continue;
+                        }
+                        Assert.Equal(Math.Min(3, lanes), dock?.Orbit.HostCount);
+                        if (lanes > 1)
+                            Assert.True(shared[0].StrokeContains(pen, center), $"{scenario}, active material {i}");
                         else
                             Assert.True(circles.Any(guide => guide.StrokeContains(pen, center)), $"{scenario}, single material {i}");
                     }
