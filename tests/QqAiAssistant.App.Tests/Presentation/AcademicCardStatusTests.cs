@@ -73,6 +73,62 @@ public sealed class AcademicCardStatusTests
     }
 
     [Fact]
+    [Trait("Case", "A-0044")]
+    public void Workshop_card_advances_with_the_clock_without_new_messages()
+    {
+        // One saved registration throughout. The four parallel classes finish together.
+        var day = new DateOnly(2031, 5, 10);
+        var tomorrow = day.AddDays(1);
+        var value = Registration(day.AddDays(-2),
+            Session(day, 10, 11, "松楼101", "测光"), Session(day, 10, 11, "松楼102", "构图"),
+            Session(day, 10, 11, "松楼103", "采音"), Session(day, 10, 11, "松楼104", "剪辑"),
+            Session(tomorrow, 10, 11, "松楼201", "布光"), Session(tomorrow, 15, 16, "松楼202", "调色")) with
+        {
+            Time = new TimeOnly(20, 30),
+            LayeredText = new(null, [], [new("入选结果公布", day.AddDays(-1), new(Source, "周五公布入选结果"))])
+        };
+        AcademicCardStatus At(int date, int hour, int minute = 0, int second = 0) =>
+            AcademicCardStatus.For(value, new DateTimeOffset(2031, 5, date, hour, minute, second, TimeSpan.FromHours(8)));
+
+        Assert.False(At(8, 20, 29, 59).RegistrationClosed);
+        var deadline = At(8, 20, 30);
+        Assert.False(deadline.RegistrationClosed);
+        Assert.Equal("今天 20:30 报名截止", deadline.Chips[0].Text);
+        var closed = At(8, 20, 30, 1);
+        Assert.True(closed.RegistrationClosed);
+        Assert.True(closed.Chips[1].IsPassed);
+        Assert.Equal(Day(day), closed.LeadDate);
+        Assert.Equal("10:00 开始", closed.LeadTime);
+
+        // The result has a date but no time. It stays current for the whole Beijing day.
+        Assert.False(At(9, 23, 59, 59).Chips.Single(chip => chip.KeyDate is not null).IsPassed);
+        Assert.True(At(10, 0).Chips.Single(chip => chip.KeyDate is not null).IsPassed);
+        Assert.Equal("今天 10:00 开始", At(10, 9, 59, 59).Chips[0].Text);
+        Assert.Equal("进行中 10:00–11:00", At(10, 10).Chips[0].Text);
+        Assert.Equal("进行中 10:00–11:00", At(10, 10, 59, 59).Chips[0].Text);
+
+        var afterMorning = At(10, 11);
+        Assert.True(afterMorning.RegistrationClosed);
+        Assert.Equal("明天 05-11", afterMorning.LeadDate);
+        Assert.Equal("10:00 开始", afterMorning.LeadTime);
+        Assert.Equal("明天 10:00 开始", afterMorning.Chips[0].Text);
+        Assert.True(afterMorning.Chips[0].IsHighlight);
+        Assert.Equal(2, afterMorning.Chips.Count(chip => chip.IsPassed));
+
+        Assert.Equal("进行中 10:00–11:00", At(11, 10).Chips[0].Text);
+        Assert.Equal("今天 15:00 开始", At(11, 11).Chips[0].Text);
+        Assert.Equal("进行中 15:00–16:00", At(11, 15).Chips[0].Text);
+        var ended = At(11, 16);
+        Assert.Null(ended.LeadDate);
+        Assert.Null(ended.LeadTime);
+        Assert.Equal(2, ended.Chips.Count);
+        Assert.All(ended.Chips, chip => Assert.True(chip.IsPassed));
+        var overview = AcademicSessionOverview.For(value.Registration)!;
+        Assert.True(overview.StartsCollapsed);
+        Assert.Equal(new[] { 4, 1, 1 }, overview.Slots.Select(slot => slot.Lines.Count));
+    }
+
+    [Fact]
     public void Past_registration_sessions_leave_the_stored_deadline_visible()
     {
         var value = Registration(Saturday.AddDays(-2), Session(Saturday, 11, 12, "新教-202", "上午"));
