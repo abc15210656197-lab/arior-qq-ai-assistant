@@ -20,7 +20,7 @@ public sealed class McpJsonRpcServer
     private static readonly JsonElement EmptyObject = JsonSerializer.SerializeToElement(new { });
     private readonly Func<string, JsonElement, CancellationToken, ValueTask<JsonObject>> _callTool;
     private readonly bool _ariorControl;
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _pending = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<RequestId, CancellationTokenSource> _pending = new();
     private int _legacyState;
 
     public McpJsonRpcServer(ScopedMcpToolService tools) : this((name, arguments, cancellationToken) =>
@@ -64,9 +64,10 @@ public sealed class McpJsonRpcServer
             }
             var method = methodNode.GetString()!;
             var hasId = root.TryGetProperty("id", out var idElement);
+            RequestId requestKey = default;
             if (hasId)
             {
-                if (!ValidId(idElement))
+                if (!TryGetRequestId(idElement, out requestKey))
                 {
                     return Error(null, -32600, "Request ID must be a bounded string or integer.");
                 }
@@ -83,8 +84,8 @@ public sealed class McpJsonRpcServer
                 {
                     Interlocked.CompareExchange(ref _legacyState, 2, 1);
                 }
-                else if (method == "notifications/cancelled" && parameters.TryGetProperty("requestId", out var cancelledId) && ValidId(cancelledId) &&
-                         _pending.TryGetValue(cancelledId.GetRawText(), out var pending))
+                else if (method == "notifications/cancelled" && parameters.TryGetProperty("requestId", out var cancelledId) &&
+                         TryGetRequestId(cancelledId, out var cancelledKey) && _pending.TryGetValue(cancelledKey, out var pending))
                 {
                     // The request may finish and dispose its lifetime between lookup and
                     // cancel. A late cancellation is ignored; a notification never gets a reply.
@@ -155,7 +156,6 @@ public sealed class McpJsonRpcServer
                 return Error(id, -32602, "Tool arguments must be an object.");
             }
             using var requestLifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            var requestKey = idElement.GetRawText();
             if (_pending.Count >= 16 || !_pending.TryAdd(requestKey, requestLifetime))
             {
                 return Error(id, -32000, "Too many in-flight requests or a duplicate active request ID.");
@@ -279,9 +279,24 @@ public sealed class McpJsonRpcServer
         return null;
     }
 
-    private static bool ValidId(JsonElement id) =>
-        (id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out _)) ||
-        (id.ValueKind == JsonValueKind.String && id.GetString()!.Length is > 0 and <= 256 && !id.GetString()!.Any(char.IsControl));
+    // Compare decoded IDs across requests and cancellations while keeping "1" distinct from 1.
+    private readonly record struct RequestId(string? Text, long Number);
+
+    private static bool TryGetRequestId(JsonElement id, out RequestId key)
+    {
+        if (id.ValueKind == JsonValueKind.Number && id.TryGetInt64(out var number))
+        {
+            key = new(null, number);
+            return true;
+        }
+        if (id.ValueKind == JsonValueKind.String && id.GetString() is { Length: > 0 and <= 256 } text && !text.Any(char.IsControl))
+        {
+            key = new(text, 0);
+            return true;
+        }
+        key = default;
+        return false;
+    }
 
     private static bool OnlyProperties(JsonElement value, params string[] names) =>
         value.EnumerateObject().All(property => names.Contains(property.Name, StringComparer.Ordinal));
