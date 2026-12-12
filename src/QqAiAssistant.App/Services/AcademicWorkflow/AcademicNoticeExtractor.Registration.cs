@@ -404,7 +404,7 @@ public sealed partial class AcademicNoticeExtractor
     }
 
     private static readonly Regex RegistrationHeadingBreak = Pattern(@"[^\S\r\n]*[\r\n]+\s*");
-    private static readonly Regex RegistrationIntervalSeparator = Pattern(@"^[\s、,，;/；／|或和及与]+$");
+    private static readonly Regex IntervalListSeparator = Pattern(@"^[\s、,，;/；／|或和及与]+$");
 
     private static string UnwrapRegistrationHeading(string source)
     {
@@ -439,18 +439,22 @@ public sealed partial class AcademicNoticeExtractor
             clocks.Count % 2 != 0 || dates[0].Index > clocks[0].Index) return null;
         var firstEnd = clocks[1].Index + clocks[1].Length;
         var first = verify(quote[..firstEnd]);
-        if (first.Date is null || first.UnrepresentableRange is not null ||
-            first.Time != ParseTime(clocks[0].Value) || first.EndTime != ParseRangeEnd(clocks[0].Value, clocks[1].Value)) return null;
+        if (first.Date is null || first.UnrepresentableRange is not null) return null;
+        // One adjacent date can qualify a whole list, e.g. “明晚8:00-8:30、9:00-9:30”.
+        // The separator check below prevents carrying that period into another instruction.
+        var implicitPeriod = IsClockImmediatelyAfterDate(quote, dates[0], clocks[0])
+            ? ImplicitPeriodOfDate(dates[0].Value) : null;
         var result = new List<ScheduleEvidence>();
         for (var i = 0; i < clocks.Count; i += 2)
         {
             var start = clocks[i];
             var end = clocks[i + 1];
             if (!TimeRange.IsMatch(Separator(start, end)) ||
-                i > 0 && !RegistrationIntervalSeparator.IsMatch(Separator(clocks[i - 1], start))) return null;
-            var from = ParseTime(start.Value);
-            var to = ParseRangeEnd(start.Value, end.Value);
-            if (from is null || to is null || to <= from) return null;
+                i > 0 && !IntervalListSeparator.IsMatch(Separator(clocks[i - 1], start))) return null;
+            var from = ParseTimeWithImplicitPeriod(start.Value, implicitPeriod);
+            var to = ParseRangeEnd(start.Value, end.Value, implicitPeriod);
+            if (from is null || to is null || to <= from ||
+                i == 0 && (first.Time != from || first.EndTime != to)) return null;
             result.Add(first with { Time = from, TimeSource = start.Value, EndTime = to, EndTimeSource = end.Value, Evidence = quote });
         }
         return result.ToArray();
