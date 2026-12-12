@@ -197,7 +197,8 @@ public sealed class OneBotCollectionCoordinator
                 new[] { groupId }, "本页可用消息已处理；返回边界不能证明中间没有缺口。", pagesRead: pages,
                 messagesStored: stored);
             cursor = page.OlderCursor;
-            if (oldest <= start)
+            // An inclusive boundary can span pages with the same QQ timestamp.
+            if (oldest < start)
                 return Finish("已到指定起始时间；QQ 返回的历史仍可能存在缺口。", reachedStart: true);
             if (added == 0 || cursor is null || !cursors.Add(cursor))
                 return Finish("历史游标未前进，已停止补查；已写入消息可继续查询。");

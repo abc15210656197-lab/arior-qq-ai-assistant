@@ -486,7 +486,8 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
                     result.Add(envelope);
                 }
             }
-            if (page.Messages.Min(envelope => envelope.Message.ServerTimestampUtc) <= startUtcInclusive)
+            // Multiple pages can contain messages in the inclusive start second.
+            if (page.Messages.Any(envelope => envelope.Message.ServerTimestampUtc < startUtcInclusive))
             {
                 return new OneBotHistoryRead(result.AsReadOnly(), pageNumber, true, false,
                     "已到指定起始时间；QQ 可用历史仍可能存在缺口。");

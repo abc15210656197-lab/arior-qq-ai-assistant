@@ -33,8 +33,11 @@ public static class OneBotMessageNormalizer
         try
         {
             var groupId = JsonFields.Digits(value, "group_id");
-            if (conversation is not null &&
-                (conversation.Kind != ConversationKind.Group || conversation.PeerId != groupId))
+            // Legacy history can omit message_type. A matching group_id must never
+            // override an explicit private (or otherwise non-group) message type.
+            if ((JsonFields.OptionalText(value, "message_type") is { } type && type != "group") ||
+                (conversation is not null &&
+                    (conversation.Kind != ConversationKind.Group || conversation.PeerId != groupId)))
                 throw new OneBotGatewayException("OneBot returned a message from another conversation.", OneBotGatewayFailure.IdentityMismatch);
             field = SourceValidationField.AccountId;
             if (conversation is not null && JsonFields.OptionalText(value, "self_id") is not null &&
