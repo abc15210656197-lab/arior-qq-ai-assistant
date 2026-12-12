@@ -185,7 +185,13 @@ public sealed partial class EncryptedMessageArchive
         }
     }
 
-    /// <summary>Newest page, returned chronologically. Cursor IDs are opaque and must belong to the same conversation.</summary>
+    // Match the message_scope index lexicographically. Expanding these ranges with
+    // OR makes SQLite scan from the edge of the conversation on every page.
+    internal const string ConversationCountFromSql =
+        "SELECT count(*) FROM messages WHERE group_id=? AND (sent_ticks,id)>=(?,?)";
+    internal const string OlderConversationPageSql =
+        "FROM messages WHERE group_id=? AND (sent_ticks,id)<(?,?) ORDER BY sent_ticks DESC,id DESC LIMIT ?";
+
     /// <summary>
     /// Archived messages of one conversation from <paramref name="oldestMessageId"/> (inclusive) to the newest,
     /// in the inbox order (sent_ticks, id). Null when that message is not in the conversation.
@@ -202,12 +208,12 @@ public sealed partial class EncryptedMessageArchive
             var cursor = _connection.Query("SELECT sent_ticks FROM messages WHERE group_id=? AND id=?", scopeKey, oldestMessageId);
             if (cursor.Count != 1) return null;
             var ticks = ParseLong(cursor[0][0]!);
-            var rows = _connection.Query("SELECT count(*) FROM messages WHERE group_id=? AND (sent_ticks>? OR (sent_ticks=? AND id>=?))",
-                scopeKey, ticks, ticks, oldestMessageId);
+            var rows = _connection.Query(ConversationCountFromSql, scopeKey, ticks, oldestMessageId);
             return ParseLong(rows[0][0]!);
         }
     }
 
+    /// <summary>Newest page, returned chronologically. Cursor IDs are opaque and must belong to the same conversation.</summary>
     public ArchiveConversationPage GetConversationPage(string scopeKey, string? beforeMessageId = null, int count = 100)
     {
         if (count is < 1 or > MaximumConversationPage) throw new ArgumentOutOfRangeException(nameof(count));
@@ -219,22 +225,23 @@ public sealed partial class EncryptedMessageArchive
             ThrowIfDisposed();
             EnsureScopeBelongsToAccount(scopeKey);
             var parameters = new List<object?> { scopeKey };
-            var where = "group_id=?";
+            var pageSql = "FROM messages WHERE group_id=? ORDER BY sent_ticks DESC,id DESC LIMIT ?";
             if (beforeMessageId is not null)
             {
                 var cursor = _connection.Query("SELECT sent_ticks FROM messages WHERE group_id=? AND id=?", scopeKey, beforeMessageId);
                 if (cursor.Count != 1) throw new ArgumentException("Message cursor does not belong to this conversation.", nameof(beforeMessageId));
-                where += " AND (sent_ticks<? OR (sent_ticks=? AND id<?))";
-                parameters.Add(ParseLong(cursor[0][0]!));
+                pageSql = OlderConversationPageSql;
                 parameters.Add(ParseLong(cursor[0][0]!));
                 parameters.Add(beforeMessageId);
             }
             parameters.Add(count + 1);
-            var metadata = _connection.Query($"SELECT id,length(CAST(payload AS BLOB)) FROM messages WHERE {where} ORDER BY sent_ticks DESC,id DESC LIMIT ?", parameters.ToArray());
-            if (metadata.Sum(row => ParseLong(row[1]!)) > MaximumFullReadPayloadBytes) throw new FullScopeReadLimitException();
-            var rows = _connection.Query($"SELECT payload FROM messages WHERE {where} ORDER BY sent_ticks DESC,id DESC LIMIT ?", parameters.ToArray());
-            var hasOlder = rows.Count > count;
-            var result = rows.Take(count).Select(row => StoredMessageCodec.Decode(row[0]!)).Reverse().ToArray();
+            // The extra row only signals another page. Never charge or fetch its payload here.
+            var metadata = _connection.Query("SELECT octet_length(payload) " + pageSql, parameters.ToArray());
+            if (metadata.Take(count).Sum(row => ParseLong(row[0]!)) > MaximumFullReadPayloadBytes) throw new FullScopeReadLimitException();
+            parameters[^1] = count;
+            var rows = _connection.Query("SELECT payload " + pageSql, parameters.ToArray());
+            var hasOlder = metadata.Count > count && rows.Count == count;
+            var result = rows.Select(row => StoredMessageCodec.Decode(row[0]!)).Reverse().ToArray();
             if (result.Any(message => message.GroupId != scopeKey)) throw new InvalidDataException("Archive payload does not match its conversation index.");
             return new ArchiveConversationPage(ResolveMentionDisplayNamesLocked(result), hasOlder ? result[0].MessageId : null);
         }

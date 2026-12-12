@@ -369,6 +369,44 @@ public sealed class ConversationArchiveTests
     }
 
     [Fact]
+    public void InboxPagingAfterReopenSeeksFromCursorAcrossTimestampTies()
+    {
+        using var directory = new TestDirectory();
+        var group = new ConversationRef(Account, ConversationKind.Group, Peer);
+        var timeline = Enumerable.Range(0, 12)
+            .Select(index => Envelope(group, $"page{index}", at: Start.AddSeconds(index / 3))).ToArray();
+        var ordered = timeline.Select(item => item.Message).OrderBy(item => item.ServerTimestampUtc)
+            .ThenBy(item => item.MessageId, StringComparer.Ordinal).Select(item => item.MessageId).ToArray();
+        using (var archive = directory.Open())
+        {
+            archive.BindAccount(Account);
+            archive.Ingest(timeline);
+            _ = archive.GetConversations(); // Also exercise the optional directory index.
+            Assert.Equal(ordered[8], archive.GetConversationPage(group.ScopeKey, count: 4).OlderCursor);
+        }
+
+        using var reopened = directory.Open();
+        var page = reopened.GetConversationPage(group.ScopeKey, ordered[8], 4);
+        Assert.Equal(ordered[4..8], page.Messages.Select(message => message.MessageId));
+        Assert.Equal(ordered[4], page.OlderCursor);
+        Assert.Equal(8L, reopened.CountConversationMessagesFrom(group.ScopeKey, ordered[4]));
+        Assert.Null(reopened.GetConversationPage(group.ScopeKey, page.OlderCursor, 4).OlderCursor);
+
+        using var connection = directory.Connection();
+        // A group-only seek walks every newer page again. Check the production SQL
+        // on the pinned SQLite build without a timing threshold.
+        foreach (var projection in new[] { "octet_length(payload)", "payload" })
+        {
+            var plan = connection.Query($"EXPLAIN QUERY PLAN SELECT {projection} " + EncryptedMessageArchive.OlderConversationPageSql,
+                group.ScopeKey, Start.AddSeconds(2).UtcTicks, ordered[8], 4);
+            Assert.Contains("(sent_ticks,id)<", Assert.Single(plan)[3]);
+        }
+        var countPlan = connection.Query("EXPLAIN QUERY PLAN " + EncryptedMessageArchive.ConversationCountFromSql,
+            group.ScopeKey, Start.AddSeconds(1).UtcTicks, ordered[4]);
+        Assert.Contains("sent_ticks", Assert.Single(countPlan)[3]);
+    }
+
+    [Fact]
     public void ExactInboxContextReadsNearestNeighborsWithAnOpaqueOlderCursor()
     {
         using var directory = new TestDirectory();
@@ -437,6 +475,13 @@ public sealed class ConversationArchiveTests
         using (var connection = directory.Connection())
             connection.Execute("INSERT INTO messages VALUES('byte-limit',?,?,?,zeroblob(?),'x','synthetic')", group.ScopeKey, Peer, Start.UtcTicks, EncryptedMessageArchive.MaximumFullReadPayloadBytes + 1);
         Assert.Throws<FullScopeReadLimitException>(() => archive.GetConversationPage(group.ScopeKey));
+
+        var recent = Envelope(group, "recent", at: Start.AddSeconds(1));
+        archive.Ingest([recent]);
+        var page = archive.GetConversationPage(group.ScopeKey, count: 1);
+        Assert.Equal(recent.Message.MessageId, Assert.Single(page.Messages).MessageId);
+        Assert.Equal(recent.Message.MessageId, page.OlderCursor);
+        Assert.Throws<FullScopeReadLimitException>(() => archive.GetConversationPage(group.ScopeKey, page.OlderCursor, 1));
     }
 
     [Fact]
