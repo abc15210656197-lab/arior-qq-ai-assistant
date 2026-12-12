@@ -238,6 +238,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             hasMaterialTools: availableMaterials is not null, streaming: progress is not null, cancellationToken, out var effectiveToken);
         var effectiveProgress = ModelActivityHub.CombineProgress(progress, activity);
         AiCompletion rawOutput;
+        AiTokenUsage? recordedUsage = null;
+        void RecordUsage(AiTokenUsage? usage) => recordedUsage = usage;
         try
         {
             using var scopedMaterials = IsFullReadExtraction(request)
@@ -259,9 +261,9 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                             if (fullAudit is not null)
                                 audit = TokenAuditEvents.ForContinuation(fullAudit, bytes, prompt.Length);
                             activity?.SwitchToContinuation(bytes);
-                        }, onBatchDispatch: request.OnFullReadBatchDispatched),
+                        }, onBatchDispatch: request.OnFullReadBatchDispatched, onUsage: RecordUsage),
                     () => CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
-                        effectiveProgress, effectiveToken, request.OnFullReadBatchDispatched),
+                        effectiveProgress, effectiveToken, request.OnFullReadBatchDispatched, RecordUsage),
                     () =>
                     {
                         audit = fullAudit;
@@ -272,25 +274,26 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
             else
             {
                 rawOutput = await CompleteViaExecAsync(executable.Path, work, turn, visualInputs?.Paths, materials,
-                    effectiveProgress, effectiveToken, request.OnFullReadBatchDispatched).ConfigureAwait(false);
+                    effectiveProgress, effectiveToken, request.OnFullReadBatchDispatched, RecordUsage).ConfigureAwait(false);
             }
+            effectiveToken.ThrowIfCancellationRequested();
             RecordLoginVerified(executable.Path);
         }
         catch (OperationCanceledException) when (effectiveToken.IsCancellationRequested)
         {
-            activity?.CompleteCancelled();
+            activity?.CompleteCancelled(recordedUsage);
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
-                    DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Cancelled, DiagnosticFailure.Cancelled, stopwatch.ElapsedMilliseconds, recordedUsage);
             throw;
         }
         catch (LocalAiException error) when (error.Code == "authentication_failed")
         {
             InvalidateLoginCache();
-            activity?.CompleteFailed(error);
+            activity?.CompleteFailed(error, recordedUsage);
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
-                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, recordedUsage);
             throw;
         }
         catch (ExecProviderFailureException error)
@@ -314,10 +317,10 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         }
         catch (Exception error)
         {
-            activity?.CompleteFailed(error);
+            activity?.CompleteFailed(error, recordedUsage);
             if (audit is not null)
                 TokenAuditEvents.Record(TokenAuditProvider.CodexCli, audit, turn.ModelId, turn.Effort,
-                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, null);
+                    DiagnosticOutcome.Failed, DiagnosticEvents.ForAskAi(error), stopwatch.ElapsedMilliseconds, recordedUsage);
             throw;
         }
         if (turn.AppendSessionKey is not null && request.AppendSession is { } appendSession &&
@@ -365,24 +368,24 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
 
     private static async Task<AiCompletion> CompleteViaExecAsync(string executablePath, string work, PreparedTurn turn,
         IReadOnlyList<string>? imagePaths, CodexCliMaterialTools? materials, IProgress<AiStreamingProgress>? progress,
-        CancellationToken cancellationToken, Action? onBatchDispatch)
+        CancellationToken cancellationToken, Action? onBatchDispatch, Action<AiTokenUsage?> onUsage)
     {
         string? schemaPath = null;
-        if (turn.OutputSchema is { JsonObjectOnly: false } schemaSpec)
-        {
-            CliProxyRuntimePolicy.AssertManagedPath(ManagedTemp);
-            Directory.CreateDirectory(ManagedTemp);
-            schemaPath = Path.Combine(ManagedTemp, "codex-schema-" + Guid.NewGuid().ToString("N") + ".json");
-            await File.WriteAllTextAsync(schemaPath, schemaSpec.SchemaJson, Utf8, cancellationToken).ConfigureAwait(false);
-        }
         try
         {
+            if (turn.OutputSchema is { JsonObjectOnly: false } schemaSpec)
+            {
+                CliProxyRuntimePolicy.AssertManagedPath(ManagedTemp);
+                Directory.CreateDirectory(ManagedTemp);
+                schemaPath = Path.Combine(ManagedTemp, "codex-schema-" + Guid.NewGuid().ToString("N") + ".json");
+                await File.WriteAllTextAsync(schemaPath, schemaSpec.SchemaJson, Utf8, cancellationToken).ConfigureAwait(false);
+            }
             var start = CreateProcessInfo(executablePath, work,
                 BuildTurnArguments(turn.Effort, turn.ModelId, turn.DetailedAnswer, imagePaths, turn.EnablePublicWeb,
                     materials?.Url, schemaPath, turn.Context.ConfiguredWindow));
             if (materials is not null) start.Environment[MaterialTokenVariable] = materials.BearerToken;
             var result = await RunAsync(start, turn.Prompt, (reader, token) => ReadTurnAsync(reader, token, progress, turn.EnablePublicWeb,
-                    allowMaterialTools: materials is not null),
+                    allowMaterialTools: materials is not null, onUsage: onUsage),
                 TurnTimeout, captureStatus: false,
                 cancellationToken, onBatchDispatch).ConfigureAwait(false);
             if (result.ExitCode != 0) throw new ExecProviderFailureException(result.Output?.Usage);
@@ -1162,9 +1165,10 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
     }
 
     internal static async Task<AiCompletion> ReadTurnAsync(TextReader reader, CancellationToken token,
-        IProgress<AiStreamingProgress>? progress = null, bool enablePublicWeb = false, bool allowMaterialTools = false)
+        IProgress<AiStreamingProgress>? progress = null, bool enablePublicWeb = false, bool allowMaterialTools = false,
+        Action<AiTokenUsage?>? onUsage = null)
     {
-        var parser = new TurnEvents(progress, enablePublicWeb, allowMaterialTools);
+        var parser = new TurnEvents(progress, enablePublicWeb, allowMaterialTools, onUsage);
         var line = new StringBuilder();
         var buffer = new char[4096];
         var total = 0;
@@ -1192,7 +1196,8 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
         return parser.Complete();
     }
 
-    private sealed class TurnEvents(IProgress<AiStreamingProgress>? progress, bool enablePublicWeb, bool allowMaterialTools = false)
+    private sealed class TurnEvents(IProgress<AiStreamingProgress>? progress, bool enablePublicWeb,
+        bool allowMaterialTools, Action<AiTokenUsage?>? onUsage)
     {
         private const int MaximumWebSources = 24;
         private const string MaterialStage = "正在读取图片和文件";
@@ -1267,6 +1272,7 @@ public sealed class CodexCliAiClient : IStreamingLocalAiClient, ILocalAiRequestI
                         break;
                     case "turn.completed" when _started:
                         _usage = ReadUsage(value, out _invalidUsage);
+                        onUsage?.Invoke(_usage);
                         _finished = true;
                         break;
                     case "error":

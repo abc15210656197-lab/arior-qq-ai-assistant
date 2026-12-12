@@ -96,7 +96,8 @@ internal sealed class CodexCliAppServerPool
     internal async Task<AiCompletion> CompleteTurnAsync(string executablePath, string workDirectory,
         CodexCliAiClient.PreparedTurn turn, IReadOnlyList<string>? imagePaths,
         IProgress<AiStreamingProgress>? progress, CancellationToken cancellationToken,
-        Action<string>? onContinuationDispatch = null, Action? onBatchDispatch = null)
+        Action<string>? onContinuationDispatch = null, Action? onBatchDispatch = null,
+        Action<AiTokenUsage?>? onUsage = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsTemporarilyDisabled)
@@ -107,7 +108,7 @@ internal sealed class CodexCliAppServerPool
         {
             await EnsureConnectedAsync(executablePath, workDirectory, cancellationToken).ConfigureAwait(false);
             return await CompleteConnectedTurnAsync(workDirectory, turn, imagePaths, progress, cancellationToken,
-                onContinuationDispatch, onBatchDispatch).ConfigureAwait(false);
+                onContinuationDispatch, onBatchDispatch, onUsage).ConfigureAwait(false);
         }
         catch (AppServerTransportException)
         {
@@ -124,7 +125,7 @@ internal sealed class CodexCliAppServerPool
     private async Task<AiCompletion> CompleteConnectedTurnAsync(string workDirectory,
         CodexCliAiClient.PreparedTurn turn, IReadOnlyList<string>? imagePaths,
         IProgress<AiStreamingProgress>? progress, CancellationToken cancellationToken,
-        Action<string>? onContinuationDispatch, Action? onBatchDispatch)
+        Action<string>? onContinuationDispatch, Action? onBatchDispatch, Action<AiTokenUsage?>? onUsage)
     {
         var process = _process ?? throw new AppServerTransportException("Codex app-server is not connected.");
         var lane = new ThreadLaneKey(turn.ModelId, turn.DetailedAnswer, turn.Context.ConfiguredWindow);
@@ -132,9 +133,9 @@ internal sealed class CodexCliAppServerPool
         var threadId = turn.AppendSessionKey is { Length: > 0 } sessionKey && !string.IsNullOrEmpty(turn.ContinuationPrompt)
             ? TryTakeSessionThread(sessionKey, lane, process) : null;
         var useContinuation = threadId is not null;
-        threadId ??= await StartThreadAsync(workDirectory, lane, cancellationToken).ConfigureAwait(false);
+        threadId ??= await StartThreadAsync(process, workDirectory, lane, cancellationToken).ConfigureAwait(false);
 
-        var session = new TurnSession(progress);
+        var session = new TurnSession(progress, awaitTurnId: useContinuation);
         if (!_activeTurns.TryAdd(threadId, session))
         {
             throw new AppServerTransportException("Duplicate active turn on pooled thread.");
@@ -145,16 +146,16 @@ internal sealed class CodexCliAppServerPool
         var promptToSend = useContinuation ? turn.ContinuationPrompt! : turn.Prompt;
         void OnTurnWriteStarting()
         {
-            session.MarkTurnWriteStarted();
             onBatchDispatch?.Invoke();
             if (useContinuation) onContinuationDispatch?.Invoke(promptToSend);
+            session.MarkTurnWriteStarted();
         }
         lock (_stateGate) session.SetAccountReset(_accountResetUtc);
         try
         {
             try
             {
-                turnId = await StartTurnAsync(threadId, promptToSend, turn.Effort, imagePaths, outputSchema,
+                turnId = await StartTurnAsync(process, threadId, promptToSend, turn.Effort, imagePaths, outputSchema,
                     OnTurnWriteStarting, cancellationToken)
                     .ConfigureAwait(false);
             }
@@ -163,11 +164,12 @@ internal sealed class CodexCliAppServerPool
                 session.TryResetAfterSchemaRejection(error))
             {
                 // Invalid params rejected the start itself, before any turn was reported.
-                turnId = await StartTurnAsync(threadId, promptToSend, turn.Effort, imagePaths, null,
+                turnId = await StartTurnAsync(process, threadId, promptToSend, turn.Effort, imagePaths, null,
                     OnTurnWriteStarting, cancellationToken)
                     .ConfigureAwait(false);
             }
 
+            session.ConfirmTurn(turnId);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(CodexCliAiClient.TurnTimeout);
             AiCompletion completion;
@@ -177,15 +179,10 @@ internal sealed class CodexCliAppServerPool
             }
             catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && timeout.IsCancellationRequested)
             {
-                await InterruptTurnBestEffortAsync(threadId, turnId).ConfigureAwait(false);
                 throw CodexCliAiClient.Error("timeout");
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                await InterruptTurnBestEffortAsync(threadId, turnId).ConfigureAwait(false);
-                throw;
-            }
 
+            cancellationToken.ThrowIfCancellationRequested();
             completed = true;
             return completion;
         }
@@ -197,7 +194,10 @@ internal sealed class CodexCliAppServerPool
         }
         finally
         {
+            if (!completed && !session.HasTerminalEvent)
+                await InterruptTurnBestEffortAsync(process, threadId, turnId ?? session.StartedTurnId).ConfigureAwait(false);
             _activeTurns.TryRemove(threadId, out _);
+            onUsage?.Invoke(session.ReportedUsage);
             // Publish a reusable thread only after its previous turn has left the active registry.
             if (!completed || !turn.KeepSessionThreadAlive || turn.AppendSessionKey is not { Length: > 0 } parkKey ||
                 !ParkSessionThread(parkKey, lane, threadId, process, cancellationToken))
@@ -373,7 +373,7 @@ internal sealed class CodexCliAppServerPool
             string.Equals(_workDirectory, workDirectory, StringComparison.OrdinalIgnoreCase);
     }
 
-    private async Task<string> StartThreadAsync(string workDirectory, ThreadLaneKey lane,
+    private async Task<string> StartThreadAsync(Process process, string workDirectory, ThreadLaneKey lane,
         CancellationToken cancellationToken)
     {
         var parameters = BuildThreadStartParameters(workDirectory, lane.ModelId, lane.DetailedAnswer,
@@ -383,7 +383,7 @@ internal sealed class CodexCliAppServerPool
         JsonElement result;
         try
         {
-            result = await SendRpcAsync("thread/start", parameters, rpcTimeout.Token).ConfigureAwait(false);
+            result = await SendRpcAsync("thread/start", parameters, rpcTimeout.Token, expectedProcess: process).ConfigureAwait(false);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
@@ -396,7 +396,7 @@ internal sealed class CodexCliAppServerPool
         if (!IsConfirmedEphemeralThread(thread))
         {
             // A server that ignored the requested flag must never receive the prompt on this thread.
-            await DeleteLegacyThreadBestEffortAsync(threadId, CleanupRpcTimeout).ConfigureAwait(false);
+            await DeleteLegacyThreadBestEffortAsync(threadId, CleanupRpcTimeout, process).ConfigureAwait(false);
             throw new AppServerTransportException("Codex app-server did not confirm an ephemeral thread.");
         }
         return threadId;
@@ -431,7 +431,7 @@ internal sealed class CodexCliAppServerPool
         return parameters;
     }
 
-    private async Task<string?> StartTurnAsync(string threadId, string prompt, string effort,
+    private async Task<string> StartTurnAsync(Process process, string threadId, string prompt, string effort,
         IReadOnlyList<string>? imagePaths, JsonElement? outputSchema, Action onWriteStarting,
         CancellationToken cancellationToken)
     {
@@ -457,7 +457,7 @@ internal sealed class CodexCliAppServerPool
         JsonElement result;
         try
         {
-            result = await SendRpcAsync("turn/start", parameters, rpcTimeout.Token, onWriteStarting).ConfigureAwait(false);
+            result = await SendRpcAsync("turn/start", parameters, rpcTimeout.Token, onWriteStarting, process).ConfigureAwait(false);
         }
         catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
         {
@@ -467,9 +467,9 @@ internal sealed class CodexCliAppServerPool
         if (result.ValueKind == JsonValueKind.Object && result.TryGetProperty("turn", out var turn) &&
             turn.ValueKind == JsonValueKind.Object &&
             turn.TryGetProperty("id", out var idElement) &&
-            idElement.ValueKind == JsonValueKind.String)
-            return idElement.GetString();
-        return null;
+            idElement.ValueKind == JsonValueKind.String && idElement.GetString() is { Length: > 0 } turnId)
+            return turnId;
+        throw new AppServerTransportException("turn/start returned no turn.id.");
     }
 
     internal static bool IsOutputSchemaRejection(string? message)
@@ -485,13 +485,14 @@ internal sealed class CodexCliAppServerPool
                  message.Contains("unknown", StringComparison.OrdinalIgnoreCase)));
     }
 
-    private async Task InterruptTurnBestEffortAsync(string threadId, string? turnId)
+    private async Task InterruptTurnBestEffortAsync(Process process, string threadId, string? turnId)
     {
         if (string.IsNullOrWhiteSpace(turnId)) return;
         try
         {
             using var timeout = new CancellationTokenSource(CleanupRpcTimeout);
-            await SendRpcAsync("turn/interrupt", new { threadId, turnId }, timeout.Token).ConfigureAwait(false);
+            await SendRpcAsync("turn/interrupt", new { threadId, turnId }, timeout.Token, expectedProcess: process)
+                .ConfigureAwait(false);
         }
         catch { }
     }
@@ -628,9 +629,19 @@ internal sealed class CodexCliAppServerPool
                     throw new AppServerTransportException("Codex app-server process has changed.");
                 stdin = _stdin ?? throw new AppServerTransportException("Codex app-server stdin is not open.");
             }
-            cancellationToken.ThrowIfCancellationRequested();
-            // A failed write or flush can already have delivered the request to app-server.
-            onWriteStarting?.Invoke();
+            await WriteRpcLineAsync(stdin, jsonLine, cancellationToken, onWriteStarting).ConfigureAwait(false);
+        }
+        finally { _writeGate.Release(); }
+    }
+
+    internal static async Task WriteRpcLineAsync(StreamWriter stdin, string jsonLine, CancellationToken cancellationToken,
+        Action? onWriteStarting)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        // Scope checks can throw InvalidOperationException. Only a failed pipe write should disable the pool.
+        onWriteStarting?.Invoke();
+        try
+        {
             await stdin.WriteLineAsync(jsonLine.AsMemory(), cancellationToken).ConfigureAwait(false);
             await stdin.FlushAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -638,7 +649,6 @@ internal sealed class CodexCliAppServerPool
         {
             throw new AppServerTransportException("Failed to write to codex app-server.", error);
         }
-        finally { _writeGate.Release(); }
     }
 
     private async Task ReadStdoutLoopAsync(Process process, StreamReader reader)
@@ -878,12 +888,12 @@ internal sealed class CodexCliAppServerPool
         SaveOrphanRegistry(_orphanRegistryPath, []);
     }
 
-    private async Task DeleteLegacyThreadBestEffortAsync(string threadId, TimeSpan timeout)
+    private async Task DeleteLegacyThreadBestEffortAsync(string threadId, TimeSpan timeout, Process? process = null)
     {
         try
         {
             using var deadline = new CancellationTokenSource(timeout);
-            await SendRpcAsync("thread/delete", new { threadId }, deadline.Token).ConfigureAwait(false);
+            await SendRpcAsync("thread/delete", new { threadId }, deadline.Token, expectedProcess: process).ConfigureAwait(false);
         }
         catch { }
     }
@@ -1066,7 +1076,7 @@ internal sealed class CodexCliAppServerPool
     /// Enforces the exact same tool/item security policy, token usage parsing, and error classification as
     /// <see cref="CodexCliAiClient"/>'s <c>exec --json</c> parser.
     /// </summary>
-    internal sealed class TurnSession(IProgress<AiStreamingProgress>? progress)
+    internal sealed class TurnSession(IProgress<AiStreamingProgress>? progress, bool awaitTurnId = false)
     {
         private readonly Lock _gate = new();
         private readonly TaskCompletionSource<AiCompletion> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1080,6 +1090,39 @@ internal sealed class CodexCliAppServerPool
         private long _receivedEventChars;
         private bool _turnWriteStarted;
         private bool _settled;
+        private bool _hasTerminalEvent;
+        private string? _turnId;
+        private Queue<(string Method, JsonElement Parameters)>? _earlyEvents = awaitTurnId ? new() : null;
+        private AppServerTransportException? _earlyTransportFailure;
+
+        internal string? StartedTurnId { get { lock (_gate) return _turnId; } }
+        internal bool HasTerminalEvent { get { lock (_gate) return _hasTerminalEvent; } }
+        internal AiTokenUsage? ReportedUsage { get { lock (_gate) return _invalidUsage ? null : _usage; } }
+
+        // The stdout reader can receive notifications before the turn/start continuation runs.
+        // For a reused thread, wait for the RPC's turn ID before publishing any text or usage.
+        internal void ConfirmTurn(string turnId)
+        {
+            lock (_gate) _turnId = turnId;
+            while (true)
+            {
+                (string Method, JsonElement Parameters) next;
+                lock (_gate)
+                {
+                    if (_settled || _earlyEvents is null || !_earlyEvents.TryDequeue(out next))
+                    {
+                        _earlyEvents = null;
+                        if (!_settled && _earlyTransportFailure is { } failure)
+                        {
+                            _settled = true;
+                            _completion.TrySetException(failure);
+                        }
+                        return;
+                    }
+                }
+                ProcessNotification(next.Method, next.Parameters, 0, replay: true);
+            }
+        }
 
         public Task<AiCompletion> WaitAsync(CancellationToken cancellationToken) =>
             _completion.Task.WaitAsync(cancellationToken);
@@ -1109,7 +1152,7 @@ internal sealed class CodexCliAppServerPool
                 return new AppServerTransportException(error.Message, error)
                 {
                     TurnMayHaveBeenSubmitted = true,
-                    Usage = _usage
+                    Usage = _invalidUsage ? null : _usage
                 };
             }
         }
@@ -1124,12 +1167,22 @@ internal sealed class CodexCliAppServerPool
             lock (_gate)
             {
                 if (_settled) return;
+                // EOF can follow a complete response before the turn/start continuation runs.
+                // Preserve wire order even if the last buffered event is currently being replayed.
+                if (_earlyEvents is not null && error is AppServerTransportException transportFailure)
+                {
+                    _earlyTransportFailure ??= transportFailure;
+                    return;
+                }
                 _settled = true;
             }
             _completion.TrySetException(error);
         }
 
-        public void HandleNotification(string method, JsonElement parameters, int rawChars = 0)
+        public void HandleNotification(string method, JsonElement parameters, int rawChars = 0) =>
+            ProcessNotification(method, parameters, rawChars, replay: false);
+
+        private void ProcessNotification(string method, JsonElement parameters, int rawChars, bool replay)
         {
             AiStreamingProgress? progressUpdate = null;
             AiCompletion? completedResult = null;
@@ -1137,12 +1190,22 @@ internal sealed class CodexCliAppServerPool
 
             lock (_gate)
             {
-                if (_settled) return;
-                _receivedEventChars += Math.Max(1, rawChars);
-                if (_receivedEventChars > CodexCliAiClient.MaximumEventStreamCharacters)
+                if (_settled || (!replay && _earlyTransportFailure is not null)) return;
+                var eventTurnId = OptionalText(parameters, "turnId");
+                if (method is "turn/started" or "turn/completed" && parameters.TryGetProperty("turn", out var envelope))
+                    eventTurnId = OptionalText(envelope, "id") ?? eventTurnId;
+                if (_turnId is not null && eventTurnId is not null && eventTurnId != _turnId) return;
+                if (!replay) _receivedEventChars += Math.Max(1, rawChars);
+                if (_receivedEventChars > CodexCliAiClient.MaximumEventStreamCharacters ||
+                    (!replay && _earlyEvents is { Count: >= 512 }))
                 {
                     _settled = true;
                     failure = CodexCliAiClient.Error("response_too_large");
+                }
+                else if (!replay && _earlyEvents is not null)
+                {
+                    _earlyEvents.Enqueue((method, parameters.Clone()));
+                    return;
                 }
                 else
                 {
@@ -1150,6 +1213,10 @@ internal sealed class CodexCliAppServerPool
                     {
                         switch (method)
                         {
+                            case "turn/started":
+                                _turnId ??= eventTurnId;
+                                break;
+
                             case "item/commandExecution/outputDelta":
                             case "item/commandExecution/terminalInteraction":
                             case "item/fileChange/outputDelta":
@@ -1244,6 +1311,7 @@ internal sealed class CodexCliAppServerPool
                                 break;
 
                             case "turn/completed":
+                                _hasTerminalEvent = true;
                                 (completedResult, failure) = CompleteTurnLocked(parameters);
                                 _settled = true;
                                 break;
@@ -1257,7 +1325,15 @@ internal sealed class CodexCliAppServerPool
                 }
             }
 
-            if (progressUpdate is not null) progress?.Report(progressUpdate);
+            if (progressUpdate is not null)
+            {
+                // A synchronous scope or cancellation check belongs to this turn, even on the shared stdout reader.
+                try { progress?.Report(progressUpdate); }
+                catch (Exception error) when (error is InvalidOperationException or OperationCanceledException)
+                {
+                    Fail(error);
+                }
+            }
             if (failure is not null) _completion.TrySetException(failure);
             else if (completedResult is not null) _completion.TrySetResult(completedResult);
         }
