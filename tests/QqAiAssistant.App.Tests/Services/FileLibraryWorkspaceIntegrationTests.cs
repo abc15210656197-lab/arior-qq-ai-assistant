@@ -151,14 +151,13 @@ public sealed partial class FileLibraryWorkspaceIntegrationTests
     public async Task PreparedVisualCacheRebindsExactBytesWithoutSharingEarlierSourceOrPage()
     {
         using var fixture = new Fixture();
-        ManagedPathGuard.CreateDirectory(fixture.Runtime.Layout, fixture.Runtime.Temp);
         var key = new FullReadPreparedVisualCache.Key("10001", new string('a', 64), PdfPage: 3);
         var bytes = Convert.FromBase64String(TinyPng);
         var id = new string('b', 64);
         using var image = new HarnessImageAsset(id, "attachment_" + id + "_1", "image/png", bytes, 32768, "synthetic")
         { PixelWidth = 1, PixelHeight = 1, QqSource = new("group", "Group", "source-before") };
         var reboundId = new string('c', 64);
-        var cache = new FullReadPreparedVisualCache(() => new ProtectedReadMediaSpool(fixture.Runtime));
+        var cache = fixture.CreateVisualCache();
         await using (cache)
         {
             await cache.TryRememberAsync(key, image, default);
@@ -182,11 +181,28 @@ public sealed partial class FileLibraryWorkspaceIntegrationTests
     }
 
     [Fact]
+    public async Task PreparedVisualCacheLeavesNoScratchFileWhenOnlyTheDiskReserveRemains()
+    {
+        using var fixture = new Fixture();
+        var reserve = ProtectedArtifactStore.StartupReserveBytes + ProtectedArtifactStore.WorkingReserveBytes;
+        await using var cache = fixture.CreateVisualCache(reserve);
+        var key = new FullReadPreparedVisualCache.Key("10001", new string('a', 64));
+        var id = new string('b', 64);
+        var bytes = Convert.FromBase64String(TinyPng);
+        using var image = new HarnessImageAsset(id, "attachment_" + id + "_1", "image/png", bytes, 32768);
+
+        await cache.TryRememberAsync(key, image, default);
+
+        Assert.Null(await cache.TryReadAsync(key, default));
+        Assert.Empty(Directory.EnumerateFiles(fixture.Runtime.Temp, "*.media"));
+        Assert.Equal(bytes, image.EncodedBytes.ToArray());
+    }
+
+    [Fact]
     public async Task SelectedPdfUsesCurrentOriginalAndAcceptsAnOlderTextManifest()
     {
         using var fixture = new Fixture(new FixedParser(new("pdf", [], [], HasUnreadVisuals: true)));
-        ManagedPathGuard.CreateDirectory(fixture.Runtime.Layout, fixture.Runtime.Temp);
-        await using var cache = new FullReadPreparedVisualCache(() => new ProtectedReadMediaSpool(fixture.Runtime));
+        await using var cache = fixture.CreateVisualCache();
         var info = await fixture.Workspace.ImportLocalAsync(fixture.Input("本机附件.pdf", CreateSelectedPdf()));
         Assert.Equal(1, info.UnitCount);
         var captured = info with { Notice = "之前的解析状态" };
@@ -214,8 +230,7 @@ public sealed partial class FileLibraryWorkspaceIntegrationTests
     public async Task CachedSelectedQqPdfPageStillRequiresItsScopeOrFileLibrarySelection()
     {
         using var fixture = new Fixture(new FixedParser(new("pdf", [], [], HasUnreadVisuals: true)));
-        ManagedPathGuard.CreateDirectory(fixture.Runtime.Layout, fixture.Runtime.Temp);
-        await using var cache = new FullReadPreparedVisualCache(() => new ProtectedReadMediaSpool(fixture.Runtime));
+        await using var cache = fixture.CreateVisualCache();
         const string fileName = "合成附件.pdf";
         var (sourceId, generation) = CreateScopedQqFile(fixture, fileName);
         using var original = new MemoryStream(CreateSelectedPdf());
@@ -751,6 +766,12 @@ public sealed partial class FileLibraryWorkspaceIntegrationTests
             Library = new(_archive, Workspace, Originals,
                 new ProtectedArtifactStore(Runtime, ProtectedArtifactArea.HarnessCheckpoints, () => 32L << 30),
                 new OpenedAttachmentStore(Runtime));
+        }
+        internal FullReadPreparedVisualCache CreateVisualCache(long? availableBytes = null)
+        {
+            ManagedPathGuard.CreateDirectory(Runtime.Layout, Runtime.Temp);
+            // Check spool growth against the same synthetic volume as the fixture's encrypted originals.
+            return new(() => new ProtectedReadMediaSpool(Runtime, () => availableBytes ?? Originals.AvailableBytes));
         }
         internal string Input(string name, string text)
         {
