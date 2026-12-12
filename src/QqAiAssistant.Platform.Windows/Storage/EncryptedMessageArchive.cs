@@ -338,16 +338,25 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
         => SearchCandidates(scope, query, maximumResults, null);
 
     public IReadOnlyList<CanonicalMessage> SearchCandidates(QueryScope scope, string query, int maximumResults,
-        IReadOnlySet<string>? excludedMessageIds)
+        IReadOnlySet<string>? excludedMessageIds) =>
+        ReadScoped(scope, NormalizeSearchQuery(query, maximumResults), maximumResults, excludedMessageIds);
+
+    /// <summary>Newest first, with an ascending message ID tie-breaker. Resume after the last candidate examined.</summary>
+    public IReadOnlyList<CanonicalMessage> SearchRecentCandidates(QueryScope scope, string query, int maximumResults,
+        IReadOnlySet<string> excludedMessageIds, CanonicalMessage? resumeAfter) =>
+        ReadScoped(scope, NormalizeSearchQuery(query, maximumResults), maximumResults, excludedMessageIds,
+            newestFirst: true, resumeAfter: resumeAfter);
+
+    private static string NormalizeSearchQuery(string query, int maximumResults)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(query);
         if (query.Trim().Length > 200) throw new ArgumentException("Search query is too long.", nameof(query));
         if (maximumResults is < 1 or > 100) throw new ArgumentOutOfRangeException(nameof(maximumResults));
-        return ReadScoped(scope, query.Trim().ToUpperInvariant(), maximumResults, excludedMessageIds);
+        return query.Trim().ToUpperInvariant();
     }
 
     private IReadOnlyList<CanonicalMessage> ReadScoped(QueryScope scope, string? query, int? limit,
-        IReadOnlySet<string>? excludedMessageIds = null)
+        IReadOnlySet<string>? excludedMessageIds = null, bool newestFirst = false, CanonicalMessage? resumeAfter = null)
     {
         ArgumentNullException.ThrowIfNull(scope);
         lock (_sync)
@@ -365,7 +374,13 @@ public sealed partial class EncryptedMessageArchive : IOptimizedMessageQueryStor
                 sql += $" AND id NOT IN ({string.Join(',', excludedMessageIds.Select(_ => '?'))})";
                 parameters.AddRange(excludedMessageIds);
             }
-            sql += " ORDER BY sent_ticks,id";
+            if (newestFirst && resumeAfter is not null)
+            {
+                var ticks = resumeAfter.ServerTimestampUtc.UtcTicks;
+                sql += " AND sent_ticks<=? AND (sent_ticks<? OR id>?)";
+                parameters.AddRange([ticks, ticks, resumeAfter.MessageId]);
+            }
+            sql += newestFirst ? " ORDER BY sent_ticks DESC,id" : " ORDER BY sent_ticks,id";
             if (limit.HasValue) { sql += " LIMIT ?"; parameters.Add(limit.Value); }
             return DecodeRows(_connection.Query(sql, parameters.ToArray()));
         }

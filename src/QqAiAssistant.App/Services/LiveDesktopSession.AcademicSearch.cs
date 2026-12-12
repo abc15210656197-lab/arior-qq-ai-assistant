@@ -68,17 +68,19 @@ public sealed partial class LiveDesktopSession
                 var scope = new QueryScope(phase, window.Start, window.End, allowContext: true);
                 foreach (var term in terms)
                 {
+                    // The archive also searches file names and other non-body elements. A rejected
+                    // candidate advances only this term's cursor and may still match a later term.
+                    CanonicalMessage? resumeAfter = null;
                     while (true)
                     {
                         token.ThrowIfCancellationRequested();
                         if (!AccountMatches()) return new([], truncated);
-                        var found = _archive.SearchCandidates(scope, term, AcademicSearchPageSize, seen);
+                        var found = _archive.SearchRecentCandidates(scope, term, AcademicSearchPageSize, seen, resumeAfter);
                         token.ThrowIfCancellationRequested();
-                        foreach (var message in found.OrderByDescending(message => message.ServerTimestampUtc)
-                            .ThenBy(message => message.MessageId, StringComparer.Ordinal))
+                        foreach (var message in found)
                         {
                             token.ThrowIfCancellationRequested();
-                            if (!seen.Add(message.MessageId) || !IsGroupMessage(message) ||
+                            if (!IsGroupMessage(message) ||
                                 !scope.Contains(message.GroupId, message.ServerTimestampUtc) ||
                                 !groups.TryGetValue(message.GroupId, out var group)) continue;
                             var text = AcademicNoticeContextSelector.PlainText(message);
@@ -88,6 +90,7 @@ public sealed partial class LiveDesktopSession
                                 truncated = true;
                                 continue;
                             }
+                            if (!seen.Add(message.MessageId)) continue;
                             var row = new AcademicArchiveMessageIndex(message.MessageId, message.GroupId,
                                 message.ServerTimestampUtc, message.SenderId);
                             hits.Add(new(message, ToAcademicSource(row, group.Name) with
@@ -97,6 +100,7 @@ public sealed partial class LiveDesktopSession
                                 return Finish(true);
                         }
                         if (found.Count < AcademicSearchPageSize) break;
+                        resumeAfter = found[^1];
                     }
                 }
             }

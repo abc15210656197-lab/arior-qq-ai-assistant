@@ -103,12 +103,14 @@ public sealed class AcademicContextSearchTests
     {
         using var fixture = new Fixture();
         var anchor = Message("anchor", "当前通知", Sent);
-        fixture.Add(Enumerable.Range(0, 42).Select(index => Message("hit-" + index, Keyword,
-            Sent.AddMinutes(-index - 1))).ToArray());
+        var matches = Enumerable.Range(0, 42).Select(index => Message("hit-" + index, Keyword,
+            Sent.AddMinutes(-index - 1))).ToArray();
+        fixture.Add(matches);
+        Assert.Equal(matches.Take(16).Select(message => message.MessageId),
+            fixture.Search(anchor).Hits.Select(hit => hit.Source.MessageId));
         var result = fixture.Session.SearchAcademicContext("10001", anchor, Allowed, Community, [Keyword],
             Sent.AddDays(-2), Sent.AddDays(1), false, default, maximumHits: 39);
-        Assert.Equal(39, result.Hits.Count);
-        Assert.Equal(39, result.Hits.Select(hit => hit.Source.MessageId).Distinct(StringComparer.Ordinal).Count());
+        Assert.Equal(matches.Take(39).Select(message => message.MessageId), result.Hits.Select(hit => hit.Source.MessageId));
         Assert.True(result.Truncated);
 
         using var largeFixture = new Fixture();
@@ -121,6 +123,36 @@ public sealed class AcademicContextSearchTests
         Assert.True(bounded.Truncated);
         Assert.InRange(bounded.Hits.Sum(hit => AcademicNoticeContextSelector.PlainText(hit.Message).Length), 120_000,
             AcademicNoticeExtractor.MaximumBatchCharacters);
+    }
+
+    [Fact]
+    public void KeywordSearchResumesWithinATimestampAfterAnEntirePageOfFileOnlyMatches()
+    {
+        using var fixture = new Fixture();
+        var anchor = Message("anchor", "当前通知", Sent);
+        var at = Sent.AddMinutes(-1);
+        var ids = Enumerable.Range(0, 34).Select(index => $"same-time-{index}")
+            .OrderBy(id => Message(id, Keyword, at).MessageId, StringComparer.Ordinal).ToArray();
+        var hit = Message(ids[^1], "已上传报名表", at);
+        fixture.Add([..ids.SkipLast(1).Select(id => Message(id, "资料", at, fileName: "报名表.pdf")), hit]);
+
+        var result = fixture.Search(anchor, terms: ["报名表"]);
+
+        Assert.Equal(hit.MessageId, Assert.Single(result.Hits).Source.MessageId);
+        Assert.False(result.Truncated);
+    }
+
+    [Fact]
+    public void FileNameMatchDoesNotHideAValidBodyMatchInEitherTermOrder()
+    {
+        using var fixture = new Fixture();
+        var anchor = Message("anchor", "当前通知", Sent);
+        var hit = Message("mixed", Keyword, Sent.AddMinutes(-1), fileName: "报名表.pdf");
+        fixture.Add(hit);
+
+        Assert.Empty(fixture.Search(anchor, terms: ["报名表"]).Hits);
+        Assert.Equal(hit.MessageId, Assert.Single(fixture.Search(anchor, terms: ["报名表", Keyword]).Hits).Source.MessageId);
+        Assert.Equal(hit.MessageId, Assert.Single(fixture.Search(anchor, terms: [Keyword, "报名表"]).Hits).Source.MessageId);
     }
 
     [Fact]
@@ -164,13 +196,12 @@ public sealed class AcademicContextSearchTests
             .Select(i => Message($"match-{i}", Keyword, Sent.AddMinutes(-i))).ToArray();
         var hidden = Message("hidden", Keyword, Sent.AddMinutes(-35), group: "10004");
         fixture.Add([anchor, ..matches, hidden]);
-        // The archive applies its row limit in ascending send-time order.
-        var known = matches.Skip(8).Select(message => message.MessageId).ToHashSet(StringComparer.Ordinal);
+        var known = matches.Take(32).Select(message => message.MessageId).ToHashSet(StringComparer.Ordinal);
 
         var result = fixture.Session.SearchAcademicContext("10001", anchor, Allowed, Community, [Keyword],
             Sent.AddDays(-2), Sent.AddDays(1), true, default, excludedMessageIds: known);
 
-        Assert.Equal(matches.Take(8).Select(message => message.MessageId), result.Hits.Select(hit => hit.Source.MessageId));
+        Assert.Equal(matches.Skip(32).Select(message => message.MessageId), result.Hits.Select(hit => hit.Source.MessageId));
     }
 
     [Theory]
@@ -205,11 +236,13 @@ public sealed class AcademicContextSearchTests
     }
 
     private static CanonicalMessage Message(string id, string text, DateTimeOffset at, string group = "10002",
-        string account = "10001", ConversationKind kind = ConversationKind.Group, string sender = "10008")
+        string account = "10001", ConversationKind kind = ConversationKind.Group, string sender = "10008", string? fileName = null)
     {
         var conversation = new ConversationRef(account, kind, group);
+        var elements = new List<MessageElement> { new(0, MessageElementKind.Text, text) };
+        if (fileName is not null) elements.Add(new(1, MessageElementKind.File, $"[文件 {fileName}]"));
         return new(MessageIdentity.CreateStableNative(conversation.ScopeKey, "synthetic-search:" + id), conversation.ScopeKey,
-            "存档时的群名", sender, "合成发言人", at, at, at, [new(0, MessageElementKind.Text, text)], conversation);
+            "存档时的群名", sender, "合成发言人", at, at, at, elements, conversation);
     }
 
     private static SourceMessageEnvelope Envelope(CanonicalMessage message)
