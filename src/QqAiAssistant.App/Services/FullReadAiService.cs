@@ -1100,13 +1100,15 @@ public sealed partial class FullReadAiService(ILocalAiClient client, FullReadPla
                         FullReadResponseKind.Arrangement or FullReadResponseKind.NoFindingsAnswer => ReportArrangementDispatch,
                         _ => null
                     };
-                if (_client is IReportsFullReadBatchDispatch && (budget is not null || reportDispatch is not null))
+                if (_client is IReportsFullReadBatchDispatch)
                     request = request with { OnFullReadBatchDispatched = OnDispatch };
                 else
                     OnDispatch();
 
                 void OnDispatch()
                 {
+                    // Preflight and transport retries can outlive the authorization checked at handoff.
+                    EnsureCurrent(plan, localToken);
                     budget?.EnsureCanDispatch();
                     dispatched = true;
                     reportDispatch?.Invoke();
