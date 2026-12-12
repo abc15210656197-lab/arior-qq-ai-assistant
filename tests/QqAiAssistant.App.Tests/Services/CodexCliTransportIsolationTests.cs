@@ -174,6 +174,75 @@ public sealed class CodexCliTransportIsolationTests
         Assert.Equal(session.ReportedUsage, failure.Usage);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelledWrittenStartUsesOnlyItsAcknowledgedTurnForCleanup(bool terminal)
+    {
+        using var caller = new CancellationTokenSource();
+        var progress = new ObservedProgress();
+        var session = new TurnSession(progress, awaitTurnId: true, caller: caller.Token);
+        session.MarkTurnWriteStarted();
+        var pending = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = WaitForWrittenTurnStartAsync(pending.Task, caller.Token, CancellationToken.None);
+        Feed(session, "turn/started", """{"turn":{"id":"old"}}""");
+        Feed(session, "turn/started", """{"turn":{"id":"new"}}""");
+        Feed(session, "item/agentMessage/delta", """{"turnId":"new","delta":"缓存内容"}""");
+        Feed(session, "thread/tokenUsage/updated",
+            """{"turnId":"new","tokenUsage":{"last":{"inputTokens":30,"outputTokens":5}}}""");
+        Feed(session, "thread/tokenUsage/updated",
+            """{"turnId":"old","tokenUsage":{"last":{"inputTokens":900,"outputTokens":7}}}""");
+        Feed(session, "turn/completed", """{"turn":{"id":"old","status":"interrupted"}}""");
+        Feed(session, "turn/completed", """{"turn":{"status":"interrupted"}}""");
+        if (terminal)
+            Feed(session, "turn/completed",
+                """{"turn":{"id":"new","status":"completed","items":[{"type":"agentMessage","text":"晚到回复"}]}}""");
+        using var response = JsonDocument.Parse("""{"turn":{"id":"new"}}""");
+        caller.Cancel();
+        Assert.Null(session.StartedTurnId);
+        pending.SetResult(response.RootElement);
+        var id = ReadStartedTurnId(await reply.WaitAsync(TimeSpan.FromSeconds(2)), caller.Token);
+        var cancellation = Assert.Throws<OperationCanceledException>(() => session.ConfirmTurn(id));
+        Feed(session, "item/agentMessage/delta", """{"turnId":"new","delta":"晚到内容"}""");
+        Assert.Equal(caller.Token, cancellation.CancellationToken);
+        Assert.Empty(progress.Updates);
+        Assert.Equal("new", session.StartedTurnId);
+        Assert.Equal(terminal, session.HasTerminalEvent);
+        Assert.Equal(new AiTokenUsage(30, 5, 35), session.ReportedUsage);
+    }
+
+    [Fact]
+    public async Task CancelledUnacknowledgedStartExpiresWithoutGuessingTheTurnId()
+    {
+        using var caller = new CancellationTokenSource();
+        var session = new TurnSession(null, awaitTurnId: true, caller: caller.Token);
+        session.MarkTurnWriteStarted();
+        Feed(session, "turn/started", """{"turn":{"id":"old"}}""");
+        var pending = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = WaitForWrittenTurnStartAsync(pending.Task, caller.Token, CancellationToken.None);
+        caller.Cancel();
+        var cancellation = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            reply.WaitAsync(TimeSpan.FromSeconds(3)));
+        Assert.Equal(caller.Token, cancellation.CancellationToken);
+        Assert.Null(session.StartedTurnId);
+        Assert.Null(session.ReportedUsage);
+        Assert.True(session.ClassifyTransportFailure(new AppServerTransportException("EOF")).TurnMayHaveBeenSubmitted);
+    }
+
+    [Fact]
+    public async Task WrittenStartStillHonorsTheOriginalRpcDeadline()
+    {
+        using var deadline = new CancellationTokenSource();
+        var pending = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reply = WaitForWrittenTurnStartAsync(pending.Task, CancellationToken.None, deadline.Token);
+        deadline.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => reply.WaitAsync(TimeSpan.FromSeconds(2)));
+        using var malformed = JsonDocument.Parse("""{"turn":{}}""");
+        Assert.Throws<AppServerTransportException>(() => ReadStartedTurnId(malformed.RootElement, default));
+        Assert.Throws<OperationCanceledException>(() =>
+            ReadStartedTurnId(malformed.RootElement, new CancellationToken(canceled: true)));
+    }
+
     [Fact]
     public void InvalidUsageCannotResurrectAnEarlierReadingOnDisconnect()
     {
