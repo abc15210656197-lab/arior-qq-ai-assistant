@@ -21,15 +21,20 @@ internal static partial class ModelMonitorMaterialOrbits
     {
         private const int ArcTableSize = 1024;
         private const int GuideSampleCount = 512;
-        private readonly Lazy<(double[] Distance, double[] ParameterRate)> _arc;
-        private readonly Lazy<(Point[] Points, Rect Bounds)> _sample;
+        private readonly Lazy<(double[] Distance, double[] ParameterRate)>? _arc;
+        private readonly double _circumference;
+        private readonly Lazy<(Point[] Points, Rect Bounds, double MaxStep)> _sample;
         private readonly Func<double, Point> _position;
         private IReadOnlyList<Point>? _guidePoints;
 
         public Path(Point center, double radius, bool reverse = false)
-            : this(turn => center + Polar(radius, (reverse ? -Math.Tau : Math.Tau) * turn),
-                turn => Polar(radius * (reverse ? -Math.Tau : Math.Tau), (reverse ? -Math.Tau : Math.Tau) * turn + Math.PI / 2),
-                1) { }
+        {
+            // A circle is already parametrized by arc length.
+            _position = turn => center + Polar(radius, (reverse ? -Math.Tau : Math.Tau) * turn);
+            HostCount = 1;
+            _circumference = Math.Tau * radius;
+            _sample = new(BuildSamples);
+        }
 
         public Path(Func<double, Point> position, Func<double, Vector> velocity, int hostCount)
         {
@@ -56,12 +61,20 @@ internal static partial class ModelMonitorMaterialOrbits
             return (distance, parameterRate);
         }
 
-        private (Point[] Points, Rect Bounds) BuildSamples()
+        private (Point[] Points, Rect Bounds, double MaxStep) BuildSamples()
         {
-            var points = Enumerable.Range(0, SampleCount).Select(sample => PositionAtTurn(sample / (double)SampleCount)).ToArray();
-            var bounds = new Rect(points[0], points[0]);
-            foreach (var point in points) bounds.Union(point);
-            return (points, bounds);
+            var points = new Point[SampleCount];
+            var bounds = Rect.Empty;
+            var maxSquared = 0.0;
+            var previous = PositionAtTurn(1 - 1.0 / SampleCount);
+            for (var i = 0; i < SampleCount; i++)
+            {
+                var point = points[i] = PositionAtTurn(i / (double)SampleCount);
+                maxSquared = Math.Max(maxSquared, (point - previous).LengthSquared);
+                bounds.Union(point);
+                previous = point;
+            }
+            return (points, bounds, Math.Sqrt(maxSquared));
         }
 
         public Point[] Samples => _sample.Value.Points;
@@ -70,7 +83,8 @@ internal static partial class ModelMonitorMaterialOrbits
             .Select(sample => Samples[sample * (SampleCount / GuideSampleCount) % SampleCount]).ToArray());
         public int HostCount { get; }
         public bool IsTrefoil => HostCount == 3;
-        public double Length => _arc.Value.Distance[^1];
+        public double Length => _arc is null ? _circumference : _arc.Value.Distance[^1];
+        public double MaxSampleStep => _sample.Value.MaxStep;
         public double SampleError => Length * 1.0001 / (2 * SampleCount);
 
         public bool FitsCoarse(Rect bounds, double radius, IReadOnlyList<Body> obstacles)
@@ -91,6 +105,7 @@ internal static partial class ModelMonitorMaterialOrbits
 
         public Point PositionAtTurn(double turns)
         {
+            if (_arc is null) return _position(turns - Math.Floor(turns));
             var (arc, rate) = _arc.Value;
             var distance = (turns - Math.Floor(turns)) * arc[^1];
             var end = Array.BinarySearch(arc, distance);

@@ -5,6 +5,36 @@ namespace QqAiAssistant.App.Tests.Presentation;
 
 public sealed class ModelMonitorMaterialOrbitGeometryTests
 {
+    [Fact]
+    public void Skipping_distant_samples_preserves_every_collision_decision()
+    {
+        var left = new Point(320, 480);
+        var right = new Point(740, 480);
+        Orbits.Path[] paths =
+        [
+            new(left, 86), new(right, 92, reverse: true), Orbits.FigureEight(left, right, 104, 1.18)!,
+            Orbits.Trefoil(left, 420)
+        ];
+        foreach (var first in paths)
+        foreach (var second in paths)
+        foreach (var diameter in new[] { 2.0, 48.0, 72.0 })
+        {
+            var a = first.Samples;
+            var b = second.Samples;
+            var gap = diameter + first.SampleError + second.SampleError;
+            ulong expected = 0;
+            for (var phase = 0; phase < 64; phase++)
+            {
+                var offset = phase * a.Length / 64;
+                var i = 0;
+                for (; i < a.Length; i++)
+                    if ((a[i] - b[(i + offset) % b.Length]).LengthSquared < gap * gap) break;
+                if (i == a.Length) expected |= 1UL << phase;
+            }
+            Assert.Equal(expected, Orbits.SafePhases(first, second, diameter));
+        }
+    }
+
     [Theory]
     [InlineData(1)]
     [InlineData(2)]

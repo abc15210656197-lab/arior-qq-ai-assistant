@@ -172,7 +172,7 @@ internal static partial class ModelMonitorMaterialOrbits
         return docks;
     }
 
-    private static ulong SafePhases(Path first, Path second, double diameter)
+    internal static ulong SafePhases(Path first, Path second, double diameter)
     {
         var a = first.Samples;
         var b = second.Samples;
@@ -181,19 +181,26 @@ internal static partial class ModelMonitorMaterialOrbits
         bounds.Inflate(gap, gap);
         if (!bounds.IntersectsWith(second.Bounds)) return ulong.MaxValue;
         var squared = gap * gap;
+        // By the triangle inequality, separation can decrease by at most
+        // this much per sample, including across the end of either loop.
+        var maxApproach = first.MaxSampleStep + second.MaxSampleStep;
         ulong mask = 0;
         for (var slot = 0; slot < Slots; slot++)
         {
             var offset = slot * (SampleCount / Slots);
             var i = 0;
-            for (; i < SampleCount; i++)
+            while (i < SampleCount)
             {
                 var other = b[(i + offset) % SampleCount];
                 var dx = a[i].X - other.X;
                 var dy = a[i].Y - other.Y;
-                if (dx * dx + dy * dy < squared) break;
+                var distanceSquared = dx * dx + dy * dy;
+                if (distanceSquared < squared) break;
+                // Only skip points that cannot possibly reach the collision radius.
+                var safeSteps = maxApproach > 0 ? (Math.Sqrt(distanceSquared) - gap) / maxApproach : SampleCount;
+                i += (int)Math.Clamp(safeSteps, 1, SampleCount);
             }
-            if (i == SampleCount) mask |= 1UL << slot;
+            if (i >= SampleCount) mask |= 1UL << slot;
         }
         return mask;
     }
