@@ -45,14 +45,23 @@ internal sealed record RegressionCalendarSpec(string Ref, string? Session, strin
 
 internal sealed record RegressionCardSpec(string Ref, string? Disposition, string? Change, string? Kind, string? Date,
     string? Time, string? DateRole, string? Location, string? Status, int? HistoryCount,
-    RegressionSessionSpec[]? Sessions, int? SessionCount, string? SourceText, string? SourceGroup, string? Title);
+    RegressionSessionSpec[]? Sessions, int? SessionCount, string? SourceText, string? SourceGroup, string? Title,
+    string? EndTime = null, bool NoDate = false);
 
 internal sealed record RegressionCheck(string Scope, string? Ref, string Field, string? Expected, string? Actual, string Verdict,
     string? Note = null);
 
 internal sealed record RegressionCardSnapshot(string Id, string? Ref, string Title, string Kind, string? Date, string? Time,
     string? EndTime, string? DateRole, string? Location, string Status, int HistoryCount, string? Details, string? CardText,
-    string? ReviewReason, string? UnrelatedReason, RegressionSessionSpec[] Sessions, string[] SourceMessageIds);
+    string? ReviewReason, string? UnrelatedReason, RegressionSessionSpec[] Sessions, string[] SourceMessageIds)
+{
+    public RegressionHistory[] History { get; init; } = [];
+    public string? Disposition { get; init; }
+    public int PendingScheduleCount { get; init; }
+}
+
+internal sealed record RegressionHistory(string Title, string? Date, string? Time, string? Location,
+    string? Details, string? SourceId, DateTimeOffset ChangedAtUtc, bool DuplicateSource);
 
 internal sealed record RegressionBatchResult(int Index, DateTimeOffset At, string[] RawReplyPaths, string[] ExtractionFailures,
     string[] ActionNotes, RegressionCardSnapshot[] Cards, RegressionCalendarSpec[] Calendar, RegressionCheck[] Checks);
@@ -61,7 +70,7 @@ internal sealed record RegressionCaseResult(string Id, string? Category, string 
     RegressionBatchResult[] Batches, RegressionCardSnapshot[] FinalCards, RegressionCheck[] FinalChecks,
     long InputTokens, long CachedInputTokens, long OutputTokens, int ModelCalls, string? InfraError);
 
-internal sealed record RegressionRunOptions(string ModelId, string ReasoningEffort, bool ReviewSchedules, string OutputDirectory);
+internal sealed record RegressionRunOptions(string ModelId, string ReasoningEffort, bool ReviewSchedules, string OutputDirectory, bool UseOfficialClock = false);
 
 internal static class RegressionCaseReader
 {
@@ -161,6 +170,7 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
         var summary = new
         {
             model = options.ModelId, effort = options.ReasoningEffort, review_schedules = options.ReviewSchedules,
+            official_clock = options.UseOfficialClock,
             generated_at = DateTimeOffset.Now, total = results.Count,
             passed = results.Count(result => result.Verdict == "pass"),
             failed = results.Count(result => result.Verdict == "fail"),
@@ -241,11 +251,14 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
             var materials = new AcademicNoticeMaterialReader(new PublicWebService(http), (_, _) => Task.FromResult<string?>(null));
             var extractor = new AcademicNoticeExtractor(client, materials, reviewSchedules: options.ReviewSchedules);
 
+            var plan = options.UseOfficialClock
+                ? LocalPromptReplayClock.Rebatch(testCase.Batches, _groupIds)
+                : testCase.Batches;
             var batches = new List<RegressionBatchResult>();
-            for (var index = 0; index < testCase.Batches.Length; index++)
+            for (var index = 0; index < plan.Length; index++)
             {
                 token.ThrowIfCancellationRequested();
-                var batch = testCase.Batches[index];
+                var batch = plan[index];
                 client.Label = $"b{index + 1}";
                 var before = _store.Snapshot().Items.ToDictionary(item => item.Id, StringComparer.Ordinal);
                 var failures = await ProcessBatchAsync(extractor, batch, token).ConfigureAwait(false);
@@ -254,7 +267,7 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
                 var checks = new List<RegressionCheck>();
                 var scope = $"第{index + 1}批";
                 AssignRefs(batch.Expect?.Cards ?? [], after, batch.Messages);
-                var actionNotes = RunActions(batch.Actions ?? []);
+                var actionNotes = RunActions(batch.Actions ?? [], scope, checks);
                 after = _store.Snapshot();
                 CompareCards(scope, batch.Expect?.Cards ?? [], after, before, newIds, batch.Messages, checks);
                 CompareCalendar(scope, batch.Expect?.Calendar, after, checks);
@@ -276,12 +289,18 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
             if (!string.IsNullOrWhiteSpace(testCase.Grading))
                 finalChecks.Add(new("最终", null, "grading", testCase.Grading, null, "manual", "判分口径由人工确认"));
 
+            if (!batches.Any(b => b.Checks.Length != 0) && !finalChecks.Any(c => c.Field != "grading"))
+                finalChecks.Add(new("最终", null, "unchecked", "至少一项可核实的检查", null, "manual", "没有可判定的条件"));
             var all = batches.SelectMany(batch => batch.Checks).Concat(finalChecks).ToArray();
-            var verdict = all.Any(check => check.Verdict == "fail") ? "fail" :
+            // A missing response is not evidence that the message was correctly ignored.
+            var errors = batches.SelectMany(b => b.ExtractionFailures).ToArray();
+            var verdict = errors.Length > 0 ? "error" :
+                all.Any(check => check.Verdict == "fail") ? "fail" :
                 all.Any(check => check.Verdict == "manual" && check.Field != "grading") ? "manual" : "pass";
             return new(testCase.Id, testCase.Category, verdict, testCase.Grading,
                 testCase.Batches.SelectMany(batch => batch.Expect?.MustNot ?? []).Concat(testCase.ExpectFinal?.MustNot ?? []).ToArray(),
-                batches.ToArray(), Snapshot(final), finalChecks.ToArray(), 0, 0, 0, 0, null);
+                batches.ToArray(), Snapshot(final), finalChecks.ToArray(), 0, 0, 0, 0,
+                errors.Length == 0 ? null : string.Join("；", errors));
         }
 
         private void Setup()
@@ -349,7 +368,20 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
             }
             var authorized = _groupIds.Values.ToHashSet(StringComparer.Ordinal);
             var autoUnrelatedIds = Unrelated(_store.Snapshot()).Keys.ToHashSet(StringComparer.Ordinal);
-            foreach (var group in notices.GroupBy(notice => notice.Source.GroupId, StringComparer.Ordinal))
+            var scheduled = new Dictionary<string, AcademicJob>(StringComparer.Ordinal);
+            if (options.UseOfficialClock)
+            {
+                foreach (var notice in notices)
+                    if (_store.EnqueueBatch([notice.Source], receivedAtUtc: notice.Source.SentAtUtc) != 1)
+                        throw new InvalidDataException("An official receipt could not be enqueued.");
+                var queue = _store.AdvanceOfficialQuietWindow(at, AcademicNoticeExtractor.MaximumBatchSize, authorized, false);
+                var dispatch = AcademicWorkflowController.SelectOfficialDispatch(queue.DueJobs, _ => true);
+                var jobs = _store.BeginOfficialAttempts(dispatch, at);
+                if (jobs.Length != notices.Count) throw new InvalidDataException("Dispatch plan changed at replay time.");
+                scheduled = jobs.ToDictionary(job => job.Source.MessageId, StringComparer.Ordinal);
+                notices = jobs.Select(j => notices.Single(n => n.Source.MessageId == j.Source.MessageId)).ToList();
+            }
+            foreach (var group in notices.GroupBy(notice => options.UseOfficialClock ? "" : notice.Source.GroupId, StringComparer.Ordinal))
             {
                 var list = group.ToList();
                 var community = _community.Contains(group.Key);
@@ -412,7 +444,8 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
                     extracted = await AcademicContextExpansion.RunAsync(list,
                         part => extractor.ExtractAsync(part, token, workspaceMemory: _workspaceMemory, dynamicContextMemory: dynamic,
                             modelId: options.ModelId, reasoningEffort: options.ReasoningEffort, acceptPartialResults: true,
-                            verifyWithProgram: true, verifyWithAi: options.ReviewSchedules),
+                            verifyWithProgram: true, verifyWithAi: options.ReviewSchedules,
+                            useQueueForRepair: options.UseOfficialClock, allowMultipleOfficialGroups: options.UseOfficialClock),
                         (notice, request, ct) => ExpandAsync(notice, request, authorized, autoUnrelatedIds, ct),
                         token, _ => lookupLimits).ConfigureAwait(false);
                 }
@@ -433,7 +466,16 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
                     foreach (var notice in list)
                     {
                         if (failedNotices.ContainsKey(notice.Source.MessageId)) continue;
-                        if (extracted.GetValueOrDefault(notice.Source.MessageId) is not { } candidates) continue;
+                        if (extracted.GetValueOrDefault(notice.Source.MessageId) is not { } candidates)
+                        {
+                            failures.Add($"{notice.Source.MessageId} 缺少处理结果");
+                            continue;
+                        }
+                        if (options.UseOfficialClock)
+                        {
+                            results.Add((scheduled[notice.Source.MessageId], candidates));
+                            continue;
+                        }
                         _store.Enqueue(notice.Source);
                         var job = _store.GetDueJobs(at.AddMinutes(1), 64).FirstOrDefault(candidate => candidate.Source.MessageId == notice.Source.MessageId);
                         if (job is null) { failures.Add($"{notice.Source.MessageId} 没有进入整理队列"); continue; }
@@ -444,7 +486,16 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
                                 .DistinctBy(item => item.Id, StringComparer.Ordinal).ToArray()))
                         .Where(entry => entry.Items.Count > 0)
                         .ToDictionary(entry => entry.Id, entry => entry.Items, StringComparer.Ordinal);
-                    if (results.Count != 0) _store.ApplyBatch(results, at, modelItems, list);
+                    if (options.UseOfficialClock)
+                    {
+                        if (results.Count != list.Count)
+                            throw new InvalidDataException("Incomplete official extraction, cannot advance the replay.");
+                        var accepted = _store.ApplyOfficialBatch(results, at, modelItems, list,
+                            new([], extracted, authorized, []));
+                        if (accepted.Count != results.Count)
+                            throw new InvalidDataException("Not all official results were saved.");
+                    }
+                    else if (results.Count != 0) _store.ApplyBatch(results, at, modelItems, list);
                 }
             }
             return failures.ToArray();
@@ -560,14 +611,19 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
             return string.IsNullOrWhiteSpace(stored) ? learned.ToString() : stored + "\n" + learned;
         }
 
-        private string[] RunActions(IReadOnlyList<RegressionAction> actions)
+        private string[] RunActions(IReadOnlyList<RegressionAction> actions, string scope, List<RegressionCheck> checks)
         {
             var notes = new List<string>();
+            void Unable(RegressionAction action, string reason)
+            {
+                notes.Add(reason);
+                checks.Add(new(scope, action.Ref, "action", action.Type, null, "manual", reason));
+            }
             foreach (var action in actions)
             {
                 if (!_refs.TryGetValue(action.Ref, out var id) || _store.Snapshot().Items.FirstOrDefault(item => item.Id == id) is not { } item)
                 {
-                    notes.Add($"动作 {action.Type}（{action.Ref}）无法执行：没有找到对应卡片");
+                    Unable(action, $"动作 {action.Type}（{action.Ref}）无法执行：没有找到对应卡片");
                     continue;
                 }
                 try
@@ -580,11 +636,11 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
                             break;
                         case "choose_session":
                             var sessions = item.GetRegistrationSessions();
-                            var expected = ExpectedSession(action.Ref, action.Session);
-                            var match = sessions.FirstOrDefault(session => SessionMatches(session, action.Session, expected));
+                            // Only visible labels can drive the action. A future expectation must never choose a slot.
+                            var match = UniqueSession(sessions, action.Session);
                             if (match is null)
                             {
-                                notes.Add($"选场 {action.Session}（{action.Ref}）无法执行：卡片上没有对应场次");
+                                Unable(action, $"选场 {action.Session}（{action.Ref}）缺少唯一对应的场次");
                                 break;
                             }
                             _store.SetRegistrationSession(id, match, true);
@@ -600,28 +656,24 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
                             }
                             break;
                         default:
-                            notes.Add($"动作 {action.Type} 无对应的应用方法，未模拟");
+                            Unable(action, $"动作 {action.Type} 无对应的应用方法，未模拟");
                             break;
                     }
                 }
                 catch (InvalidOperationException error)
                 {
-                    notes.Add($"动作 {action.Type}（{action.Ref}）被应用拒绝：{error.Message}");
+                    Unable(action, $"动作 {action.Type}（{action.Ref}）被应用拒绝：{error.Message}");
                 }
             }
             return notes.ToArray();
         }
 
-        private RegressionSessionSpec? ExpectedSession(string reference, string? name) =>
-            testCase.Batches.SelectMany(batch => batch.Expect?.Cards ?? []).Concat(testCase.ExpectFinal?.Cards ?? [])
-                .Where(card => card.Ref == reference).SelectMany(card => card.Sessions ?? [])
-                .FirstOrDefault(session => session.Name == name);
-
-        private static bool SessionMatches(AcademicRegistrationSession session, string? name, RegressionSessionSpec? expected)
+        private static AcademicRegistrationSession? UniqueSession(
+            IEnumerable<AcademicRegistrationSession> sessions, string? name)
         {
-            if (expected?.Date is { } date && ParseDate(date) == session.Date &&
-                (expected.Time is null || ParseTime(expected.Time) == session.Time)) return true;
-            return name is { Length: > 0 } && session.Title is { } title && Normalize(title).Contains(Normalize(name), StringComparison.Ordinal);
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            var matches = sessions.Where(s => Normalize(s.Title) == Normalize(name)).Take(2).ToArray();
+            return matches is [var match] ? match : null;
         }
 
         private void AssignRefs(IReadOnlyList<RegressionCardSpec> cards, AcademicWorkflowSnapshot snapshot, IReadOnlyList<RegressionMessage> messages)
@@ -629,7 +681,7 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
             var batchIds = messages.Select(message => message.Id).ToHashSet(StringComparer.Ordinal);
             foreach (var card in cards.Where(card => card.Disposition != "background"))
             {
-                if (_refs.TryGetValue(card.Ref, out var known) && snapshot.Items.Any(item => item.Id == known)) continue;
+                if (_refs.ContainsKey(card.Ref)) continue; // A disappearing id must not silently rebind to a new card.
                 var taken = _refs.Values.ToHashSet(StringComparer.Ordinal);
                 var best = snapshot.Items.Where(item => !taken.Contains(item.Id))
                     .Select(item => (Item: item, Score: Score(item, card, batchIds)))
@@ -645,8 +697,6 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
             var reference = Normalize(card.Ref);
             if (title.Contains(reference, StringComparison.Ordinal) || reference.Contains(title, StringComparison.Ordinal)) score += 4;
             else score += reference.Count(character => char.IsLetterOrDigit(character) && title.Contains(character)) >= Math.Max(2, reference.Length / 2) ? 2 : 0;
-            if (card.Date is { } date && ParseDate(date) == item.Value.Date) score += 2;
-            if (card.Time is { } time && ParseTime(time) == item.Value.Time) score += 1;
             return score;
         }
 
@@ -656,10 +706,24 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
         {
             var unrelated = Unrelated(snapshot);
             var batchIds = messages.Select(message => message.Id).ToHashSet(StringComparer.Ordinal);
+            if (before is not null && cards.Count > 0)
+            {
+                // Check new cards from this batch, never penalize unrelated pre-existing cards.
+                var bound = _refs.Values.ToHashSet(StringComparer.Ordinal);
+                foreach (var extra in snapshot.Items.Where(i => newIds.Contains(i.Id) && !bound.Contains(i.Id) &&
+                             i.Sources.Any(source => batchIds.Contains(source.MessageId))))
+                    checks.Add(new(scope, null, "extra_card", "无未匹配新卡", extra.Value.DisplayTitle ?? extra.Value.Title, "fail"));
+            }
             foreach (var card in cards)
             {
                 if (card.Disposition == "background")
                 {
+                    if (before is null)
+                    {
+                        checks.Add(new(scope, card.Ref, "disposition", "background", null, "manual",
+                            "最终快照无法判断哪一批没有建卡，请核对该批处理前后的变化"));
+                        continue;
+                    }
                     var assigned = _refs.Values.ToHashSet(StringComparer.Ordinal);
                     var stray = snapshot.Items.Where(item => newIds.Contains(item.Id) && !assigned.Contains(item.Id) &&
                         item.Sources.Any(source => batchIds.Contains(source.MessageId))).ToArray();
@@ -682,14 +746,19 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
                 }
                 if (card.Change is { } change && before is not null)
                     checks.Add(Check(scope, card.Ref, "change", change, ChangeOf(item, before, newIds)));
+                if (card.Title is { } title)
+                    checks.Add(Check(scope, card.Ref, "title", Normalize(title),
+                        Normalize(item.Value.DisplayTitle ?? item.Value.Title)));
+                if (card.NoDate)
+                    checks.Add(Check(scope, card.Ref, "no_date", "true", (item.Value.Date is null).ToString()));
+                Field(checks, scope, card.Ref, "end_time", card.EndTime, Clock(item.Value.EndTime));
                 Field(checks, scope, card.Ref, "kind", card.Kind, KindName(item.Value.Kind));
                 Field(checks, scope, card.Ref, "date", card.Date, item.Value.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
                 Field(checks, scope, card.Ref, "time", card.Time, Clock(item.Value.Time));
                 Field(checks, scope, card.Ref, "date_role", card.DateRole, RoleName(item.Value.DateRole));
                 if (card.Location is { } location)
                     checks.Add(new(scope, card.Ref, "location", location, item.Value.Location,
-                        item.Value.Location is { } actualLocation && (Normalize(actualLocation).Contains(Normalize(location), StringComparison.Ordinal) ||
-                            Normalize(location).Contains(Normalize(actualLocation), StringComparison.Ordinal)) ? "pass" : "fail"));
+                        item.Value.Location is { } actualLocation && Normalize(actualLocation) == Normalize(location) ? "pass" : "fail"));
                 Field(checks, scope, card.Ref, "status", card.Status, status);
                 if (card.HistoryCount is { } history)
                     checks.Add(Check(scope, card.Ref, "history_count", history.ToString(CultureInfo.InvariantCulture),
@@ -699,20 +768,22 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
                 if (sessionCount is { } count)
                     checks.Add(Check(scope, card.Ref, "session_count", count.ToString(CultureInfo.InvariantCulture),
                         sessions.Count.ToString(CultureInfo.InvariantCulture)));
+                var used = new HashSet<string>(StringComparer.Ordinal);
                 foreach (var expected in card.Sessions ?? [])
                 {
-                    var match = sessions.FirstOrDefault(session => ParseDate(expected.Date) == session.Date &&
-                        (expected.Time is null || ParseTime(expected.Time) == session.Time));
+                    var candidates = sessions.Where(session => ParseDate(expected.Date) == session.Date &&
+                        (expected.Time is null || ParseTime(expected.Time) == session.Time)).ToArray();
+                    var match = candidates is [var only] ? only : UniqueSession(candidates, expected.Name);
                     var label = $"session {expected.Name}";
-                    if (match is null)
+                    if (match is null || !used.Add(item.RegistrationSessionId(match)))
                     {
-                        checks.Add(new(scope, card.Ref, label, $"{expected.Date} {expected.Time}", "没有这一场", "fail"));
+                        checks.Add(new(scope, card.Ref, label, $"{expected.Date} {expected.Time}", "缺少唯一对应的场次", "fail"));
                         continue;
                     }
                     var problems = new List<string>();
                     if (expected.EndTime is { } end && ParseTime(end) != match.EndTime) problems.Add($"结束 {Clock(match.EndTime)}");
                     if (expected.Location is { } place && (match.Location is null ||
-                        !Normalize(match.Location).Contains(Normalize(place), StringComparison.Ordinal))) problems.Add($"地点 {match.Location}");
+                        Normalize(match.Location) != Normalize(place))) problems.Add($"地点 {match.Location}");
                     checks.Add(new(scope, card.Ref, label, $"{expected.Date} {expected.Time}-{expected.EndTime} {expected.Location}",
                         $"{match.Date:yyyy-MM-dd} {Clock(match.Time)}-{Clock(match.EndTime)} {match.Location}",
                         problems.Count == 0 ? "pass" : "fail", problems.Count == 0 ? null : string.Join("，", problems)));
@@ -724,6 +795,14 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
             List<RegressionCheck> checks)
         {
             if (expected is null) return;
+            if (expected.Count == 0)
+            {
+                var unexpected = snapshot.Items.SelectMany(item => item.GetCalendarItems()
+                    .Where(entry => entry.RegistrationItemId == item.Id)).ToArray();
+                checks.Add(new(scope, null, "calendar 场次数", "0", unexpected.Length.ToString(CultureInfo.InvariantCulture),
+                    unexpected.Length == 0 ? "pass" : "fail"));
+                return;
+            }
             foreach (var group in expected.GroupBy(entry => entry.Ref, StringComparer.Ordinal))
             {
                 if (!_refs.TryGetValue(group.Key, out var id) || snapshot.Items.FirstOrDefault(item => item.Id == id) is not { } item)
@@ -732,18 +811,23 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
                     continue;
                 }
                 var entries = item.GetCalendarItems().ToArray();
+                var remaining = entries.Where(c => c.RegistrationItemId == item.Id).ToList();
                 foreach (var entry in group)
                 {
-                    var found = entries.Any(calendar => ParseDate(entry.Date) == calendar.Value.Date &&
-                        (entry.Time is null || ParseTime(entry.Time) == calendar.Value.Time));
+                    var possible = item.GetRegistrationSessions().Where(s => ParseDate(entry.Date) == s.Date &&
+                        (entry.Time is null || ParseTime(entry.Time) == s.Time)).ToArray();
+                    var matched = possible is [var only] ? only : UniqueSession(possible, entry.Session);
+                    var candidate = remaining.FirstOrDefault(calendar => ParseDate(entry.Date) == calendar.Value.Date &&
+                        (entry.Time is null || ParseTime(entry.Time) == calendar.Value.Time) &&
+                        (possible.Length == 1 || Normalize(calendar.Value.Title) == Normalize(entry.Session)));
+                    var found = matched is not null && item.IsRegistrationSessionSelected(matched) &&
+                        candidate is not null && remaining.Remove(candidate);
                     checks.Add(new(scope, group.Key, $"calendar {entry.Session}", $"{entry.Date} {entry.Time}",
                         string.Join("、", entries.Select(calendar => $"{calendar.Value.Date:yyyy-MM-dd} {Clock(calendar.Value.Time)}")),
                         found ? "pass" : "fail"));
                 }
                 // Expected entries name sessions. The card's own entry (e.g. its registration deadline) is reported, not scored.
-                var sessionEntries = entries.Where(calendar => calendar.RegistrationItemId == item.Id).ToArray();
-                var extra = sessionEntries.Where(calendar => !group.Any(entry => ParseDate(entry.Date) == calendar.Value.Date &&
-                    (entry.Time is null || ParseTime(entry.Time) == calendar.Value.Time))).ToArray();
+                var extra = remaining.ToArray();
                 var own = entries.Where(calendar => calendar.RegistrationItemId != item.Id).ToArray();
                 checks.Add(new(scope, group.Key, "calendar 多余条目", "无",
                     extra.Length == 0 ? "无" : string.Join("、", extra.Select(calendar => $"{calendar.Value.Date:yyyy-MM-dd} {Clock(calendar.Value.Time)}")),
@@ -817,7 +901,15 @@ internal sealed class AcademicPromptRegressionRunner(Func<ILocalAiClient> create
                 item.Value.ReviewReason, unrelated.GetValueOrDefault(item.Id),
                 item.GetRegistrationSessions().Select(session => new RegressionSessionSpec(session.Title,
                     session.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), Clock(session.Time), Clock(session.EndTime), session.Location)).ToArray(),
-                item.Sources.Select(source => source.MessageId).ToArray())).ToArray();
+                item.Sources.Select(source => source.MessageId).ToArray())
+            {
+                Disposition = item.GetDisposition().ToString(),
+                PendingScheduleCount = item.Value.ScheduleProposals?.Length ?? 0,
+                History = (item.PreviousValues ?? []).Select(r => new RegressionHistory(
+                    r.Value.DisplayTitle ?? r.Value.Title, r.Value.Date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                    Clock(r.Value.Time), r.Value.Location, r.Value.Details, r.Source?.MessageId, r.ChangedAtUtc,
+                    r.ExactDuplicateOf is not null || r.RepostProof != AcademicRepostProof.None)).ToArray()
+            }).ToArray();
         }
 
         private RegressionCalendarSpec[] CalendarOf(AcademicWorkflowSnapshot snapshot)
