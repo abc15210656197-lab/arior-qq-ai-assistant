@@ -24,19 +24,25 @@ internal sealed record Batch(DateTimeOffset At, Message[] Messages);
 internal sealed record Link(string Text);
 internal sealed record Message(string Id, DateTimeOffset At, string Group, string Text,
     [property: JsonPropertyName("group_kind")] string Kind,
-    [property: JsonPropertyName("attachment_description")] string? Attachment, Link[]? Links, string? Sender = null, string? ImageSha = null)
+    [property: JsonPropertyName("attachment_description")] string? Attachment, Link[]? Links, string? Sender = null,
+    string? ImageSha = null, string[]? ImageShas = null, string? DateNote = null)
 {
-    internal string Body => string.Join("\n", new[] { Text, Attachment, Links?.FirstOrDefault()?.Text }
+    internal IEnumerable<string> Pictures => ImageShas is { Length: > 0 } ? ImageShas : ImageSha is { } sha ? [sha] : [];
+    internal string Body => string.Join("\n", new[] { Text, Attachment, Links?.FirstOrDefault()?.Text, DateNote }
         .Where(text => !string.IsNullOrWhiteSpace(text)));
 }
 
 internal sealed record Update(int Index, string Text, bool Replace);
-internal sealed record Session(string At, string? End, string? Room, string Name);
-internal sealed record Companion(int Index, string Title, string Details, string? At);
+internal sealed record Session(string At, string? End, string? Room, string Name, string? Wording = null);
+internal sealed record Companion(int Index, string Title, string Details, string? At, string? Wording = null,
+    string? Kind = null, ReplayStage[]? Stages = null);
+internal sealed record ReplayStage(int Index, string Details, string? Title = null);
 
 internal sealed record Scenario(string Id, string Title, string Kind, string Details, string? At,
     string? End, Input Input, Session[]? Sessions, string? Results, Update[]? Updates,
-    int DeadlineFrom, int EndDisputedFrom, int ShowFrom, string? OriginalAt, int ChangedFrom, Companion? Companion, string? Provenance = null, int SessionsFrom = 0)
+    int DeadlineFrom, int EndDisputedFrom, int ShowFrom, string? OriginalAt, int ChangedFrom, Companion? Companion,
+    string? Provenance = null, int SessionsFrom = 0, string? Wording = null, ReplayStage[]? Stages = null,
+    string? Role = null, string? Suite = null)
 {
     private static DateOnly? Day(string? stamp) => stamp is null ? null :
         DateOnly.ParseExact(stamp[..10], "yyyy-MM-dd", CultureInfo.InvariantCulture);
@@ -47,7 +53,10 @@ internal sealed record Scenario(string Id, string Title, string Kind, string Det
     private static TimeOnly? Until(string? end) => end is null ? null :
         TimeOnly.ParseExact(end, "HH:mm", CultureInfo.InvariantCulture);
 
-    internal string Heading => Provenance is null or "原消息" ? Id : $"{Id} · {Provenance}";
+    internal string Heading => Role == "ui" ? $"{Id} · 界面" : Suite == "positive" ? $"{Id} · 正例" :
+        Provenance is null or "原消息" ? Id : $"{Id} · {Provenance}";
+    internal bool HasDeadline(DateTimeOffset now) =>
+        Signup && (DeadlineFrom <= 1 || Received(now).Length >= DeadlineFrom);
 
     public bool Signup => Kind == "signup";
     public bool Undated => Kind is "choice" or "notice" or "task" || At?.Length == 10;
@@ -65,6 +74,10 @@ internal sealed record Scenario(string Id, string Title, string Kind, string Det
         var details = Details;
         foreach (var change in Updates ?? [])
             if (count >= change.Index) details = change.Replace ? change.Text : details + change.Text;
+        // A pending proposal can change the explanation without changing the active date or revision count.
+        var stage = Stages?.LastOrDefault(s => count >= s.Index);
+        var title = stage?.Title ?? Title;
+        details = stage?.Details ?? details;
         var kind = Kind switch
         {
             "event" => AcademicItemKind.Event,
@@ -72,15 +85,16 @@ internal sealed record Scenario(string Id, string Title, string Kind, string Det
             _ => AcademicItemKind.Task
         };
         var first = messages[0];
-        var value = new AcademicCandidate(Title, kind, first.Body, Date: Day(stamp), Time: Time(stamp),
-            EndTime: EndDisputedFrom > 0 && count >= EndDisputedFrom ? null : Until(End), DisplayTitle: Title, Details: details);
+        var value = new AcademicCandidate(title, kind, first.Body, Date: Day(stamp), Time: Time(stamp),
+            EndTime: EndDisputedFrom > 0 && count >= EndDisputedFrom ? null : Until(End), DisplayTitle: title, Details: details) { ScheduleWording = Wording };
         if (Kind is "signup" or "choice")
         {
-            var source = Source(first);
+            var evidence = SessionsFrom > 1 && count >= SessionsFrom ? messages[SessionsFrom - 1] : first;
+            var source = Source(evidence);
             var sessions = (Sessions ?? []).Where(_ => count >= SessionsFrom).Select(s => new AcademicRegistrationSession(
-                Day(s.At)!.Value, Time(s.At), EndDisputedFrom > 0 && count >= EndDisputedFrom ? null : Until(s.End), s.Room, null, new(source, first.Body))
+                Day(s.At)!.Value, Time(s.At), EndDisputedFrom > 0 && count >= EndDisputedFrom ? null : Until(s.End), s.Room, s.Wording, new(source, evidence.Body))
                 { Title = s.Name }).ToImmutableArray();
-            value = value with { Registration = new AcademicRegistration(Title) { Sessions = sessions } };
+            value = value with { Registration = new AcademicRegistration(title) { Sessions = sessions } };
             if (Results is not null) value = value with
             {
                 LayeredText = new(null, [], [new("入选结果公布", Day(Results)!.Value, new(source, first.Text))])
@@ -94,7 +108,8 @@ internal sealed record Scenario(string Id, string Title, string Kind, string Det
         var messages = Received(now);
         if (Kind == "none" || messages.Length < Math.Max(1, ShowFrom)) yield break;
         var value = Candidate(messages, messages.Length);
-        var sources = messages.Where(m => m.Kind != "user" && (Companion is null || m == messages[0]))
+        var sources = messages.Where(m => m.Kind != "user" && (Companion is null || m == messages[0] ||
+                (Companion.Index > 1 && (messages.Length < Companion.Index || m.At < messages[Companion.Index - 1].At))))
             .Select(Source).ToArray();
         var previous = new List<AcademicRevision>();
         foreach (var update in Updates ?? [])
@@ -115,9 +130,12 @@ internal sealed record Scenario(string Id, string Title, string Kind, string Det
         if (Companion is { } other && other.Index <= messages.Length)
         {
             var second = messages[other.Index - 1];
-            var next = value with { Title = other.Title, DisplayTitle = other.Title, Details = other.Details,
-                Date = Day(other.At ?? At), Evidence = second.Body };
-            yield return new Row(new(Id + "-2", next, AcademicItemStatus.Active, [Source(second)]), Id)
+            var stage = other.Stages?.LastOrDefault(s => messages.Length >= s.Index);
+            var next = value with { Title = other.Title, DisplayTitle = other.Title, Details = stage?.Details ?? other.Details,
+                Date = Day(other.At ?? At), Evidence = second.Body, ScheduleWording = other.Wording,
+                Kind = other.Kind == "event" ? AcademicItemKind.Event : value.Kind };
+            var secondary = messages.Skip(other.Index - 1).Select(Source).ToArray();
+            yield return new Row(new(Id + "-2", next, AcademicItemStatus.Active, secondary), Heading)
                 { SnapshotInstant = now };
         }
     }

@@ -137,7 +137,7 @@ public partial class LabWindow
         {
             id = row.SectionHeading?.Split(' ')[0], name = row.CardTitle, day = row.CardEventDateLabel,
             time = row.CardEventSubLabel, details = row.CardDetails, ask = row.AsksParticipation,
-            closed = row.Status.RegistrationClosed, kind = row.HasRegistration ? "待办 · 报名" : row.IsTask ? "待办" : "日程",
+            closed = row.Status.RegistrationClosed, kind = row.HasRegistration ? "待办 · 报名" : row.IsTask ? "待办" : row.Item.Value.Kind == QqAiAssistant.App.Services.AcademicWorkflow.AcademicItemKind.Notice ? "通知" : "日程",
             chips = row.StatusChips.Select(c => new { text = c.Text, passed = c.IsPassed, hot = c.IsHighlight }),
             group = last.GroupName, published = last.SentAtUtc.ToOffset(now.Offset).ToString("MM-dd HH:mm:ss"),
             end = preview?.CardEventSubLabel, summary = row.SessionOverview?.Summary

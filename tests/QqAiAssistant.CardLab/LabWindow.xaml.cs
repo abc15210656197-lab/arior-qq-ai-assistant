@@ -77,11 +77,26 @@ public partial class LabWindow : Window
         _list.PreviewMouseLeftButtonDown += OnCardClick;
         _list.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key is Key.Enter or Key.Space && e.OriginalSource is Button) e.Handled = true;
+            if (e.Key is Key.Enter or Key.Space && e.OriginalSource is Button button)
+            {
+                e.Handled = true;
+                if (!e.IsRepeat) TryChoose(button);
+            }
         };
         Preview.Click += (_, _) => { Pause(); Paint(); };
         Axis.Maximum = _data.Phases.Length - 1;
-        if (_data.IsLocal) Origin.Text = "本机原消息  /  仅改日期";
+        if (_data.IsLocal)
+        {
+            Origin.Text = $"本机原消息 · {_data.Cases.Length} 题";
+            if (_data.Cases.Any(c => c.Role is not null))
+            {
+                Filter.Items.Add(new ComboBoxItem { Content = "只看整理题" });
+                Filter.Items.Add(new ComboBoxItem { Content = "只看界面题" });
+                Filter.Items.Add(new ComboBoxItem { Content = "核心回归" });
+                Filter.Items.Add(new ComboBoxItem { Content = "待确认正例" });
+                Filter.SelectedIndex = 8;
+            }
+        }
         Axis.Value = _data.IsLocal ? Array.FindIndex(_data.Phases, p => p.At == _data.Anchor.AddSeconds(-1)) : 3;
         IEnumerable<int> jumps = _data.IsLocal
             ? Enumerable.Range(0, _data.Phases.Length).Where(i => _data.Phases[i].Jump)
@@ -126,11 +141,15 @@ public partial class LabWindow : Window
 
     private bool Include(Scenario sample) => Filter.SelectedIndex switch
     {
-        1 => sample.Signup,
-        2 => sample.Kind == "choice",
+        1 => sample.HasDeadline(Phase.At),
+        2 => sample.Kind == "choice" || (sample.Signup && !sample.HasDeadline(Phase.At)),
         3 => sample.Kind == "event" && !sample.Undated,
         4 => sample.Undated && sample.Kind != "choice",
-        5 => sample.Id == "A-0044",
+        5 => sample.Id == Workshop,
+        6 => sample.Role == "model",
+        7 => sample.Role == "ui",
+        8 => sample.Suite == "core",
+        9 => sample.Suite == "positive",
         _ => true
     };
 
@@ -140,6 +159,8 @@ public partial class LabWindow : Window
     {
         var now = Phase.At;
         var rows = _data.Cases.Where(Include).SelectMany(c => c.Rows(now)).ToList();
+        var count = rows.Count;
+        AppendChoices(rows);
         var expanded = _list.Items.Cast<object>().Select(Unwrap).OfType<Row>().Where(r => r.IsSessionListExpanded)
             .Select(r => r.Item.Id).ToHashSet();
         foreach (var row in rows) row.IsSessionListExpanded = expanded.Contains(row.Item.Id);
@@ -148,7 +169,7 @@ public partial class LabWindow : Window
         Scroll()?.ScrollToVerticalOffset(offset);
         Stamp.Text = now.ToString("yyyy-MM-dd  HH:mm:ss");
         Node.Text = $"{Phase.Label}    {Current + 1} / {_data.Phases.Length}";
-        Count.Text = $"{rows.Count} 张卡片";
+        Count.Text = $"{count} 张卡片";
         Prev.IsEnabled = Current > 0;
         Next.IsEnabled = Current < Axis.Maximum;
         foreach (Button button in Jumps.Children)
@@ -159,7 +180,8 @@ public partial class LabWindow : Window
         }
         if (_data.IsLocal)
         {
-            Hint.Text = (Preview.IsChecked == true ? "结束态预览　" : "") +
+            Hint.Text = _choiceRow is not null ? "下方是点选后的挂起卡，可以逐场加入或移出模拟周历。仅在测试窗口内有效。" :
+                (Preview.IsChecked == true ? "结束态预览　" : "") +
                 (Phase.Hint ?? "已按发送时间回放。点「依据」查看当时已经收到的消息及原图。");
             return;
         }
@@ -199,10 +221,11 @@ public partial class LabWindow : Window
             {
                 if (button.Content is "展开摘要" or "收起摘要") return;
                 e.Handled = true;
+                if (TryChoose(button)) return;
                 if (button.Content is "依据" && Unwrap(button.DataContext) is Row row)
                 {
                     Pause();
-                    var sample = _data.Cases.FirstOrDefault(c => c.Id == row.SectionHeading || c.Id == row.Item.Id);
+                    var sample = _data.Cases.FirstOrDefault(c => c.Id == row.SectionHeading?.Split(' ')[0] || c.Id == row.Item.Id);
                     if (sample is null) return;
                     if (_data.IsLocal)
                     {
