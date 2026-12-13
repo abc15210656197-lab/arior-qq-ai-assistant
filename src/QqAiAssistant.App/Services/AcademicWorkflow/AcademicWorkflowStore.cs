@@ -13,7 +13,7 @@ public sealed partial class AcademicWorkflowStore
     private const string CodexRecipient = "openai-codex";
     private const string QwenRecipient = "aliyun-qwen";
     private const int SourceScheduleRepairVersion = 7;
-    private const int CurrentScheduleRepairVersion = 13;
+    private const int CurrentScheduleRepairVersion = 14;
     public const int MaximumPreviewSources = 20000;
     public const int MaximumPendingJobs = 25000;
     private const int MaximumProcessedJobs = 30000;
@@ -787,6 +787,8 @@ public sealed partial class AcademicWorkflowStore
                 acceptedSources.Add(job.Source);
             }
             if (handled.Count == 0 && save is null) return [];
+            if (results.Any(result => result.Candidates.Any(candidate => candidate.Kind == AcademicItemKind.Task)))
+                MergeAdjacentAssignments(items, acceptedSources.Select(source => source.GroupId).ToHashSet(StringComparer.Ordinal), handled);
             var overflow = Math.Max(0, _processed.Count + handled.Count - MaximumProcessedJobs);
             var removed = _processed.OrderBy(pair => pair.Value).Take(overflow).Select(pair => pair.Key).ToArray();
             var next = handled.Count == 0 ? _state : WithLearningSummaries(_state with { Items = items.ToArray() }, learningNotices,
@@ -931,7 +933,9 @@ public sealed partial class AcademicWorkflowStore
             }
             if (!sameGroups || _state.ScheduleRepairVersion < SourceScheduleRepairVersion)
                 changed |= RepairSavedVenueDuplicates(items, groups.ToHashSet(StringComparer.Ordinal));
-            changed |= RepairSavedOfficialRepeats(items, groups.ToHashSet(StringComparer.Ordinal));
+            var officialGroups = groups.ToHashSet(StringComparer.Ordinal);
+            changed |= RepairSavedOfficialRepeats(items, officialGroups);
+            changed |= MergeAdjacentAssignments(items, officialGroups);
             Persist(_state with { ScheduleRepairVersion = CurrentScheduleRepairVersion, ScheduleRepairGroups = groups.ToArray(), Items = items.ToArray() });
             return changed;
         }
