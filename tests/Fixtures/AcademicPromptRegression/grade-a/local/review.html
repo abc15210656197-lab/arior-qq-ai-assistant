@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<meta name="referrer" content="no-referrer"><title>Arior · 卡片校准</title>
+<style>/* STYLE */</style></head>
+<body>
+<header><div class="wrap topline">
+<div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#1a554b"/><path d="M7 26 16 9q2-3 4 0l9 17m-17-6h12" fill="none" stroke="#fcf7e9" stroke-width="2.8" stroke-linecap="round"/></svg>Arior <span>卡片校准</span></div>
+<div class="tools"><span id="saved" role="status"></span><button id="import">导入进度</button><button id="save" class="primary">保存反馈</button><input type="file" id="file" hidden accept=".json,application/json"></div>
+</div></header>
+<main class="wrap">
+<section class="progress"><div class="row"><strong id="total"></strong><span class="muted">只在本机 · 不会修改实际卡片</span></div><nav id="nav" aria-label="选择卡片"></nav></section>
+<section class="stage">
+<div class="top row"><div class="num"><b id="id"></b><span id="origin"></span></div>
+<div class="tools"><button id="proof">查看消息</button><button id="mark" aria-pressed="false">圈出问题</button><button id="undo" hidden>撤销</button></div></div>
+<div id="photos"></div>
+<div id="tip"></div>
+</section>
+<section id="vote"><div class="row ask"><h1>这样的处理合适吗？</h1><button id="consult" hidden>看旧标注</button></div>
+<div class="ratings" role="group" aria-label="我的判断">
+<button data-vote="good"><span>✓</span>满意<kbd>1</kbd></button>
+<button data-vote="bad"><span>!</span>有问题<kbd>2</kbd></button>
+<button data-vote="either"><span>≈</span>都可以<kbd>3</kbd></button>
+</div>
+<div class="comment"><textarea rows="1" id="note" maxlength="800" spellcheck="false" autocomplete="off" aria-label="可选补充意见" placeholder="想保留什么，或哪里要改？可以只写一句，也可以留空。"></textarea></div>
+<div id="reference" hidden></div>
+<div class="row foot"><button id="back">← 上一组</button><span id="status" aria-live="polite">可用左右方向键切换</span><button class="primary" id="next">下一组 →</button></div>
+</section>
+<footer>反馈文件只保存题号、判断、圈选位置和你写的备注。卡片和群消息留在本页，请勿外传。</footer>
+</main>
+<dialog id="modal"><div class="row modalbar"><b id="modalTitle"></b><button id="close">关闭 ×</button></div><div id="modalBody"></div></dialog>
+<div id="toast" hidden role="alert"></div>
+<script type="application/json" id="data">/* DATA */</script>
+<script>/* LOGIC */</script></body></html>
