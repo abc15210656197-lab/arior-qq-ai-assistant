@@ -19,6 +19,7 @@ internal static class Program
     public static int Main(string[] args)
     {
         bool verify = args is ["--verify"];
+        bool offline = args is ["--offline-baseline"];
         try
         {
             var application = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -31,6 +32,11 @@ internal static class Program
             WpfFixtureMarkup.LinkApplicationControls(resources);
             application.Resources = (ResourceDictionary)XamlReader.Parse(resources.ToString());
             var window = new LabWindow();
+            if (offline)
+            {
+                window.CaptureBaseline();
+                return 0;
+            }
             if (verify)
             {
                 window.Verify();
@@ -41,6 +47,13 @@ internal static class Program
         }
         catch (Exception ex)
         {
+            if (offline)
+            {
+                if (AppContext.BaseDirectory.StartsWith(@"D:\", StringComparison.OrdinalIgnoreCase))
+                    File.WriteAllText(Path.Combine(AppContext.BaseDirectory, "baseline-failed.txt"),
+                        $"{ex.GetType().Name} in {ex.TargetSite?.Name}\n{ex.StackTrace}");
+                return 1;
+            }
             if (verify)
             {
                 Directory.CreateDirectory(LabWindow.Output);

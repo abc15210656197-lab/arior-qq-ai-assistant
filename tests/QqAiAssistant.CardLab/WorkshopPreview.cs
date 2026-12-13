@@ -88,7 +88,7 @@ public partial class LabWindow
         return output.ToArray();
     }
 
-    private void VerifyChoices()
+    private object VerifyChoices(bool save = true)
     {
         static void Require(bool valid, string what)
         {
@@ -148,6 +148,8 @@ public partial class LabWindow
             _choiceRow!.RegistrationChoices.Count == 6 && !_selected.Any(), "Closed confirmation");
         Move(0);
         Require(_choiceRow is null && _opened is null && _selected.Count == 0, "Choice rewind");
-        Timeline.SaveFrames(Path.Combine(Output, "workshop.local"), new { empty, selected });
+        var result = new { empty, selected };
+        if (save) Timeline.SaveFrames(Path.Combine(Output, "workshop.local"), result);
+        return result;
     }
 }
