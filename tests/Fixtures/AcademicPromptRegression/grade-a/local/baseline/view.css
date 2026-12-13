@@ -1,0 +1,61 @@
+*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#232f2a;--dim:#63716c;--line:#e0e5de;--green:#155744;--warm:#985822}
+body{margin:0;color:var(--ink);background:#f7f8f5;font:15px/1.6 "Microsoft YaHei UI","PingFang SC",sans-serif}
+button,summary{cursor:pointer}button{font:inherit;background:transparent;border:0;color:inherit;padding:7px 12px}
+button:focus-visible,summary:focus-visible{outline:3px solid #649681;outline-offset:2px}
+button:hover{background:#e9eee8}button:disabled{cursor:auto}
+[hidden]{display:none!important}
+.wrap{width:min(1100px,calc(100% - 56px));margin:auto}
+header{background:white;border-bottom:1px solid var(--line)}
+header .wrap,.overview,.line,.brand,nav,.sampleHead,.filters,.grid,footer{display:flex;align-items:center;gap:12px}
+header .wrap,.line,.sampleHead,footer{justify-content:space-between}
+header .wrap{height:64px}.brand{font:700 22px Georgia,serif;gap:8px}.brand svg{width:32px}
+.brand span{font:14px "Microsoft YaHei UI",sans-serif;color:var(--dim);padding-left:12px;margin-left:6px;border-left:1px solid #dce1dc}
+.privacy,#summary,#timing,small,footer,.description{font-size:13px;color:var(--dim)}
+.overview{margin-top:28px;gap:18px}h1{font-size:29px;letter-spacing:-1px;margin:0 0 4px;font-weight:650}
+.ready,.pill{font-weight:550;font-size:13px;padding:3px 10px;background:#e2efe7;color:var(--green);border-radius:20px;white-space:nowrap}
+nav{margin:19px 0 21px;gap:28px;border-bottom:1px solid #d9dfd9}
+nav button{color:var(--dim);border-bottom:3px solid transparent;padding:11px 1px;font-weight:600}
+nav button[aria-pressed=true]{color:var(--green);border-color:var(--green)}
+.clock{padding:18px 21px 19px;background:#fff;border:1px solid var(--line);border-radius:14px}
+.line{margin-bottom:12px;flex-wrap:wrap;gap:3px}.line b{font-size:16px;font-variant-numeric:tabular-nums}
+#stops{background:#f0f2ed;padding:4px;display:flex;border-radius:10px;gap:4px}
+#stops button,.filters button{flex:1;border-radius:7px;font-weight:520;font-size:14px}
+#stops button[aria-pressed=true],.filters button[aria-pressed=true],.toggle[aria-pressed=true]{color:white;background:var(--green)}
+.sample{margin-top:23px}.sampleHead{font-size:14px;margin:0 1px 7px;gap:8px;flex-wrap:wrap}
+.sampleHead b{font-weight:600;overflow-wrap:anywhere}.id{font:13px Consolas,monospace;color:var(--dim);margin-right:10px}
+.toggle{padding:4px 11px;color:var(--green);background:white;border:1px solid #c6d8cf;border-radius:6px;font-size:13px}
+.shot{position:relative;aspect-ratio:var(--ratio);width:100%;margin:6px 0 11px;cursor:zoom-in;overflow:hidden;border-radius:10px;background:#fcf6ea}
+.shot img{position:absolute;width:100%;height:100%;inset:0;pointer-events:none}
+.shot button{position:absolute;padding:0;border-radius:18px}
+.shot button:hover,.shot button:focus-visible{outline:2px solid #256951;background:#24685114}
+.tally{color:var(--green);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin:16px 0}
+.grid div,.case,.guide{background:white;border-radius:11px;border:1px solid var(--line)}
+.grid div{padding:14px 17px}.grid strong{display:block;font-size:24px;font-weight:550}
+.guide{padding:12px 17px}.guide p,.case p{color:#4b5b53;font-size:14px}
+.filters{gap:5px;margin:20px 0 14px;flex-wrap:wrap}.filters button{flex:initial}
+.case{margin:8px 0;overflow-wrap:anywhere}.case summary{display:flex;align-items:center;gap:10px;list-style:none;padding:14px 18px}
+.case summary:after{content:'+';margin-left:3px;color:var(--dim);font-size:18px}
+.case[open] summary:after{content:'−'}.case[open] summary{border-bottom:1px solid var(--line)}
+.case .name{flex:1;font-size:15px;font-weight:560}.pill.amber{color:#864516;background:#faecdc}
+.pill.neutral{color:#505e56;background:#edf0eb}
+.body{padding:4px 20px 11px}
+.stage{margin:13px 0 11px;border-left:3px solid #bed5c8;padding-left:12px}
+.stage p{margin:3px 0}.stage .avoid{color:#91492f}
+footer{border-top:1px solid var(--line);padding:18px 0 26px;margin-top:32px;flex-wrap:wrap}
+#hash{font:12px Consolas,monospace}
+dialog{max-width:96vw;max-height:95vh;overflow:auto;padding:35px 15px 15px;background:#fffdf8;border:0;border-radius:12px}
+dialog::backdrop{background:#15251ed9}#close{position:absolute;right:7px;top:1px;font-size:23px;padding:0 8px}
+dialog img{min-width:960px;max-width:none;display:block}
+@media(max-width:700px){
+ .wrap{width:calc(100% - 24px)}header .wrap{height:53px}.brand span{display:none}
+ h1{font-size:23px}.overview{margin-top:17px;gap:9px}
+ .privacy,#summary,#timing,small,footer,.ready{font-size:12px}
+ nav{gap:19px;margin:10px 0 14px}nav button{font-size:14px}
+ #stops{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}#stops button{font-size:12px;padding:7px 2px}
+ .clock{padding:12px}.grid{grid-template-columns:1fr 1fr}.grid div{padding:10px}
+ .sampleHead{font-size:13px}.case summary{padding:10px;gap:4px;flex-wrap:wrap}.case .name{flex-basis:60%;font-size:14px}
+ .case summary .id{margin-right:4px}.case summary small{flex-basis:74%}.body{padding:1px 12px 5px}.pill{font-size:11px}
+ .shot{border-radius:6px}dialog{padding-left:6px}.filters button{font-size:13px;padding:5px 8px}
+}

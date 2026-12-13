@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src data:;style-src 'unsafe-inline';script-src 'unsafe-inline';connect-src 'none';form-action 'none';base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<title>Arior · 回放与基线</title>
+<style>/* CSS */</style>
+</head><body>
+<header><div class="wrap"><div class="brand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="11" fill="#175846"/><path d="M7 26 16 9q2-3 4 0l9 17m-17-6h12" fill="none" stroke="#fff9ea" stroke-width="2.8" stroke-linecap="round"/></svg>Arior <span>回归测试</span></div>
+<div class="privacy">仅限本机　·　模型未运行</div></div></header>
+<main class="wrap">
+<div class="overview"><h1>回放与基线</h1><span class="ready">✓　三轮输入一致</span></div>
+<div id="summary"></div>
+<nav aria-label="页面"><button data-tab="timeline">报名时间轴</button><button data-tab="review">我的校准</button><button data-tab="runs">回放清单</button></nav>
+<section id="timeline">
+<div class="clock">
+<div class="line"><b id="moment"></b><span id="timing"></span></div>
+<div id="stops"></div>
+</div>
+<div id="cards"></div>
+</section>
+<section id="review" hidden>
+<p id="my"></p><div id="votes"></div>
+</section>
+<section id="runs" hidden>
+<div class="grid" id="stats"></div>
+<details class="guide"><summary>这三轮验证了什么</summary>
+<p>时间轴使用正式客户端的卡片模板和预设案例。整理流程分三次读取隔离输入，每批请求都在生成回答前停止。消息、图片、文档、规则和请求指纹可核对。没有新卡片可供评分，不能据此判断提示词优劣。</p>
+<p>通知群按接收时间模拟缓冲，交流群从本地零点起按 24 小时窗口读取。发布时间代替接收时间。带图题及同批关联题按原时钟读材料，再映射至页面日期。时间平移量不同的通知分开排队。</p>
+<p>“单独回放”只提供当时已经出现的消息。正常合批下看不到这些中间状态。网页只保留链接，部分引用仅有文字。真实模型产生的前序卡片、后续修复和复核均未执行。</p>
+</details>
+<div class="filters" id="filters"></div>
+<div id="list"></div></section>
+<footer>本页含私人材料，请勿外传。试选只改变此页的显示，不会写入正式周历。<span id="hash"></span></footer>
+</main>
+<dialog id="zoom"><button aria-label="关闭" id="close">×</button><img alt="原卡放大"></dialog>
+<script id="payload" type="application/json">/* PAYLOAD */</script><script>/* PAGE */</script>
+</body></html>
