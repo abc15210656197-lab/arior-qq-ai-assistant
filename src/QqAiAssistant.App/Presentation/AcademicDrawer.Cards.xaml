@@ -119,11 +119,10 @@
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="Button">
-          <Grid SnapsToDevicePixels="True">
-            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="5"/>
+          <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="5" SnapsToDevicePixels="True">
             <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center"
                               VerticalAlignment="Center" RecognizesAccessKey="True"/>
-          </Grid>
+          </Border>
           <ControlTemplate.Triggers>
             <Trigger Property="IsMouseOver" Value="True">
               <Setter TargetName="Surface" Property="Background" Value="#247E5C28"/>
@@ -131,17 +130,6 @@
             <Trigger Property="IsPressed" Value="True">
               <Setter TargetName="Surface" Property="Background" Value="#387E5C28"/>
             </Trigger>
-            <DataTrigger Binding="{Binding IsDarkCardHeader}" Value="True">
-              <Setter Property="Foreground" Value="#F5E6C8"/>
-            </DataTrigger>
-            <MultiDataTrigger>
-              <MultiDataTrigger.Conditions>
-                <Condition Binding="{Binding IsDarkCardHeader}" Value="True"/>
-                <Condition Binding="{Binding IsMouseOver, RelativeSource={RelativeSource Self}}" Value="True"/>
-              </MultiDataTrigger.Conditions>
-              <Setter TargetName="Surface" Property="Background" Value="#2AFFFBF2"/>
-              <Setter Property="Foreground" Value="#FFFFFF"/>
-            </MultiDataTrigger>
             <Trigger Property="IsEnabled" Value="False">
               <Setter Property="Opacity" Value="0.45"/>
               <Setter Property="Cursor" Value="Arrow"/>

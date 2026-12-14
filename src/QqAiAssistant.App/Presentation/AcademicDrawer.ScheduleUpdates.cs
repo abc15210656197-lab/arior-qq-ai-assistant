@@ -24,8 +24,9 @@ internal partial class AcademicDrawer
 
     internal sealed partial class AcademicDrawerRow
     {
-        public IReadOnlyList<ScheduleNoticeRow> ScheduleNotices { get; } = ScheduleNoticesFor(item).ToArray();
-        public bool HasScheduleNotices => ScheduleNotices.Count != 0;
+        private IReadOnlyList<ScheduleNoticeRow>? _scheduleNotices;
+        public IReadOnlyList<ScheduleNoticeRow> ScheduleNotices => _scheduleNotices ??= ScheduleNoticesFor(Item).ToArray();
+        public bool HasScheduleNotices => HasNotices(Item);
     }
 
     internal static IEnumerable<ScheduleNoticeRow> PendingScheduleNotices(IEnumerable<AcademicItem> items) =>
@@ -34,10 +35,12 @@ internal partial class AcademicDrawer
                            item.GetDisposition() != AcademicItemDisposition.Unrelated)
             .SelectMany(ScheduleNoticesFor).Where(row => row.ReminderPending && !row.Removed);
 
+    private static bool HasNotices(AcademicItem item) => item.ReadScheduleUpdate is not null ||
+        item.CalendarCancellations is { IsDefaultOrEmpty: false } || item.UserScheduleUpdates is { IsDefaultOrEmpty: false };
+
     private static IEnumerable<ScheduleNoticeRow> ScheduleNoticesFor(AcademicItem item)
     {
-        if (item.ReadScheduleUpdate is null && item.CalendarCancellations is not { IsDefaultOrEmpty: false } &&
-            item.UserScheduleUpdates is not { IsDefaultOrEmpty: false }) yield break;
+        if (!HasNotices(item)) yield break;
         var title = AcademicItemTitle.Display(item);
         if (item.ReadScheduleUpdate is { } update)
             yield return new(item.Id, update.Key, title, Citation("更新时间依据", update.CurrentEvidence),

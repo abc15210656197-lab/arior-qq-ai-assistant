@@ -226,7 +226,10 @@ internal partial class AcademicDrawer
             return layer.KeyDates.Where(date => date.Label == target.Label).Take(2).ToArray() is [var match] ? match : null;
         }
 
-        public bool HasRelatedEvidence => RelatedEvidenceBadge is not null;
+        // EvidenceDocument always retains an entry for an original source, even without a quote.
+        // Let the click assemble its field history and citations. A source-less card may still
+        // have imported text, a linked message or a proposal, so keep the full check for those.
+        public bool HasRelatedEvidence => !IsSupplementBatch && Item.Sources.Count > 0 || RelatedEvidenceBadge is not null;
 
         public AcademicEvidenceBadgeEntry? RelatedEvidenceBadge
         {

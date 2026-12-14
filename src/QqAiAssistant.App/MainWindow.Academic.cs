@@ -523,7 +523,7 @@ public partial class MainWindow
         var peek = AcademicSchedulePeekBounds(workspace);
         if (!SystemParameters.ClientAreaAnimation)
         {
-            if (opening) ShowAcademicDrawerContent();
+            if (opening) ShowAcademicDrawerContent(AcademicDrawerHost);
             ResetAcademicDrawerMotion();
             finished();
             return;
@@ -614,7 +614,7 @@ public partial class MainWindow
 
             // Mount and measure the interactive list only after the moving paper has settled.
             AcademicDrawerHost.Opacity = 0;
-            ShowAcademicDrawerContent();
+            ShowAcademicDrawerContent(AcademicDrawerHost);
             var fade = AcademicDrawerFade(0, 1, 0, 115);
             fade.Completed += (_, _) => Finish();
             AcademicDrawerHost.BeginAnimation(OpacityProperty, fade);
@@ -629,10 +629,14 @@ public partial class MainWindow
         }
     }
 
-    private void ShowAcademicDrawerContent()
+    internal static void ShowAcademicDrawerContent(ContentControl host)
     {
-        AcademicDrawerHost.Visibility = Visibility.Visible;
-        _academicDrawer?.ShowPreparedSnapshot();
+        var drawer = host.Content as AcademicDrawer;
+        var wasVisible = drawer?.IsVisible == true;
+        host.Visibility = Visibility.Visible;
+        // Normally the drawer's IsVisibleChanged reapplies the clock and requests a fresh read.
+        // A reversed close or a still-hidden workspace has no such transition.
+        if (wasVisible || !host.IsVisible) drawer?.ShowPreparedSnapshot();
     }
 
     private Rect BoundsInAcademicDrawer(FrameworkElement visual) =>
@@ -797,7 +801,7 @@ public partial class MainWindow
     {
         if (opening)
         {
-            ShowAcademicDrawerContent();
+            ShowAcademicDrawerContent(AcademicDrawerHost);
             ResetAcademicDrawerMotion();
             ShowAcademicDrawerEdge(AcademicDrawerLayer.Clip);
             var shift = new TranslateTransform();

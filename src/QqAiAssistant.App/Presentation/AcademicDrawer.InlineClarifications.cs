@@ -26,6 +26,11 @@ internal partial class AcademicDrawer
         if (_inlineClarificationsByOwner is not { } byOwner) return;
         foreach (var row in _rows.OfType<AcademicDrawerRow>())
         {
+            if (!byOwner.Contains(row.PersistedItemId))
+            {
+                if (row.Links.HasInlineClarifications) row.Links.SetInlineClarifications([]);
+                continue;
+            }
             var questions = byOwner[row.PersistedItemId].Select(id => _clarificationEditors[id])
                 .OrderByDescending(question => question.Source.SentAtUtc).ThenBy(question => question.Id, StringComparer.Ordinal);
             row.Links.SetInlineClarifications(questions.ToArray());

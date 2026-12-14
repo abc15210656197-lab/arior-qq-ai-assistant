@@ -23,30 +23,52 @@ internal partial class AcademicDrawer
             UpdateCardDetailsOverflow(text, row);
     }
 
-    private static void UpdateCardDetailsOverflow(TextBlock text, AcademicDrawerRow row)
+    // One unparented probe per dispatcher-owned drawer. A row only retains its measured
+    // width and a format token, never the probe, a visual, or another card's text.
+    private TextBlock? _summaryProbe;
+    private object _summaryFormat = new();
+
+    private void UpdateCardDetailsOverflow(TextBlock text, AcademicDrawerRow row)
     {
         if (row.CardDetails is not { } details || text.ActualWidth <= 0) return;
-        var probe = new TextBlock
+        var dpi = VisualTreeHelper.GetDpi(text);
+        var formatting = TextOptions.GetTextFormattingMode(text);
+        var probe = _summaryProbe;
+        if (probe is null || !Equals(probe.FontFamily, text.FontFamily) || probe.FontSize != text.FontSize ||
+            probe.FontStyle != text.FontStyle || probe.FontWeight != text.FontWeight || probe.FontStretch != text.FontStretch ||
+            !probe.LineHeight.Equals(text.LineHeight) || probe.LineStackingStrategy != text.LineStackingStrategy ||
+            probe.TextWrapping != text.TextWrapping || probe.FlowDirection != text.FlowDirection ||
+            !Equals(probe.Language, text.Language) || TextOptions.GetTextFormattingMode(probe) != formatting ||
+            !VisualTreeHelper.GetDpi(probe).Equals(dpi))
         {
-            FontFamily = text.FontFamily,
-            FontSize = text.FontSize,
-            FontStyle = text.FontStyle,
-            FontWeight = text.FontWeight,
-            FontStretch = text.FontStretch,
-            LineHeight = text.LineHeight,
-            LineStackingStrategy = text.LineStackingStrategy,
-            TextWrapping = text.TextWrapping
-        };
-        // Registration URLs and Markdown link targets are shortened in the actual summary.
-        TextOptions.SetTextFormattingMode(probe, TextOptions.GetTextFormattingMode(text));
-        LinkText.PopulateInlines(probe, details, LinkText.GetLinkForeground(text), LinkText.GetCompactProseLinks(text));
-        probe.Measure(new Size(text.ActualWidth, double.PositiveInfinity));
-        row.CardDetailsOverflows = probe.DesiredSize.Height > AcademicDrawerRow.CollapsedDetailsHeight + 1;
+            probe = _summaryProbe = new TextBlock
+            {
+                FontFamily = text.FontFamily, FontSize = text.FontSize, FontStyle = text.FontStyle,
+                FontWeight = text.FontWeight, FontStretch = text.FontStretch, LineHeight = text.LineHeight,
+                LineStackingStrategy = text.LineStackingStrategy, TextWrapping = text.TextWrapping,
+                FlowDirection = text.FlowDirection, Language = text.Language
+            };
+            VisualTreeHelper.SetRootDpi(probe, dpi);
+            TextOptions.SetTextFormattingMode(probe, formatting);
+            _summaryFormat = new();
+        }
+        var measurement = (Format: _summaryFormat, Width: text.ActualWidth, CompactLinks: LinkText.GetCompactProseLinks(text));
+        if (row.SummaryMeasurement == measurement) return;
+        try
+        {
+            // Registration URLs and Markdown link targets are shortened in the actual summary.
+            LinkText.PopulateInlines(probe, details, LinkText.GetLinkForeground(text), measurement.CompactLinks);
+            probe.Measure(new Size(measurement.Width, double.PositiveInfinity));
+            row.SummaryMeasurement = measurement;
+            row.CardDetailsOverflows = probe.DesiredSize.Height > AcademicDrawerRow.CollapsedDetailsHeight + 1;
+        }
+        finally { probe.Text = string.Empty; }
     }
 
     internal sealed partial class AcademicDrawerRow
     {
         internal const double CollapsedDetailsHeight = 40;
+        internal (object Format, double Width, bool CompactLinks)? SummaryMeasurement { get; set; }
         private bool _cardDetailsOverflows;
         private AcademicCardStatus? _status;
         private IReadOnlyList<AcademicStatusChip>? _statusChips;
@@ -56,33 +78,39 @@ internal partial class AcademicDrawer
         private bool _isSessionListExpanded;
         private bool _isDetailsTextExpanded;
 
+        private string? _cardTitle;
+        private bool _cardDetailsRead;
+        private string? _cardDetails;
+
         /// <summary>The current card names the item. A historical card can describe its own update.</summary>
-        public string CardTitle
+        public string CardTitle => _cardTitle ??= BuildCardTitle();
+
+        private string BuildCardTitle()
         {
-            get
-            {
-                if (HistoricalNoticeHeading is { } noticeHeading) return noticeHeading;
-                if (LatestIsGroupedSupplement) return AcademicItemTitle.Display(Item);
-                if (CanUseLayeredCardText && AcademicMediaText.WithoutVisualOnlyStatus(Item.Value.LayeredText?.Headline) is { } headline)
-                    return headline;
-                var title = AcademicItemTitle.Display(Item).Trim();
-                var details = ReadCardSummary(Item.Value);
-                if (Item.Timetable is not null || string.IsNullOrEmpty(details)) return title;
-                return title.Length == 0 || !Item.IsManual && AcademicItemTitle.IsLegacyPlaceholder(title) ? details : title;
-            }
+            if (HistoricalNoticeHeading is { } noticeHeading) return noticeHeading;
+            if (LatestIsGroupedSupplement) return AcademicItemTitle.Display(Item);
+            if (CanUseLayeredCardText && AcademicMediaText.WithoutVisualOnlyStatus(Item.Value.LayeredText?.Headline) is { } headline)
+                return headline;
+            var title = AcademicItemTitle.Display(Item).Trim();
+            var details = ReadCardSummary(Item.Value);
+            if (Item.Timetable is not null || string.IsNullOrEmpty(details)) return title;
+            return title.Length == 0 || !Item.IsManual && AcademicItemTitle.IsLegacyPlaceholder(title) ? details : title;
         }
 
         public string? CardDetails
         {
             get
             {
+                // Visibility, text and overflow measurement all request the same immutable summary.
+                if (_cardDetailsRead) return _cardDetails;
+                _cardDetailsRead = true;
                 if (Item.Timetable is not null) return null;
                 var details = IsDetailsStaleAfterLayeredFollowUp(Item)
                     ? string.Join("\n", LayeredCardKeyPoints.Select(point => point.Text))
                     : ReadOriginalCardDetails(Item.Value) ?? ReadCardSummary(Item.Value);
                 if (details is null && HasLayeredCardKeyPoints)
                     details = string.Join("\n", LayeredCardKeyPoints.Select(point => point.Text));
-                return string.IsNullOrWhiteSpace(details) || CardTitle.Contains(details, StringComparison.Ordinal)
+                return _cardDetails = string.IsNullOrWhiteSpace(details) || CardTitle.Contains(details, StringComparison.Ordinal)
                     ? null : details;
             }
         }

@@ -39,8 +39,9 @@ internal partial class AcademicDrawer
         public bool ShowsCardDetails => HasDetails || IsHistoricalActivity && !string.IsNullOrWhiteSpace(Details);
         public bool ShowsCardEvidence => HasMore || ShowsCardDetails;
 
-        public IReadOnlyList<AcademicCardUpdate> UpdateHistory => _updateHistory ??= AcademicCardUpdates.ForItem(StoredUpdateCard);
-        public bool HasUpdateHistory => UpdateHistory.Count > 0;
+        public IReadOnlyList<AcademicCardUpdate> UpdateHistory => _updateHistory ??=
+            CardVersions.Where(version => version.IsSupplement).Select(version => new AcademicCardUpdate(version)).ToArray();
+        public bool HasUpdateHistory => StoredUpdateCard.PreviousValues?.Any(revision => revision.FollowUp is not null) == true;
 
         internal string? HistoricalHeadingFor(AcademicItem snapshot, AcademicCardVersion version,
             IReadOnlyList<AcademicVersionChange>? changes)

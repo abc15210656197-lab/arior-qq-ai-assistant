@@ -258,6 +258,9 @@ internal partial class AcademicDrawer
     {
         private bool? _isDetailsExpanded;
         private AcademicCardAttachmentsModel? _cardAttachments;
+        private string? _cardEventSubLabel;
+        private string? _cardSourceShort;
+        private IReadOnlyList<AcademicCardContextPill>? _cardContextPills;
 
         public bool IsDetailsExpanded
         {
@@ -272,6 +275,8 @@ internal partial class AcademicDrawer
 
         public IReadOnlyList<ProposalRow> AttachedProposals { get; private set; } = [];
         public bool HasAttachedProposals => AttachedProposals.Count > 0;
+        public bool HasCardMetadata => IsSupplementBatch || HasStatusChips || CardContextPills.Count > 0;
+        public bool HasCardNotices => HasScheduleNotices || HasReviewReason || IsUnrelated || HasAttachedProposals;
 
         internal void SetAttachedProposals(IReadOnlyList<ProposalRow> proposals)
         {
@@ -279,6 +284,7 @@ internal partial class AcademicDrawer
             InvalidateRelatedEvidence();
             PropertyChanged?.Invoke(this, new(nameof(AttachedProposals)));
             PropertyChanged?.Invoke(this, new(nameof(HasAttachedProposals)));
+            PropertyChanged?.Invoke(this, new(nameof(HasCardNotices)));
             PropertyChanged?.Invoke(this, new(nameof(ShowsRegistrationSummary)));
         }
 
@@ -318,6 +324,7 @@ internal partial class AcademicDrawer
             get
             {
                 if (Status.LeadTime is { } leadTime) return leadTime;
+                if (_cardEventSubLabel is not null) return _cardEventSubLabel;
                 var hasDate = Item.Value.Date is not null || Item.Value.DateOptions is { IsDefaultOrEmpty: false };
                 var baseTime = hasDate ? CardTimeRangesLabel ?? ScheduleTimeLabel(Item.Value) : (CanPlaceInWeek ? "可排入周历" : "");
                 var suffix = Item.Status == AcademicItemStatus.Cancelled || Item.Value.Change == AcademicChange.Cancel
@@ -325,8 +332,8 @@ internal partial class AcademicDrawer
                     : Item.Value.Change == AcademicChange.Update
                         ? Item.Status == AcademicItemStatus.Review ? "更新待核对" : "已改期"
                         : null;
-                if (string.IsNullOrWhiteSpace(baseTime)) return suffix ?? "";
-                return suffix is null ? baseTime : $"{baseTime} · {suffix}";
+                return _cardEventSubLabel = string.IsNullOrWhiteSpace(baseTime) ? suffix ?? "" :
+                    suffix is null ? baseTime : $"{baseTime} · {suffix}";
             }
         }
 
@@ -415,15 +422,14 @@ internal partial class AcademicDrawer
         {
             get
             {
+                if (_cardSourceShort is not null) return _cardSourceShort;
                 var location = string.IsNullOrWhiteSpace(Item.Value.Location) ? null : Item.Value.Location.Trim();
                 var primaryGroup = PublicationSource(Item)?.GroupName?.Trim();
                 if (string.IsNullOrWhiteSpace(primaryGroup))
                     primaryGroup = Item.Timetable is not null ? "南大教务课表" : Item.IsManual ? "手动添加" : null;
                 var communitySuffix = HasCommunitySource && !HasOfficialSource ? "（未获官方确认）" : "";
-                var parts = new List<string>(2);
-                if (!string.IsNullOrWhiteSpace(location)) parts.Add(location);
-                if (!string.IsNullOrWhiteSpace(primaryGroup)) parts.Add(primaryGroup + communitySuffix);
-                return string.Join(" · ", parts);
+                return _cardSourceShort = string.IsNullOrWhiteSpace(primaryGroup) ? location ?? "" :
+                    location is null ? primaryGroup + communitySuffix : $"{location} · {primaryGroup}{communitySuffix}";
             }
         }
 
@@ -457,6 +463,7 @@ internal partial class AcademicDrawer
         {
             get
             {
+                if (_cardContextPills is not null) return _cardContextPills;
                 var pills = new List<AcademicCardContextPill>();
                 if (Item.Status == AcademicItemStatus.Cancelled || Item.Value.Change == AcademicChange.Cancel)
                     pills.Add(new("取消安排", IsCancel: true));
@@ -468,7 +475,7 @@ internal partial class AcademicDrawer
                     pills.Add(new("有官方通知印证"));
                 if (pills.Count == 0 && Item.Timetable is not null)
                     pills.Add(new("南大教务课表"));
-                return pills;
+                return _cardContextPills = pills;
             }
         }
     }

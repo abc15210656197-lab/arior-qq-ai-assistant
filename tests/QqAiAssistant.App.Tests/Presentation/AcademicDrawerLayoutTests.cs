@@ -446,7 +446,9 @@ public sealed class AcademicDrawerLayoutTests
             attribute.Value is "{Binding LayeredCardKeyPoints}" or "{Binding LatestVersionSummary}");
         var history = Assert.Single(card.Descendants(Presentation + "AcademicCardUpdateHistory"));
         var clip = Assert.Single(history.Ancestors(Presentation + "AcademicRoundedClipHost"));
-        var historyRow = Assert.IsType<XElement>(history.Parent);
+        var deferredHistory = Assert.IsType<XElement>(history.Parent);
+        Assert.Equal(Ui + "DataTemplate", deferredHistory.Name);
+        var historyRow = history.Ancestors(Ui + "StackPanel").First();
         Assert.Equal("{StaticResource AcademicCardBottomBars}", (string?)historyRow.Attribute("Style"));
         Assert.Equal("0", (string?)historyRow.Attribute("Margin"));
         Assert.Same(historyRow.Parent, Assert.Single(clip.Descendants(Presentation + "AcademicCardHaloSurface")).Parent);

@@ -40,7 +40,11 @@ internal partial class AcademicDrawer
         private IReadOnlyList<AcademicCardVersion>? _cardVersions;
         internal AcademicItem VersionOwner => StoredUpdateCard;
         internal IReadOnlyList<AcademicCardVersion> CardVersions => _cardVersions ??= AcademicCardUpdates.VersionsFor(VersionOwner);
-        internal bool HasMultipleContentVersions => CardVersions.Count(version => !version.IsExactDuplicate) > 1;
+        // Ordering visits every row, including off-screen ones. Without a follow-up the
+        // version builder can only return the original card and exact duplicates.
+        internal bool HasMultipleContentVersions =>
+            VersionOwner.PreviousValues?.Any(revision => !revision.IsExactDuplicate && revision.FollowUp is not null) == true &&
+            CardVersions.Count(version => !version.IsExactDuplicate) > 1;
         public AcademicCardVersion? LatestVersion => CardVersions.FirstOrDefault(version => version.IsLatest);
         public string? LatestVersionSentAtLabel => HasMultipleContentVersions && LatestVersion?.PublishedAt is { } published && published != default
             ? BeijingTime.DateTimeWithWeekday(published) : null;

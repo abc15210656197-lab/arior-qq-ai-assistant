@@ -562,10 +562,6 @@
                                     <Setter Property="Foreground" Value="{StaticResource InkBrush}"/>
                                     <Setter Property="p:LinkText.LinkForeground" Value="#8A602B"/>
                                     <Style.Triggers>
-                                      <DataTrigger Binding="{Binding IsDarkCardHeader}" Value="True">
-                                        <Setter Property="Foreground" Value="#FFFBF2"/>
-                                        <Setter Property="p:LinkText.LinkForeground" Value="#FDE7B8"/>
-                                      </DataTrigger>
                                       <DataTrigger Binding="{Binding CardToneKey}" Value="Archive">
                                         <Setter Property="Foreground" Value="#635B52"/>
                                       </DataTrigger>
@@ -573,32 +569,14 @@
                                         <Setter Property="Foreground" Value="{StaticResource MutedInkBrush}"/>
                                         <Setter Property="TextDecorations" Value="Strikethrough"/>
                                       </DataTrigger>
-                                      <MultiDataTrigger>
-                                        <MultiDataTrigger.Conditions>
-                                          <Condition Binding="{Binding IsDarkCardHeader}" Value="True"/>
-                                          <Condition Binding="{Binding IsCompleted}" Value="True"/>
-                                        </MultiDataTrigger.Conditions>
-                                        <Setter Property="Foreground" Value="#A8FFFBF2"/>
-                                      </MultiDataTrigger>
                                     </Style.Triggers>
                                   </Style>
                                 </TextBlock.Style>
                                 </TextBlock>
                               </DockPanel>
                               <StackPanel Grid.Column="1" VerticalAlignment="Top" HorizontalAlignment="Right">
-                                <TextBlock Text="正在保存…" FontSize="11" Margin="4,2"
-                                           Visibility="{Binding IsSavingDisposition, Converter={StaticResource BooleanVisibility}}">
-                                  <TextBlock.Style>
-                                    <Style TargetType="TextBlock">
-                                      <Setter Property="Foreground" Value="{StaticResource AcademicGoldInk}"/>
-                                      <Style.Triggers>
-                                        <DataTrigger Binding="{Binding IsDarkCardHeader}" Value="True">
-                                          <Setter Property="Foreground" Value="#F0DFBF"/>
-                                        </DataTrigger>
-                                      </Style.Triggers>
-                                    </Style>
-                                  </TextBlock.Style>
-                                </TextBlock>
+                                <TextBlock Text="正在保存…" FontSize="11" Margin="4,2" Foreground="{StaticResource AcademicGoldInk}"
+                                           Visibility="{Binding IsSavingDisposition, Converter={StaticResource BooleanVisibility}}"/>
                                 <Button Content="已读" Click="AcknowledgeSupplementBatch_OnClick"
                                         Style="{StaticResource AcademicCardHeaderAction}" HorizontalAlignment="Right"
                                         Visibility="{Binding IsSupplementBatch, Converter={StaticResource BooleanVisibility}}"/>
@@ -664,9 +642,6 @@
                                       <Style TargetType="TextBlock">
                                         <Setter Property="Foreground" Value="#4E391B"/>
                                         <Style.Triggers>
-                                          <DataTrigger Binding="{Binding IsDarkCardHeader}" Value="True">
-                                            <Setter Property="Foreground" Value="#FFF8E9"/>
-                                          </DataTrigger>
                                           <DataTrigger Binding="{Binding CardToneKey}" Value="Archive">
                                             <Setter Property="Foreground" Value="#6E6355"/>
                                           </DataTrigger>
@@ -680,9 +655,6 @@
                                       <Style TargetType="TextBlock">
                                         <Setter Property="Foreground" Value="#6D5635"/>
                                         <Style.Triggers>
-                                          <DataTrigger Binding="{Binding IsDarkCardHeader}" Value="True">
-                                            <Setter Property="Foreground" Value="#EBD8B4"/>
-                                          </DataTrigger>
                                           <DataTrigger Binding="{Binding CardToneKey}" Value="Archive">
                                             <Setter Property="Foreground" Value="#8A7F70"/>
                                           </DataTrigger>
@@ -697,6 +669,12 @@
                               </DockPanel>
 
                               <StackPanel Grid.Column="2" Margin="0,9,4,9">
+                                <!-- Keep the empty pill strip's two-pixel top gap, without creating
+                                     three collection views on ordinary cards. -->
+                                <Grid MinHeight="2">
+                                  <ContentPresenter Content="{Binding}"
+                                      Visibility="{Binding Content.HasCardMetadata, RelativeSource={RelativeSource Self}, Converter={StaticResource BooleanVisibility}}">
+                                <ContentPresenter.ContentTemplate><DataTemplate><StackPanel>
                                 <ItemsControl x:Name="SupplementLinesPanel" ItemsSource="{Binding SupplementLines}"
                                               Visibility="{Binding IsSupplementBatch, Converter={StaticResource BooleanVisibility}}">
                                   <ItemsControl.ItemTemplate>
@@ -769,6 +747,10 @@
                                   </ItemsControl.ItemTemplate>
                                 </ItemsControl>
 
+                                </StackPanel></DataTemplate></ContentPresenter.ContentTemplate>
+                                  </ContentPresenter>
+                                </Grid>
+
                                 <StackPanel Margin="-12,6,0,0" Visibility="{Binding HasCardDetails, Converter={StaticResource BooleanVisibility}}">
                                   <TextBlock x:Name="CardSummaryText" p:LinkText.Text="{Binding CardDetails}" p:LinkText.CompactProseLinks="True"
                                              p:LinkText.LinkForeground="#775123" TextWrapping="Wrap" TextTrimming="CharacterEllipsis"
@@ -791,6 +773,9 @@
                                   </ToggleButton>
                                 </StackPanel>
 
+                                <ContentPresenter Content="{Binding}"
+                                    Visibility="{Binding Content.HasCardNotices, RelativeSource={RelativeSource Self}, Converter={StaticResource BooleanVisibility}}">
+                                <ContentPresenter.ContentTemplate><DataTemplate><StackPanel>
                                 <ItemsControl ItemsSource="{Binding ScheduleNotices}" ItemTemplate="{StaticResource ScheduleNoticeDetails}"
                                               Margin="-12,6,0,0"
                                               Visibility="{Binding HasScheduleNotices, Converter={StaticResource BooleanVisibility}}"/>
@@ -844,6 +829,8 @@
                                     </DataTemplate>
                                   </ItemsControl.ItemTemplate>
                                 </ItemsControl>
+                                </StackPanel></DataTemplate></ContentPresenter.ContentTemplate>
+                                </ContentPresenter>
                                 <Border x:Name="CardDecisionSection" BorderBrush="#E5D7BF" BorderThickness="0,1,0,0"
                                         Padding="0,7,0,0" Margin="-14,7,0,0">
                                   <Border.Style>
@@ -863,6 +850,9 @@
                                       </Style.Triggers>
                                     </Style>
                                   </Border.Style>
+                                  <!-- A collapsed section skips measure. Defer the session picker and
+                                       clarification editors until this card actually has a decision. -->
+                                  <ContentPresenter Content="{Binding}"><ContentPresenter.ContentTemplate><DataTemplate>
                                   <StackPanel>
                                     <!-- Sessions grouped by time; more than two start folded behind a one-line summary -->
                                     <StackPanel Visibility="{Binding ShowsRegistrationSummary, Converter={StaticResource BooleanVisibility}}">
@@ -1037,6 +1027,7 @@
                                       </ItemsControl.ItemTemplate>
                                     </ItemsControl>
                                   </StackPanel>
+                                  </DataTemplate></ContentPresenter.ContentTemplate></ContentPresenter>
                                 </Border>
                               </StackPanel>
                               <p:AcademicSlantedDivider Grid.Column="3" Width="17" TopXRatio="0.66" BottomXRatio="0.34"
@@ -1059,7 +1050,13 @@
                         </p:AcademicCardHaloSurface>
 
                         <StackPanel Grid.Row="2" Margin="0" Style="{StaticResource AcademicCardBottomBars}">
-                          <p:AcademicCardUpdateHistory ItemsSource="{Binding UpdateHistory}"/>
+                          <ContentPresenter Content="{Binding}">
+                            <ContentPresenter.ContentTemplate>
+                              <DataTemplate>
+                                <p:AcademicCardUpdateHistory ItemsSource="{Binding UpdateHistory}"/>
+                              </DataTemplate>
+                            </ContentPresenter.ContentTemplate>
+                          </ContentPresenter>
                         </StackPanel>
                       </Grid>
                     </p:AcademicRoundedClipHost>

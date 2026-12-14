@@ -12,7 +12,9 @@ internal static class AcademicCardUpdates
 
     internal static IEnumerable<AcademicSource> ContentSources(AcademicItem item)
     {
+        if (item.PreviousValues is not { Count: > 0 }) return item.Sources;
         var duplicates = ExactDuplicates(item).Select(revision => revision.FollowUp!.Current.Source).ToArray();
+        if (duplicates.Length == 0) return item.Sources;
         return item.Sources.Where(source => !duplicates.Any(duplicate => SameSource(source, duplicate)));
     }
 

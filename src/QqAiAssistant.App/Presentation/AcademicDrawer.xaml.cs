@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Data;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -26,7 +27,8 @@ internal partial class AcademicDrawer : UserControl
     private readonly DispatcherTimer _clock;
     private AcademicDrawerSnapshot _snapshot;
     private AcademicItem? _editingItem;
-    private readonly ObservableCollection<object> _rows = [];
+    private ObservableCollection<object> _rows = [];
+    private (DrawerPage Page, bool Processed)? _rowsView;
     private readonly ObservableCollection<AcademicDrawerRow> _heldWeekRows = [];
     private readonly ObservableCollection<AcademicDrawerDay> _weekDays = [];
     private AcademicDrawerWeek? _weekLayout;
@@ -66,8 +68,9 @@ internal partial class AcademicDrawer : UserControl
         if (chatWindowOnly) AcademicSettingsButton.Visibility = Visibility.Collapsed;
         WeekCalendar.SizeChanged += WeekCalendar_OnSizeChanged;
         AcademicSidebarStage.SizeChanged += AcademicSidebarStage_OnSizeChanged;
-        ItemList.ItemsSource = _rows;
-        ItemList.ItemTemplateSelector = new ConfirmationTemplateSelector(
+        // A ContentPresenter with a selector invalidates its template whenever its content changes.
+        // Bind the actual template so a recycled card of the same kind keeps its visual tree.
+        var templates = new ConfirmationTemplates(
             (DataTemplate)ItemList.Resources["ChecklistItemTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistClarificationTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistProposalTemplate"],
@@ -75,6 +78,10 @@ internal partial class AcademicDrawer : UserControl
             (DataTemplate)ItemList.Resources["ScheduleNoticeTemplate"],
             (DataTemplate)ItemList.Resources["SupplementBatchTemplate"],
             (DataTemplate)ItemList.Resources["ChecklistHistoricalActivityTemplate"]);
+        ItemList.ItemContainerStyle = new Style(typeof(ListBoxItem), ItemList.ItemContainerStyle)
+        {
+            Setters = { new Setter(ContentControl.ContentTemplateProperty, new Binding { Converter = templates }) }
+        };
         HeldWeekTray.ItemsSource = _heldWeekRows;
         LedgerList.ItemsSource = _ledgerRuns;
         LedgerFragmentsList.ItemsSource = _ledgerFragments;
@@ -304,10 +311,11 @@ internal partial class AcademicDrawer : UserControl
         var proposals = PendingProposalRows(items);
         var scheduleNotices = PendingScheduleNotices(items).ToArray();
         var supplementBatches = PendingSupplementBatches(items);
-        var pendingRows = counts[AcademicItemDisposition.Pending]
-            .Select(item => new AcademicDrawerRow(item, null))
-            .ToArray();
-        var review = MergePendingTimelineRows(pendingRows, proposals).Count() + scheduleNotices.Length + supplementBatches.Length +
+        // Only proposals can merge with another pending card or replace one.
+        var pending = counts[AcademicItemDisposition.Pending];
+        var pendingCount = proposals.Length == 0 ? pending.Count() :
+            MergePendingTimelineRows(pending.Select(item => new AcademicDrawerRow(item, null)), proposals).Count();
+        var review = pendingCount + scheduleNotices.Length + supplementBatches.Length +
             VisibleClarifications(snapshot).Count(question => question.Status == AcademicClarificationStatus.Pending &&
                 !_inlineClarificationOwners.ContainsKey(question.Id));
         var unrelated = counts[AcademicItemDisposition.Unrelated].Count();
@@ -415,7 +423,16 @@ internal partial class AcademicDrawer : UserControl
                     scheduleNotices ?? PendingScheduleNotices(items), supplementBatches ?? PendingSupplementBatches(items)).ToArray()
                 : BuildFolderRows(items, today, time);
         if (_page != DrawerPage.Preview) rows = OrderByLatestUpdate(rows);
-        ReconcileRows(_rows, rows,
+        var view = (_page, _showProcessedClarifications);
+        if (_rowsView != view || _rows.Count == 0 && rows.Length > 1)
+        {
+            // Distinct folders and the initial loading placeholder have no cards to retain.
+            // Publish the list once. Same-folder edits still preserve the existing controls.
+            _rowsView = view;
+            _rows = new ObservableCollection<object>(rows);
+            ItemList.ItemsSource = _rows;
+        }
+        else ReconcileRows(_rows, rows,
             row => row switch
             {
                 AcademicDrawerRow item => item.Item.Id,
@@ -1021,7 +1038,9 @@ internal partial class AcademicDrawer : UserControl
     };
 
     private static DateTimeOffset LatestSourceTime(AcademicItem item) =>
-        AcademicCardUpdates.ContentSources(item).Select(source => source.SentAtUtc).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
+        item.Sources.Count == 0 ? DateTimeOffset.MinValue :
+        item.Sources.Count == 1 && item.PreviousValues is not { Count: > 0 } ? item.Sources[0].SentAtUtc :
+            AcademicCardUpdates.ContentSources(item).Select(source => source.SentAtUtc).DefaultIfEmpty(DateTimeOffset.MinValue).Max();
 
     internal static DateTimeOffset DisplaySentTime(AcademicItem item) =>
         PublicationSource(item)?.SentAtUtc is { } published && published != default
@@ -1039,11 +1058,17 @@ internal partial class AcademicDrawer : UserControl
 
     // Sources keep the latest primary notice first. Prefer that official notice to a later
     // community corroboration, without mistaking its publication time for the item's schedule.
-    internal static AcademicSource? PublicationSource(AcademicItem item) => AcademicCardUpdates.ContentSources(item)
-        .Where(source => source.SentAtUtc != default)
-        .OrderBy(source => source.IsCommunity)
-        .ThenByDescending(source => source.SentAtUtc)
-        .FirstOrDefault();
+    internal static AcademicSource? PublicationSource(AcademicItem item)
+    {
+        if (item.Sources.Count == 0) return null;
+        if (item.Sources.Count == 1 && item.PreviousValues is not { Count: > 0 })
+            return item.Sources[0].SentAtUtc == default ? null : item.Sources[0];
+        return AcademicCardUpdates.ContentSources(item)
+            .Where(source => source.SentAtUtc != default)
+            .OrderBy(source => source.IsCommunity)
+            .ThenByDescending(source => source.SentAtUtc)
+            .FirstOrDefault();
+    }
 
     private static Visibility Visible(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
 
@@ -1077,13 +1102,16 @@ internal partial class AcademicDrawer : UserControl
     private enum DrawerPage { Agenda, Preview, Profile, Unrelated, Held, Read, GroupBackgrounds, Ledger }
     private enum ChecklistSection { Upcoming, Review, Later, Unscheduled, Past }
 
-    private sealed class ConfirmationTemplateSelector(DataTemplate item, DataTemplate clarification, DataTemplate proposal,
-        DataTemplate proposalGroup, DataTemplate scheduleNotice, DataTemplate supplementBatch, DataTemplate historicalActivity) : DataTemplateSelector
+    private sealed class ConfirmationTemplates(DataTemplate item, DataTemplate clarification, DataTemplate proposal,
+        DataTemplate proposalGroup, DataTemplate scheduleNotice, DataTemplate supplementBatch, DataTemplate historicalActivity) : IValueConverter
     {
-        public override DataTemplate SelectTemplate(object entry, DependencyObject container) =>
+        public object Convert(object entry, Type targetType, object parameter, CultureInfo culture) =>
             entry switch { ProposalRow => proposal, ProposalGroupRow => proposalGroup, ClarificationRow => clarification,
                 ScheduleNoticeRow => scheduleNotice, SupplementBatchRow => supplementBatch,
-                AcademicCardVersionRow => historicalActivity, _ => item };
+                AcademicCardVersionRow => historicalActivity, AcademicDrawerRow => item, _ => Binding.DoNothing };
+
+        public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
+            throw new NotSupportedException();
     }
 
     internal sealed partial class AcademicDrawerRow(AcademicItem item, string? sectionHeading, bool openDetails = false,
@@ -1241,7 +1269,9 @@ internal partial class AcademicDrawer : UserControl
             string.Join(" · ", new[] { label, FormatDay(value.Date), ScheduleTimeLabel(value), value.Location }
                 .Where(part => !string.IsNullOrWhiteSpace(part)));
 
-        public IReadOnlyList<LinkedScheduleRow> LinkedScheduleEvidence { get; } = BuildLinkedScheduleEvidence(item).ToArray();
+        private IReadOnlyList<LinkedScheduleRow>? _linkedScheduleEvidence;
+        public IReadOnlyList<LinkedScheduleRow> LinkedScheduleEvidence =>
+            _linkedScheduleEvidence ??= BuildLinkedScheduleEvidence(Item).ToArray();
         public bool HasLinkedScheduleEvidence => LinkedScheduleEvidence.Count != 0;
         private static IEnumerable<LinkedScheduleRow> BuildLinkedScheduleEvidence(AcademicItem item)
         {
