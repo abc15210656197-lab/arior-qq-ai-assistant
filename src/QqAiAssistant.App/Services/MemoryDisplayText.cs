@@ -32,27 +32,27 @@ internal static partial class MemoryDisplayText
         return link[index..];
     }
 
-    [GeneratedRegex(@"(?m)^[ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*<?(?:https?://|ftp://|file://|www\.|mailto:|//)[^\r\n]*(?:\r?\n|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?m)^[ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*<?(?:https?://|ftp://|file://|www\.|mailto:|//)[^\r\n]*(?:\r?\n|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
     private static partial Regex ReferenceDefinition();
 
-    [GeneratedRegex(@"!?\[(?<label>[^\[\]\r\n]*)\]\((?:[^()\r\n]|\([^()\r\n]*\))*\)|!?\[(?<label>[^\[\]\r\n]+)\]\[[^\[\]\r\n]*\]", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"!?\[(?<label>[^\[\]\r\n]*)\]\((?:[^()\r\n]|\([^()\r\n]*\))*\)|!?\[(?<label>[^\[\]\r\n]+)\]\[[^\[\]\r\n]*\]", RegexOptions.CultureInvariant, 500)]
     private static partial Regex MarkdownLink();
 
-    [GeneratedRegex(@"<a\b[^<>\r\n]*>(?<label>[^<>\r\n]*)</a\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<a\b[^<>\r\n]*>(?<label>[^<>\r\n]*)</a\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
     private static partial Regex HtmlLink();
 
-    [GeneratedRegex(@"[\[［【][ \t]*(?:(?:message_id|record_id)[ \t]*[:：][^\]］】\r\n]+|\^?[0-9０-９]+(?:[ \t]*[、,，–—-][ \t]*[0-9０-９]+)*)[ \t]*[\]］】]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"[\[［【][ \t]*(?:(?:message_id|record_id)[ \t]*[:：][^\]］】\r\n]+|\^?[0-9０-９]+(?:[ \t]*[、,，–—-][ \t]*[0-9０-９]+)*)[ \t]*[\]］】]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
     private static partial Regex ReferenceMarker();
 
-    [GeneratedRegex(@"<(?:https?://|ftp://|file://|www\.|mailto:)[^<>\s]+>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"<(?:https?://|ftp://|file://|www\.|mailto:)[^<>\s]+>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
     private static partial Regex AutoLink();
 
-    [GeneratedRegex(@"(?:https?://|ftp://|file://|www\.|mailto:)[^\s<>\[\]\""'`（）《》【】。，、；：？！]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"(?:https?://|ftp://|file://|www\.|mailto:)[^\s<>\[\]\""'`（）《》【】。，、；：？！]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, 500)]
     private static partial Regex BareLink();
 
-    [GeneratedRegex(@"\([ \t]*\)|（[ \t]*）")]
+    [GeneratedRegex(@"\([ \t]*\)|（[ \t]*）", RegexOptions.None, 500)]
     private static partial Regex EmptyParentheses();
 
-    [GeneratedRegex(@"[ \t]+(?=[\r\n]|[，。；！？、,.;!?]|$)")]
+    [GeneratedRegex(@"[ \t]+(?=[\r\n]|[，。；！？、,.;!?]|$)", RegexOptions.None, 500)]
     private static partial Regex SpaceBeforeBoundary();
 }

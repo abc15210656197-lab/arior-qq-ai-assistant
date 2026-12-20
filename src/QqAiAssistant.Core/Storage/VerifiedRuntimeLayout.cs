@@ -6,6 +6,8 @@ namespace QqAiAssistant.Core.Storage;
 /// </summary>
 public sealed class VerifiedRuntimeLayout
 {
+    private readonly IStorageCapacityProbe _capacityProbe;
+
     internal VerifiedRuntimeLayout(
         FixedRuntimeLayout layout,
         IStorageCapacityProbe capacityProbe,
@@ -14,8 +16,9 @@ public sealed class VerifiedRuntimeLayout
         long availableFreeBytes)
     {
         Layout = layout ?? throw new ArgumentNullException(nameof(layout));
+        _capacityProbe = capacityProbe ?? throw new ArgumentNullException(nameof(capacityProbe));
         ArgumentException.ThrowIfNullOrWhiteSpace(dataVolumeId);
-        WriteGate = new StorageWriteGate(capacityProbe);
+        WriteGate = new StorageWriteGate(_capacityProbe);
         DataVolumeId = dataVolumeId;
         VerifiedAtUtc = verifiedAtUtc;
         AvailableFreeBytesAtVerification = availableFreeBytes;
@@ -37,6 +40,12 @@ public sealed class VerifiedRuntimeLayout
     public long AvailableFreeBytesAtVerification { get; }
 
     internal StorageWriteGate WriteGate { get; }
+
+    /// <summary>
+    /// Creates an isolated write gate backed by the same verified capacity probe so best-effort telemetry or temporary
+    /// materialization failures never latch the primary archive write gate read-only.
+    /// </summary>
+    internal StorageWriteGate CreateIsolatedWriteGate() => new(_capacityProbe);
 
     public string Root => Layout.Root;
 

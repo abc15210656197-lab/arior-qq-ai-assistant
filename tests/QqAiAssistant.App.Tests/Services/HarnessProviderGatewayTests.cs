@@ -590,6 +590,32 @@ public sealed class HarnessProviderGatewayTests
         Assert.Equal(2, handler.Calls);
     }
 
+    [Fact]
+    public async Task UnauthenticatedRequestWithLargeContentLengthIsRejectedBeforeBodyIsRead()
+    {
+        var handler = new SyntheticHandler((_, _) => throw new InvalidOperationException("Upstream should not run."));
+        await using var gateway = Gateway(handler);
+        await gateway.StartAsync();
+        using var tcp = new System.Net.Sockets.TcpClient();
+        await tcp.ConnectAsync(System.Net.IPAddress.Loopback, gateway.BaseUri.Port);
+        await using var stream = tcp.GetStream();
+        // Send ONLY headers with an invalid Bearer token and a large Content-Length (zero body bytes sent).
+        var headers =
+            $"POST /v1/models HTTP/1.1\r\n" +
+            $"Host: 127.0.0.1:{gateway.BaseUri.Port}\r\n" +
+            $"Authorization: Bearer wrong-token\r\n" +
+            $"Content-Length: 4194304\r\n\r\n";
+        await stream.WriteAsync(Encoding.ASCII.GetBytes(headers));
+        await stream.FlushAsync();
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        using var reader = new StreamReader(stream, Encoding.UTF8, leaveOpen: true);
+        var responseText = await reader.ReadToEndAsync(cts.Token);
+        Assert.Contains("403", responseText, StringComparison.Ordinal);
+        Assert.Contains("harness_authentication_failed", responseText, StringComparison.Ordinal);
+        Assert.Equal(0, handler.Calls);
+    }
+
     private static string RepairCapabilityBody(HarnessProviderRequestKind kind, bool image, byte[] imageBytes)
     {
         if (image)

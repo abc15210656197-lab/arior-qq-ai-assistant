@@ -110,6 +110,14 @@ public sealed class ScopedMcpToolService(
         var maximum = OptionalInteger(arguments, "maximum_results", 200, 1, 200);
         var selected = scope.ConversationIds.Order(StringComparer.Ordinal).Skip(offset).Take(maximum).ToArray();
         var scopedMessages = InScope(scope);
+        var perConversation = new Dictionary<string, (int Count, string? DisplayName)>(StringComparer.Ordinal);
+        foreach (var message in scopedMessages)
+        {
+            if (perConversation.TryGetValue(message.GroupId, out var existing))
+                perConversation[message.GroupId] = (existing.Count + 1, existing.DisplayName ?? message.GroupDisplayName);
+            else
+                perConversation[message.GroupId] = (1, message.GroupDisplayName);
+        }
         var catalog = (_metadata.Snapshot().Conversations ?? [])
             .Where(item => scope.ConversationIds.Contains(item.ConversationId))
             .GroupBy(item => item.ConversationId, StringComparer.Ordinal)
@@ -118,21 +126,28 @@ public sealed class ScopedMcpToolService(
         {
             total_conversations = scope.ConversationIds.Count,
             next_offset = offset + selected.Length < scope.ConversationIds.Count ? (int?)(offset + selected.Length) : null,
-            groups = selected.Where(id => !IsPrivateKey(id)).Select(groupId => new
+            groups = selected.Where(id => !IsPrivateKey(id)).Select(groupId =>
             {
-                group_id = groupId,
-                display_name = scopedMessages.FirstOrDefault(message => message.GroupId == groupId)?.GroupDisplayName,
-                stored_messages_in_scope = scopedMessages.Count(message => message.GroupId == groupId),
-                completeness = "not_asserted"
+                perConversation.TryGetValue(groupId, out var stats);
+                return new
+                {
+                    group_id = groupId,
+                    display_name = stats.DisplayName,
+                    stored_messages_in_scope = stats.Count,
+                    completeness = "not_asserted"
+                };
             }).ToArray(),
-            conversations = selected.Select(id => new
+            conversations = selected.Select(id =>
             {
-                conversation_id = id,
-                conversation_kind = IsPrivateKey(id) ? "private" : "group",
-                display_name = catalog.GetValueOrDefault(id)?.DisplayName ??
-                    scopedMessages.FirstOrDefault(message => message.GroupId == id)?.GroupDisplayName,
-                stored_messages_in_scope = scopedMessages.Count(message => message.GroupId == id),
-                completeness = "not_asserted"
+                perConversation.TryGetValue(id, out var stats);
+                return new
+                {
+                    conversation_id = id,
+                    conversation_kind = IsPrivateKey(id) ? "private" : "group",
+                    display_name = catalog.GetValueOrDefault(id)?.DisplayName ?? stats.DisplayName,
+                    stored_messages_in_scope = stats.Count,
+                    completeness = "not_asserted"
+                };
             }).ToArray()
         });
     }
@@ -249,6 +264,36 @@ public sealed class ScopedMcpToolService(
         var maximum = OptionalInteger(arguments, "maximum_results", 20, 1, 100);
         var offset = OptionalInteger(arguments, "offset", 0, 0, 100_000);
         var messageId = OptionalString(arguments, "message_id", 160);
+        if (_metadata is IMcpAttachmentPageStore pagedStore && _messages is IScopedMessageLookupStore lookupStore)
+        {
+            CanonicalMessage? singleSource = null;
+            if (messageId is not null)
+            {
+                singleSource = lookupStore.ReadScopedMessage(scope, messageId) ?? throw ObjectUnavailable();
+            }
+            var pageItems = pagedStore.ListAttachments(scope, messageId, maximum, offset);
+            var sourceCache = new Dictionary<string, CanonicalMessage?>(StringComparer.Ordinal);
+            if (singleSource is not null) sourceCache[singleSource.MessageId] = singleSource;
+            CanonicalMessage? ResolveSource(string sourceId)
+            {
+                if (!sourceCache.TryGetValue(sourceId, out var resolved))
+                    sourceCache[sourceId] = resolved = lookupStore.ReadScopedMessage(scope, sourceId);
+                return resolved;
+            }
+            var pageAttachments = pageItems
+                .Where(item => (messageId is null || item.SourceMessageId == messageId) && ResolveSource(item.SourceMessageId) is not null)
+                .OrderBy(item => item.AttachmentId, StringComparer.Ordinal)
+                .Take(maximum)
+                .Select(item => new
+                {
+                    attachment_id = item.AttachmentId,
+                    source_message_id = item.SourceMessageId,
+                    display_name = item.DisplayName,
+                    parsed_text_available = true,
+                    source = ToSource(ResolveSource(item.SourceMessageId)!)
+                }).ToArray();
+            return Serialize(new { attachments = pageAttachments, next_offset = pageAttachments.Length == maximum ? (int?)(offset + pageAttachments.Length) : null });
+        }
         var scoped = InScope(scope).ToDictionary(message => message.MessageId, StringComparer.Ordinal);
         if (messageId is not null && !scoped.ContainsKey(messageId))
         {
@@ -279,8 +324,10 @@ public sealed class ScopedMcpToolService(
         if (_metadata is IMcpAttachmentPageStore pageStore)
         {
             var page = pageStore.ReadAttachmentText(scope, id, offset, maximum);
-            var source = InScope(scope).SingleOrDefault(item => item.MessageId == page.SourceMessageId)
-                ?? throw ObjectUnavailable();
+            var source = _messages is IScopedMessageLookupStore lookup
+                ? lookup.ReadScopedMessage(scope, page.SourceMessageId)
+                : InScope(scope).SingleOrDefault(item => item.MessageId == page.SourceMessageId);
+            if (source is null) throw ObjectUnavailable();
             return Serialize(new { attachment_id = page.AttachmentId, source_message_id = page.SourceMessageId,
                 offset = page.Offset, text = page.Text, next_offset = page.NextOffset, locator = page.Locator,
                 source = ToSource(source) });

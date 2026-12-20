@@ -16,7 +16,7 @@ public sealed partial class LoopbackOneBotClient : IReadOnlyOneBotClient, IDispo
     private readonly HttpClient _http;
     private readonly HttpClient _fileStreamHttp;
     private readonly TimeProvider _timeProvider;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     /// <summary>Transport metadata only: no account, peer, body or credential leaves these hooks.</summary>
     public event Action? EventStreamConnected;

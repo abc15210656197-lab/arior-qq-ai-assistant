@@ -245,9 +245,10 @@ internal sealed partial class MemoryControlRouter(IAcademicDrawerSource source, 
         _ = Task.Run(async () =>
         {
             AcademicRecheckCommand completed;
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(lifetime, requestToken);
             try
             {
-                var result = await source.RecheckSingleItemWhenIdleAsync(itemId, requestToken).ConfigureAwait(false);
+                var result = await source.RecheckSingleItemWhenIdleAsync(itemId, linked.Token).ConfigureAwait(false);
                 completed = job with { State = "completed", Result = result };
             }
             catch (AcademicRecheckBusyException) { completed = job with { State = "busy" }; }

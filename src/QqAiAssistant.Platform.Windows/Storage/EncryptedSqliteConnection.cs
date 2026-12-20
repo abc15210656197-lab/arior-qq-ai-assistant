@@ -49,7 +49,14 @@ internal sealed class EncryptedSqliteConnection : IDisposable
             Execute("PRAGMA temp_store=MEMORY");
             Execute("PRAGMA trusted_schema=OFF");
             Execute("PRAGMA foreign_keys=ON");
-            _ = Query("SELECT count(*) FROM sqlite_master"); // Force an authenticated key check.
+            try
+            {
+                _ = Query("SELECT count(*) FROM sqlite_master"); // Force an authenticated key check.
+            }
+            catch (IOException ex) when (ex.Data["SqliteCode"] is int code && code is SqliteNotADb or SqliteAuth)
+            {
+                throw new CryptographicException("Encrypted archive key verification failed.", ex);
+            }
             // 64 MiB decrypted page cache (lazily allocated) prevents SQLCipher full-page re-decryption thrashing on large archives.
             Execute("PRAGMA cache_size=-65536");
             if (!readOnly)
@@ -116,10 +123,16 @@ internal sealed class EncryptedSqliteConnection : IDisposable
         catch { statement.Dispose(); throw; }
     }
 
+    private const int SqliteAuth = 23;
+    private const int SqliteNotADb = 26;
+
     private static byte[] Utf8(string value) => Encoding.UTF8.GetBytes(value + '\0');
     private static void Check(int result)
     {
-        if (result != 0) throw new IOException($"Encrypted archive operation failed (SQLite code {result}).");
+        if (result == 0) return;
+        var error = new IOException($"Encrypted archive operation failed (SQLite code {result}).");
+        error.Data["SqliteCode"] = result;
+        throw error;
     }
 
     public void Dispose()

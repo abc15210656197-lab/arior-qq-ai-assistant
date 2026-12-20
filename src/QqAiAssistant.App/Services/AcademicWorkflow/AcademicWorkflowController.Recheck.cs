@@ -6,6 +6,7 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 internal sealed partial class AcademicWorkflowController
 {
     private CancellationTokenSource? _itemRecheckRun;
+    private Task? _itemRecheckTask;
     private string? _recheckActiveGroup;
     private string? _recheckActiveStage;
     private string? _recheckTriggerReason;
@@ -27,6 +28,7 @@ internal sealed partial class AcademicWorkflowController
         string account;
         DateTimeOffset enabledAt;
         CancellationTokenSource operation;
+        TaskCompletionSource recheckFinished;
         AcademicGroupBackgroundModelSelection? selectedProvider;
         var triggerReason = afterParticipation ? "选择参加后回查原通知"
             : singleItemWhenIdle ? "Arior 控制接口单条重核"
@@ -59,6 +61,8 @@ internal sealed partial class AcademicWorkflowController
                 (_learningRetryAfter, _learningFailures) = (learningRetry, learningFailures);
             }
             operation = _itemRecheckRun = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+            recheckFinished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            _itemRecheckTask = recheckFinished.Task;
             _recheckActiveGroup = batch.Source.GroupName;
             _recheckTriggerReason = triggerReason;
             _recheckActiveStage = afterParticipation ? "正在回查通知与附带网页，补全报名截止与活动时间…" : "正在回查这条通知、附带网页和同群的历史安排…";
@@ -164,20 +168,24 @@ internal sealed partial class AcademicWorkflowController
         }
         finally
         {
+            var disposed = false;
             lock (_gate)
             {
+                disposed = _disposed;
                 if (ReferenceEquals(_itemRecheckRun, operation))
                 {
                     _itemRecheckRun = null;
+                    _itemRecheckTask = null;
                     _recheckActiveGroup = _recheckActiveStage = null;
                     _recheckTriggerReason = null;
                     _recheckActiveStartedUtc = null;
                     _recheckActiveMessages = [];
                 }
                 operation.Dispose();
-                if (!_disposed) Signal();
+                if (!disposed) Signal();
             }
-            Changed?.Invoke();
+            recheckFinished.TrySetResult();
+            if (!disposed) Changed?.Invoke();
         }
     }
 

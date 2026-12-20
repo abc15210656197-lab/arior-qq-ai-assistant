@@ -54,15 +54,15 @@ public sealed partial class LiveDesktopSession
         catch (HttpRequestException) { throw QqAttachmentFailures.Create("qq_source_transport"); }
         catch (OperationCanceledException) when (!token.IsCancellationRequested) { throw QqAttachmentFailures.Create("qq_source_timeout"); }
         verify();
-        using var handler = new SocketsHttpHandler { UseProxy = false, UseCookies = false, AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.None };
-        using var http = new HttpClient(handler) { Timeout = TimeSpan.FromSeconds(25) };
+        using var downloadTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        downloadTimeout.CancelAfter(TimeSpan.FromSeconds(25));
         Stream? bytes = null;
         try
         {
-            using var response = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            using var response = await QqMediaHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, downloadTimeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) throw QqAttachmentFailures.Create("qq_download_rejected");
-            await using var stream = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-            bytes = await OriginalStore.SnapshotAsync(stream, token).ConfigureAwait(false);
+            await using var stream = await response.Content.ReadAsStreamAsync(downloadTimeout.Token).ConfigureAwait(false);
+            bytes = await OriginalStore.SnapshotAsync(stream, downloadTimeout.Token).ConfigureAwait(false);
             if (bytes.Length < 1) throw QqAttachmentFailures.Create("file_size");
             verify();
             var result = bytes; bytes = null; return result;

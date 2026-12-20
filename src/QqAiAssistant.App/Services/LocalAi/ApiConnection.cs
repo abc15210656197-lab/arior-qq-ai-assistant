@@ -83,6 +83,7 @@ public static class ApiConnection
         {
             if (File.Exists(SettingsPath))
             {
+                CliProxyRuntimePolicy.AssertManagedPath(SettingsPath);
                 var bytes = File.ReadAllBytes(SettingsPath);
                 if (bytes.Length is < 2 or > 4096) return null;
                 using var json = JsonDocument.Parse(bytes);
@@ -104,6 +105,10 @@ public static class ApiConnection
     internal static void Save(ApiConnectionSettings settings)
     {
         ArgumentNullException.ThrowIfNull(settings);
+        var directory = Path.GetDirectoryName(SettingsPath)!;
+        Directory.CreateDirectory(directory);
+        CliProxyRuntimePolicy.AssertManagedPath(directory);
+        if (File.Exists(SettingsPath)) CliProxyRuntimePolicy.AssertManagedPath(SettingsPath);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(new
         {
             schema = "arior-api-connection/v1",
@@ -114,10 +119,19 @@ public static class ApiConnection
         var pending = SettingsPath + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            File.WriteAllBytes(pending, bytes);
+            using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096, FileOptions.WriteThrough))
+            {
+                stream.Write(bytes);
+                stream.Flush(true);
+            }
+            CliProxyRuntimePolicy.AssertManagedPath(pending);
             if (File.Exists(SettingsPath)) File.Replace(pending, SettingsPath, destinationBackupFileName: null);
             else File.Move(pending, SettingsPath);
         }
-        finally { if (File.Exists(pending)) File.Delete(pending); }
+        finally
+        {
+            if (File.Exists(pending))
+                try { File.Delete(pending); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        }
     }
 }

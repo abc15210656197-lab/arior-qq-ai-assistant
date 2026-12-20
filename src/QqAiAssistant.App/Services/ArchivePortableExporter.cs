@@ -53,8 +53,11 @@ public static class ArchivePortableExporter
         Directory.CreateDirectory(parentFull);
 
         var outputDirectory = CreateUniqueExportDirectory(parentFull, exportedAtUtc, zone);
-        var conversationsDirectory = Path.Combine(outputDirectory, "conversations");
-        Directory.CreateDirectory(conversationsDirectory);
+        var completed = false;
+        try
+        {
+            var conversationsDirectory = Path.Combine(outputDirectory, "conversations");
+            Directory.CreateDirectory(conversationsDirectory);
 
         progress?.Report(new ArchiveExportProgress(0, 0, 0, "正在读取归档目录…"));
         var catalog = archive.ReadExportCatalog();
@@ -142,9 +145,23 @@ public static class ArchivePortableExporter
         WriteManifestAndReadme(outputDirectory, exportedAtUtc, zone, catalog.AccountId, exportedConversations,
             totalMessages, chatSessionsExported, includedAcademic);
 
+        completed = true;
         progress?.Report(new ArchiveExportProgress(totalConversations, totalConversations, totalMessages, "导出完成"));
         return new ArchivePortableExportResult(outputDirectory, exportedConversations.Count, totalMessages,
             chatSessionsExported, includedAcademic, exportedAtUtc);
+        }
+        finally
+        {
+            if (!completed)
+            {
+                try
+                {
+                    if (Directory.Exists(outputDirectory))
+                        Directory.Delete(outputDirectory, recursive: true);
+                }
+                catch { /* Best-effort cleanup of incomplete plaintext export. */ }
+            }
+        }
     }
 
     private static string CreateUniqueExportDirectory(string parentDirectory, DateTimeOffset utcNow, TimeZoneInfo zone)
@@ -177,7 +194,7 @@ public static class ArchivePortableExporter
         var builder = new StringBuilder(48);
         foreach (var ch in displayName.Trim())
         {
-            if (invalidChars.Contains(ch) || char.IsControl(ch))
+            if (invalidChars.Contains(ch) || char.IsControl(ch) || char.GetUnicodeCategory(ch) == UnicodeCategory.Format)
             {
                 builder.Append('_');
             }

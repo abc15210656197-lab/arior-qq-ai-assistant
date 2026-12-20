@@ -556,7 +556,7 @@ public sealed class CodexCliAiClientTests
     [Fact]
     public void AppServerOrphanRegistryRoundTripsAndRemovesFileWhenEmpty()
     {
-        var tempPath = Path.Combine(Path.GetTempPath(), $"arior-codex-orphans-{Guid.NewGuid():N}.json");
+        var tempPath = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"arior-codex-orphans-{Guid.NewGuid():N}.json");
         try
         {
             Assert.Empty(CodexCliAppServerPool.LoadOrphanRegistry(tempPath));

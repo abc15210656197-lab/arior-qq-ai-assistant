@@ -469,6 +469,30 @@ public sealed class ModelUsageLedgerAndViewModelTests : IDisposable
     }
 
     [Fact]
+    public async Task TokenAuditEventsShouldMeasureRemainsActiveForAllRequestsWhenDiagnosticsDisabled()
+    {
+        var dbPath = Path.Combine(_tempDir, "should-measure.db");
+        await using var ledger = LocalModelUsageLedger.OpenForTests(dbPath, _key);
+        var previousCurrent = TokenAuditEvents.Current;
+        var previousLedger = TokenAuditEvents.Ledger;
+        try
+        {
+            TokenAuditEvents.Current = null;
+            TokenAuditEvents.Ledger = ledger;
+            var chatRequest = new AiRequest("gpt-6.1-terra", "这周有什么作业？", []);
+            Assert.True(TokenAuditEvents.ShouldMeasure(chatRequest));
+
+            TokenAuditEvents.Ledger = null;
+            Assert.False(TokenAuditEvents.ShouldMeasure(chatRequest));
+        }
+        finally
+        {
+            TokenAuditEvents.Current = previousCurrent;
+            TokenAuditEvents.Ledger = previousLedger;
+        }
+    }
+
+    [Fact]
     public void Charts_render_in_STA_with_data_and_when_empty()
     {
         Exception? failure = null;

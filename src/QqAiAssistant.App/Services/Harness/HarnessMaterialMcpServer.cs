@@ -217,8 +217,9 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
             var stream = client.GetStream(); JsonNode? id = null;
             try
             {
-                var request = await HarnessProviderGateway.ReadRequestAsync(stream, timeout.Token).ConfigureAwait(false);
-                Authenticate(request);
+                var request = await HarnessProviderGateway.ReadRequestAsync(stream, timeout.Token,
+                    validateHeaders: (_, _, headers) => AuthenticateHeaders(headers),
+                    maximumBodyBytes: 32 * 1024).ConfigureAwait(false);
                 var setId = request.Path.Split('/').Last();
                 if (!request.Path.StartsWith("/v1/materials/", StringComparison.Ordinal) || !Guid.TryParseExact(setId, "N", out var guid) ||
                     request.Path != "/v1/materials/" + guid.ToString("N"))
@@ -272,7 +273,9 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
             {
                 var code = error is HarnessMaterialReadException material ? material.Code : "invalid_rpc";
                 var status = code is "material_scope_revoked" or "authentication_failed" ? 403 : 400;
-                try { await HarnessProviderGateway.WriteJsonAsync(stream, status, RpcError(id, -32000), token).ConfigureAwait(false); }
+                using var errorTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+                errorTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                try { await HarnessProviderGateway.WriteJsonAsync(stream, status, RpcError(id, -32000), errorTimeout.Token).ConfigureAwait(false); }
                 catch (Exception failure) when (failure is IOException or OperationCanceledException or ObjectDisposedException) { }
             }
         }
@@ -446,10 +449,10 @@ public sealed partial class HarnessMaterialMcpServer : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(handle);
         if (!ReferenceEquals(handle.Owner, this)) throw new ArgumentException("Material set belongs to a different server.");
     }
-    private void Authenticate(HarnessProviderGateway.Incoming request)
+    private void AuthenticateHeaders(Dictionary<string, string> headers)
     {
-        if (request.Headers.ContainsKey("origin") || !request.Headers.TryGetValue("host", out var host) ||
-            host != $"127.0.0.1:{_baseUri!.Port}" || !request.Headers.TryGetValue("authorization", out var auth) || !auth.StartsWith("Bearer ", StringComparison.Ordinal))
+        if (headers.ContainsKey("origin") || !headers.TryGetValue("host", out var host) ||
+            host != $"127.0.0.1:{_baseUri!.Port}" || !headers.TryGetValue("authorization", out var auth) || !auth.StartsWith("Bearer ", StringComparison.Ordinal))
             throw new HarnessMaterialReadException("authentication_failed");
         var bytes = Encoding.UTF8.GetBytes(auth[7..]);
         try { if (!CryptographicOperations.FixedTimeEquals(_token, bytes)) throw new HarnessMaterialReadException("authentication_failed"); }

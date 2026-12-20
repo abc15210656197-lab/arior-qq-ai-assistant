@@ -83,7 +83,7 @@ public sealed class LearningSettingsViewModelTests
     [Fact]
     public async Task Selecting_frequency_saves_to_the_account_and_retains_unsaved_model_choices()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"arior-learning-settings-{Guid.NewGuid():N}.db");
+        var path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"arior-learning-settings-{Guid.NewGuid():N}.db");
         var key = RandomNumberGenerator.GetBytes(32);
         const string account = "10001";
         try
@@ -134,7 +134,7 @@ public sealed class LearningSettingsViewModelTests
     [Fact]
     public async Task Picking_an_advanced_option_saves_it_at_once_without_leaving_other_settings_unsaved()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"arior-advanced-options-{Guid.NewGuid():N}.db");
+        var path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"arior-advanced-options-{Guid.NewGuid():N}.db");
         var key = RandomNumberGenerator.GetBytes(32);
         const string account = "10001";
         const string publisherRow = "谁发的改期或取消可以直接生效";
@@ -308,7 +308,7 @@ public sealed class LearningSettingsViewModelTests
     [Fact]
     public async Task QuietWindowAndManualRejectRulesPersistThroughViewModel()
     {
-        var path = Path.Combine(Path.GetTempPath(), $"arior-quiet-reject-{Guid.NewGuid():N}.db");
+        var path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"arior-quiet-reject-{Guid.NewGuid():N}.db");
         var key = RandomNumberGenerator.GetBytes(32);
         const string account = "10002";
         try

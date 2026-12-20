@@ -24,7 +24,8 @@ internal sealed class FixtureMessageSource : IFixtureMessageSource
     };
     private static readonly Regex IsoTimestamp = new(
         "^(?<date>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(?:\\.(?<fraction>[0-9]{1,7}))?(?<zone>Z|[+-][0-9]{2}:[0-9]{2})$",
-        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture);
+        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture,
+        TimeSpan.FromMilliseconds(500));
 
     private readonly string _fixturePath;
     private readonly string _batchId;

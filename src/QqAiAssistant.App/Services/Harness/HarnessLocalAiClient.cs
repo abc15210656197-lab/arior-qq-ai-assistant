@@ -376,7 +376,7 @@ public sealed class HarnessLocalAiClient : IStreamingLocalAiClient, ILocalAiRequ
                 var projectedWireBytes = partsPayload.Length + (long)systemBytes + fullReadImages.Sum(image =>
                     HarnessFullReadImageRequest.Base64Length(image.Asset.EncodedByteCount) + 512);
                 var stopwatch = Stopwatch.StartNew();
-                var audit = TokenAuditEvents.Current is { Enabled: true }
+                var audit = TokenAuditEvents.ShouldMeasure(captured)
                     ? TokenAuditEvents.Measure(captured, projectedWireBytes, systemBytes, systemText.Length,
                         selectedImages, hasMaterialTools: imageView is not null || fileView is not null, streaming: progress is not null,
                         directCodexModel: UsesCodexVisualBudget ? options.ModelId : null)

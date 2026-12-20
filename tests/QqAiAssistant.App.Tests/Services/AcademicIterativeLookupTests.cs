@@ -371,6 +371,30 @@ public sealed class AcademicIterativeLookupTests
     }
 
     [Fact]
+    public async Task ConsecutiveEmptyLookupRoundsStopEarlyInsteadOfExhaustingUnlimitedCap()
+    {
+        var calls = 0;
+        var expansions = 0;
+        var notice = Notice();
+        var result = await AcademicContextExpansion.RunAsync([notice], part =>
+            {
+                calls++;
+                return Reply(part[0], Earlier, Undated);
+            },
+            (current, _, _) =>
+            {
+                expansions++;
+                return Task.FromResult<AcademicNotice?>(current);
+            }, default, limits: _ => new(AcademicReadingOptions.UnlimitedLookupRoundsCap, AcademicReadingOptions.UnlimitedContextCap));
+
+        Assert.Equal(3, calls);
+        Assert.Equal(3, expansions);
+        var pending = Assert.Single(result[notice.Source.MessageId]);
+        Assert.True(pending.NeedsReview);
+        Assert.Contains("连续多轮补查", pending.ReviewReason, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ThePromptsDocumentTheLookupContract()
     {
         foreach (var question in new[] { AcademicExtractionPrompt.OfficialQuestion, AcademicExtractionPrompt.CommunityQuestion,

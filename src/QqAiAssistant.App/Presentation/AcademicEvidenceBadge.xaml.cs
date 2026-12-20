@@ -50,7 +50,8 @@ internal partial class AcademicEvidenceBadge : UserControl
         if (sender is not Button { DataContext: PopupExcerpt row } || _drawer is not { } drawer) return;
         e.Handled = true;
         drawer.CloseEvidenceDialog();
-        await drawer.OpenEvidenceExcerptAsync(row.Excerpt);
+        try { await drawer.OpenEvidenceExcerptAsync(row.Excerpt); }
+        catch (Exception error) when (error is not OutOfMemoryException) { }
     }
 
     private async void OpenMaterial_OnClick(object sender, RoutedEventArgs e)
@@ -58,7 +59,11 @@ internal partial class AcademicEvidenceBadge : UserControl
         if (sender is not Button { DataContext: PopupExcerpt { Excerpt: { MaterialUri: { } uri } excerpt } } ||
             _drawer is not { } drawer) return;
         e.Handled = true;
-        if (await drawer.CanShowEvidenceExcerptAsync(excerpt)) LinkDisplayFormatter.OpenSafeWebUri(uri);
+        try
+        {
+            if (await drawer.CanShowEvidenceExcerptAsync(excerpt)) LinkDisplayFormatter.OpenSafeWebUri(uri);
+        }
+        catch (Exception error) when (error is not OutOfMemoryException) { }
     }
 
     private async void Attachment_OnClick(object sender, RoutedEventArgs e)
@@ -67,7 +72,8 @@ internal partial class AcademicEvidenceBadge : UserControl
             e is not AcademicAttachmentClickEventArgs { Attachment: { } attachment } || _drawer is not { } drawer) return;
         e.Handled = true;
         if (!attachment.IsImage) drawer.CloseEvidenceDialog();
-        await drawer.OpenEvidenceExcerptAttachmentAsync(row.Excerpt, attachment);
+        try { await drawer.OpenEvidenceExcerptAttachmentAsync(row.Excerpt, attachment); }
+        catch (Exception error) when (error is not OutOfMemoryException) { }
     }
 
     private sealed record PopupDocument(string Field, IReadOnlyList<PopupExcerpt> Excerpts)

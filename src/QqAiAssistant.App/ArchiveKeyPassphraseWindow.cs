@@ -24,12 +24,14 @@ internal sealed class ArchiveKeyPassphraseWindow : Window
     private readonly VerifiedRuntimeLayout? _recoveryRuntime;
     private readonly bool _requireConfirmation;
     private bool _busy;
+    private bool _closed;
 
     private ArchiveKeyPassphraseWindow(string title, string description, bool requireConfirmation,
         string? initialFilePath = null, VerifiedRuntimeLayout? recoveryRuntime = null)
     {
         _requireConfirmation = requireConfirmation;
         _recoveryRuntime = recoveryRuntime;
+        Closed += (_, _) => _closed = true;
 
         Title = title;
         Width = 480;
@@ -264,10 +266,16 @@ internal sealed class ArchiveKeyPassphraseWindow : Window
         {
             await Task.Run(() => ArchiveKeyRecovery.RestoreRecoveryFile(
                 _recoveryRuntime, path, passphrase, overwriteUnreadableKey: true));
+            if (_closed || !IsLoaded) return;
             DialogResult = true;
+        }
+        catch (InvalidOperationException) when (_closed || !IsLoaded)
+        {
+            // The dialog closed while recovery finished; ignore DialogResult transition failure.
         }
         catch (Exception ex) when (ex is ArgumentException or CryptographicException or IOException or UnauthorizedAccessException)
         {
+            if (_closed || !IsLoaded) return;
             SetBusy(false);
             ShowError($"恢复失败：{ex.Message}");
         }

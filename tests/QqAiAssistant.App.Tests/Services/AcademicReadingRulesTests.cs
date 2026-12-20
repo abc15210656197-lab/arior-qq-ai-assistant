@@ -295,7 +295,7 @@ public sealed class AcademicReadingRulesTests
 
     private sealed class ArchiveFixture : IDisposable
     {
-        private readonly string _path = Path.Combine(Path.GetTempPath(), "academic-rules-" + Guid.NewGuid().ToString("N") + ".db");
+        private readonly string _path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", "academic-rules-" + Guid.NewGuid().ToString("N") + ".db");
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
         private EncryptedMessageArchive? _archive;
         internal EncryptedMessageArchive Archive => _archive!;

@@ -268,7 +268,8 @@ public sealed class SnowLumaLoginSession : IQqLoginSession
         finally
         {
             CryptographicOperations.ZeroMemory(bytes);
-            if (File.Exists(pending)) File.Delete(pending);
+            if (File.Exists(pending))
+                try { File.Delete(pending); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
 

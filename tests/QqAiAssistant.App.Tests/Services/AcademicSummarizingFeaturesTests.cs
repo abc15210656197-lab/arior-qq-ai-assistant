@@ -748,7 +748,7 @@ public sealed class AcademicSummarizingFeaturesTests
 
     private sealed class TestArchive : IDisposable
     {
-        private readonly string _path = Path.Combine(Path.GetTempPath(), $"arior-sum-features-{Guid.NewGuid():N}.db");
+        private readonly string _path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"arior-sum-features-{Guid.NewGuid():N}.db");
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
         private EncryptedMessageArchive? _archive;
 

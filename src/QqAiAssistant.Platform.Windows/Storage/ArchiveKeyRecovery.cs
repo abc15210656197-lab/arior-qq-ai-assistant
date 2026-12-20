@@ -91,12 +91,18 @@ public static class ArchiveKeyRecovery
         var archiveKeyPath = Path.Combine(runtime.State, "archive-key.dpapi");
         var modelUsageKeyPath = Path.Combine(runtime.State, "model-usage-key.dpapi");
         var databasePath = Path.Combine(runtime.Database, "messages.db");
+        var modelUsageDatabasePath = Path.Combine(runtime.Database, "model-usage.db");
         ManagedPathGuard.ValidateExistingPathChain(runtime.Layout, archiveKeyPath);
         ManagedPathGuard.ValidateExistingPathChain(runtime.Layout, modelUsageKeyPath);
         ManagedPathGuard.ValidateExistingPathChain(runtime.Layout, databasePath);
+        ManagedPathGuard.ValidateExistingPathChain(runtime.Layout, modelUsageDatabasePath);
+        ValidateManagedPathAcl(archiveKeyPath);
+        ValidateManagedPathAcl(modelUsageKeyPath);
+        ValidateManagedPathAcl(databasePath);
+        ValidateManagedPathAcl(modelUsageDatabasePath);
 
         return RestoreToPaths(fullBackupPath, archiveKeyPath, modelUsageKeyPath, databasePath, passphrase,
-            overwriteUnreadableKey);
+            overwriteUnreadableKey, modelUsageDatabasePath);
     }
 
     internal static ArchiveKeyBackupSummary ExportFromProtectedFiles(string archiveKeyPath, string? modelUsageKeyPath,
@@ -182,7 +188,8 @@ public static class ArchiveKeyRecovery
     }
 
     internal static ArchiveKeyRestoreResult RestoreToPaths(string backupPath, string archiveKeyPath,
-        string? modelUsageKeyPath, string? databasePath, ReadOnlySpan<char> passphrase, bool overwriteUnreadableKey)
+        string? modelUsageKeyPath, string? databasePath, ReadOnlySpan<char> passphrase, bool overwriteUnreadableKey,
+        string? modelUsageDatabasePath = null)
     {
         ValidatePassphrase(passphrase);
         var jsonBytes = ReadBoundedBackupBytes(RequireNormalizedFilePath(backupPath, nameof(backupPath)));
@@ -238,7 +245,8 @@ public static class ArchiveKeyRecovery
         var restoredModelUsageKey = false;
         if (decrypted.ModelUsageKey is { } modelUsageKey && !string.IsNullOrWhiteSpace(modelUsageKeyPath))
         {
-            restoredModelUsageKey = TryRestoreAuxiliaryDpapiKey(modelUsageKeyPath, modelUsageKey, overwriteUnreadableKey);
+            restoredModelUsageKey = TryRestoreAuxiliaryDpapiKey(modelUsageKeyPath, modelUsageKey, modelUsageDatabasePath,
+                overwriteUnreadableKey);
         }
 
         return new ArchiveKeyRestoreResult(restoredArchiveKey, alreadyIntact, restoredModelUsageKey,
@@ -405,7 +413,8 @@ public static class ArchiveKeyRecovery
         }
     }
 
-    private static bool TryRestoreAuxiliaryDpapiKey(string keyPath, byte[] keyBytes, bool overwriteUnreadableKey)
+    private static bool TryRestoreAuxiliaryDpapiKey(string keyPath, byte[] keyBytes, string? databasePath,
+        bool overwriteUnreadableKey)
     {
         if (File.Exists(keyPath))
         {
@@ -415,6 +424,18 @@ public static class ArchiveKeyRecovery
             {
                 existing = ReadProtectedKeyFile(keyPath, "Existing auxiliary key invalid.");
                 readable = true;
+                if (CryptographicOperations.FixedTimeEquals(existing, keyBytes))
+                    return false;
+                if (overwriteUnreadableKey &&
+                    !string.IsNullOrWhiteSpace(databasePath) &&
+                    File.Exists(databasePath) &&
+                    !CanOpenSqlCipherDatabase(databasePath, existing) &&
+                    CanOpenSqlCipherDatabase(databasePath, keyBytes))
+                {
+                    BackupUnreadableKeyFile(keyPath);
+                    WriteDpapiKeyFile(keyPath, keyBytes);
+                    return true;
+                }
                 return false;
             }
             catch (CryptographicException) when (!readable && overwriteUnreadableKey)
@@ -435,6 +456,12 @@ public static class ArchiveKeyRecovery
 
         WriteDpapiKeyFile(keyPath, keyBytes);
         return true;
+    }
+
+    private static void ValidateManagedPathAcl(string path)
+    {
+        if (Path.Exists(path) && !WindowsAcl.InspectManagedChild(path).IsAcceptable)
+            throw new UnauthorizedAccessException($"受管密钥或归档文件权限异常：{Path.GetFileName(path)}");
     }
 
     private static bool CanOpenSqlCipherDatabase(string databasePath, byte[] key)

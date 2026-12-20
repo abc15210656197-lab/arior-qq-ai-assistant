@@ -44,9 +44,7 @@ internal sealed class MemoryControlService : IAsyncDisposable
         {
             while (!_lifetime.IsCancellationRequested)
             {
-                using var pipe = new NamedPipeServerStream(_pipeName, PipeDirection.InOut, 1,
-                    PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
-                    4096, 4096);
+                using var pipe = McpNamedPipeServerFactory.Create(_pipeName, 1);
                 lock (_gate)
                 {
                     if (_lifetime.IsCancellationRequested) return;

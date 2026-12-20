@@ -116,6 +116,7 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
     private readonly Lock _dbLock = new();
     private readonly EncryptedSqliteConnection _connection;
     private readonly VerifiedRuntimeLayout? _runtime;
+    private readonly StorageWriteGate? _writeGate;
     private readonly string? _legacyAuditDirectory;
     private readonly Channel<LocalTokenAuditEvent> _queue = Channel.CreateBounded<LocalTokenAuditEvent>(
         new BoundedChannelOptions(512) { FullMode = BoundedChannelFullMode.Wait });
@@ -133,10 +134,12 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
     private LocalModelUsageLedger(
         EncryptedSqliteConnection connection,
         VerifiedRuntimeLayout? runtime,
+        StorageWriteGate? writeGate,
         string? legacyAuditDirectory)
     {
         _connection = connection;
         _runtime = runtime;
+        _writeGate = writeGate;
         _legacyAuditDirectory = legacyAuditDirectory;
         InitializeSchema(connection);
         _writer = Task.Run(WriteLoopAsync);
@@ -149,7 +152,9 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
     {
         ArgumentNullException.ThrowIfNull(runtime);
         new ManagedRuntimeFileSystem(runtime).CreateApplicationDirectories();
-        return runtime.WriteGate.Execute(StorageWriteKind.Database, 512 * 1024, () =>
+        // Best-effort telemetry ledger uses its own write gate so ledger I/O or key errors never latch the primary archive read-only.
+        var writeGate = runtime.CreateIsolatedWriteGate();
+        return writeGate.Execute(StorageWriteKind.Database, 512 * 1024, () =>
         {
             var databasePath = Path.Combine(runtime.Database, "model-usage.db");
             var keyPath = Path.Combine(runtime.State, "model-usage-key.dpapi");
@@ -178,7 +183,7 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
                 var connection = new EncryptedSqliteConnection(databasePath, key);
                 try
                 {
-                    return new LocalModelUsageLedger(connection, runtime, Path.Combine(runtime.Logs, "Diagnostics"));
+                    return new LocalModelUsageLedger(connection, runtime, writeGate, Path.Combine(runtime.Logs, "Diagnostics"));
                 }
                 catch
                 {
@@ -198,7 +203,7 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
         var layout = FixedRuntimeLayout.CreateProduction();
         ManagedPathGuard.ValidateExistingPathChain(layout, databasePath);
         var connection = new EncryptedSqliteConnection(databasePath, key);
-        try { return new LocalModelUsageLedger(connection, null, legacyAuditDirectory); }
+        try { return new LocalModelUsageLedger(connection, null, null, legacyAuditDirectory); }
         catch { connection.Dispose(); throw; }
     }
 
@@ -708,10 +713,10 @@ public sealed class LocalModelUsageLedger : IAsyncDisposable
             }
         }
 
-        if (_runtime is null) return WriteCore();
+        if (_writeGate is null) return WriteCore();
 
         var count = 0;
-        var ok = _runtime.WriteGate.Execute(StorageWriteKind.HistoryBackfill, estimatedBytes, () =>
+        var ok = _writeGate.Execute(StorageWriteKind.HistoryBackfill, estimatedBytes, () =>
         {
             count = WriteCore();
             return true;

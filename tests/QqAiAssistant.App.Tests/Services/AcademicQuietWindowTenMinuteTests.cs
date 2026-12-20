@@ -572,7 +572,7 @@ public sealed class AcademicQuietWindowTenMinuteTests
 
     private sealed class Fixture : IDisposable
     {
-        private readonly string _path = Path.Combine(Path.GetTempPath(), "quiet-ten-" + Guid.NewGuid().ToString("N") + ".db");
+        private readonly string _path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", "quiet-ten-" + Guid.NewGuid().ToString("N") + ".db");
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
         private EncryptedMessageArchive? _archive;
         internal AcademicWorkflowStore Open()

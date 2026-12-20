@@ -817,7 +817,7 @@ public sealed class AcademicCommunityHistoryIntegrationTests
     private sealed class ArchiveFixture : IDisposable
     {
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
-        private readonly string _path = Path.Combine(Path.GetTempPath(), "academic-history-" + Guid.NewGuid().ToString("N") + ".db");
+        private readonly string _path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", "academic-history-" + Guid.NewGuid().ToString("N") + ".db");
         private EncryptedMessageArchive? _archive;
         internal EncryptedMessageArchive Open()
         {

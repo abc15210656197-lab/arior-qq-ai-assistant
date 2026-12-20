@@ -32,11 +32,13 @@ public sealed partial class AcademicWorkflowStore
     };
 
     private readonly Lock _sync = new();
+    private readonly Lock _examQuoteCacheSync = new();
     private readonly EncryptedMessageArchive _archive;
     private readonly string _accountId;
     private readonly Dictionary<string, AcademicJob> _pending = new(StringComparer.Ordinal);
     private readonly Dictionary<string, DateTimeOffset> _processed = new(StringComparer.Ordinal);
     private readonly HashSet<(string GroupId, string MessageId, long SentTicks, string Quote)> _verifiedExamScheduleQuotes = [];
+    private readonly Queue<(string GroupId, string MessageId, long SentTicks, string Quote)> _verifiedExamScheduleQuoteOrder = [];
     private AcademicWorkflowState _state;
     private string? _previousPayload;
     private string _currentRecipient = CodexRecipient;
@@ -81,30 +83,69 @@ public sealed partial class AcademicWorkflowStore
 
     public AcademicWorkflowSnapshot Snapshot(bool includeTimetableItems = true, IReadOnlySet<string>? availableGroupIds = null)
     {
+        bool enabled;
+        DateTimeOffset? enabledAtUtc;
+        string[] groupIds;
+        AcademicItem[] items;
+        AcademicItem[] timetableItems;
+        int pendingCount;
+        int previewPendingCount;
+        bool previewConfirmed;
+        bool previewSeeded;
+        DateTimeOffset? nextRetryAtUtc;
+        long authorizationVersion;
+        int failedCount;
+        int failedPreviewCount;
+        bool requiresProviderAuthorization;
+        AcademicTimetable[]? timetables;
+        string[] communityGroupIds;
+        DateTimeOffset? communityThroughUtc;
+        long communityAuthorizationVersion;
+        DateTimeOffset? serviceRetryAtUtc;
+        AcademicUndoState undoState;
         lock (_sync)
         {
             // Hiding a conversation changes the current view, never the saved schedule or its queue.
-            var items = (availableGroupIds is null ? _state.Items : AuthorizedItemViews(availableGroupIds))
+            items = (availableGroupIds is null ? _state.Items : AuthorizedItemViews(availableGroupIds))
                 .Where(item => !item.RemovedFromUnrelated).ToArray();
             var pending = _pending.Values.Where(job => availableGroupIds is null || availableGroupIds.Contains(job.Source.GroupId)).ToArray();
-            return new AcademicWorkflowSnapshot(_state.Enabled, _state.EnabledAtUtc, Array.AsReadOnly(_state.GroupIds.ToArray()),
-                includeTimetableItems ? [.. AcademicExamPreparation.Project(items, HasExamScheduleQuote)
-                    .Select(CopyItem), .. _timetableItems]
-                    : items.Select(CopyItem).ToArray(),
-                pending.Length, pending.Count(job => job.IsPreview),
-                _state.PreviewConfirmed, _state.PreviewSeeded,
-                CanSendToCurrentRecipient ? pending.Where(job => !IsFailed(job) && !job.AttemptInProgress).Select(job => (DateTimeOffset?)job.RetryAtUtc).Min() : null,
-                _state.AuthorizationVersion, pending.Count(IsFailed), pending.Count(job => job.IsPreview && IsFailed(job)),
-                _state.EnabledAtUtc is not null && _state.Recipient != _currentRecipient,
-                includeTimetableItems ? Array.AsReadOnly(_state.Timetables) : null)
-            {
-                CommunityGroupIds = Array.AsReadOnly(_state.CommunityGroupIds),
-                CommunityThroughUtc = _state.CommunityThroughUtc,
-                CommunityAuthorizationVersion = _state.CommunityAuthorizationVersion,
-                ServiceRetryAtUtc = ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow),
-                UndoState = GetUndoState()
-            };
+            enabled = _state.Enabled;
+            enabledAtUtc = _state.EnabledAtUtc;
+            groupIds = _state.GroupIds.ToArray();
+            timetableItems = includeTimetableItems ? _timetableItems : [];
+            pendingCount = pending.Length;
+            previewPendingCount = pending.Count(job => job.IsPreview);
+            previewConfirmed = _state.PreviewConfirmed;
+            previewSeeded = _state.PreviewSeeded;
+            nextRetryAtUtc = CanSendToCurrentRecipient
+                ? pending.Where(job => !IsFailed(job) && !job.AttemptInProgress).Select(job => (DateTimeOffset?)job.RetryAtUtc).Min()
+                : null;
+            authorizationVersion = _state.AuthorizationVersion;
+            failedCount = pending.Count(IsFailed);
+            failedPreviewCount = pending.Count(job => job.IsPreview && IsFailed(job));
+            requiresProviderAuthorization = _state.EnabledAtUtc is not null && _state.Recipient != _currentRecipient;
+            timetables = includeTimetableItems ? _state.Timetables : null;
+            communityGroupIds = _state.CommunityGroupIds;
+            communityThroughUtc = _state.CommunityThroughUtc;
+            communityAuthorizationVersion = _state.CommunityAuthorizationVersion;
+            serviceRetryAtUtc = ReadAcademicServiceHoldUtc(DateTimeOffset.UtcNow);
+            undoState = GetUndoState();
         }
+        // Keep synchronous SQLCipher quote verification outside lock (_sync) so Snapshot does not stall writers or UI refreshes.
+        var projectedItems = includeTimetableItems
+            ? [.. AcademicExamPreparation.Project(items, HasExamScheduleQuote).Select(CopyItem), .. timetableItems]
+            : items.Select(CopyItem).ToArray();
+        return new AcademicWorkflowSnapshot(enabled, enabledAtUtc, Array.AsReadOnly(groupIds),
+            projectedItems, pendingCount, previewPendingCount, previewConfirmed, previewSeeded,
+            nextRetryAtUtc, authorizationVersion, failedCount, failedPreviewCount,
+            requiresProviderAuthorization, timetables is null ? null : Array.AsReadOnly(timetables))
+        {
+            CommunityGroupIds = Array.AsReadOnly(communityGroupIds),
+            CommunityThroughUtc = communityThroughUtc,
+            CommunityAuthorizationVersion = communityAuthorizationVersion,
+            ServiceRetryAtUtc = serviceRetryAtUtc,
+            UndoState = undoState
+        };
     }
 
     internal IReadOnlyList<string> ReadQueuedMessageIds(IReadOnlySet<string>? availableGroupIds = null)
@@ -122,12 +163,20 @@ public sealed partial class AcademicWorkflowStore
     {
         if (source.SentAtUtc == DateTimeOffset.MaxValue) return false;
         var key = (source.GroupId, source.MessageId, source.SentAtUtc.UtcTicks, quote);
-        if (_verifiedExamScheduleQuotes.Contains(key)) return true;
+        lock (_examQuoteCacheSync)
+            if (_verifiedExamScheduleQuotes.Contains(key)) return true;
         var scope = new QueryScope([source.GroupId], source.SentAtUtc, source.SentAtUtc.AddTicks(1), allowContext: true);
         var message = _archive.ReadAcademicContextReply(_accountId, scope, source.MessageId);
         if (!AcademicNoticeContextSelector.PlainText(message).Contains(quote, StringComparison.Ordinal)) return false;
-        if (_verifiedExamScheduleQuotes.Count >= 1024) _verifiedExamScheduleQuotes.Clear();
-        _verifiedExamScheduleQuotes.Add(key);
+        lock (_examQuoteCacheSync)
+        {
+            if (_verifiedExamScheduleQuotes.Add(key))
+            {
+                _verifiedExamScheduleQuoteOrder.Enqueue(key);
+                while (_verifiedExamScheduleQuotes.Count > 1024 && _verifiedExamScheduleQuoteOrder.TryDequeue(out var oldest))
+                    _verifiedExamScheduleQuotes.Remove(oldest);
+            }
+        }
         return true;
     }
 
@@ -1447,6 +1496,27 @@ public sealed partial class AcademicWorkflowStore
                 if (Encoding.UTF8.GetByteCount(payload) > EncryptedMessageArchive.MaximumAcademicWorkflowBytes)
                 {
                     next = next with { Learning = _state.Learning };
+                    payload = JsonSerializer.Serialize(next, JsonOptions);
+                }
+            }
+        }
+        if (Encoding.UTF8.GetByteCount(payload) > EncryptedMessageArchive.MaximumAcademicWorkflowBytes)
+        {
+            // Diagnostic ledger history and replaced knowledge cards must never block user edits, Disable(), or Undo/Redo.
+            if (next.KnowledgeCards is { Length: > 0 } cards && cards.Any(card => card.Status == AcademicKnowledgeStatus.Replaced))
+            {
+                var activeCards = cards.Where(card => card.Status != AcademicKnowledgeStatus.Replaced).ToArray();
+                next = next with { KnowledgeCards = activeCards.Length == 0 ? null : activeCards };
+                payload = JsonSerializer.Serialize(next, JsonOptions);
+            }
+            if (next.ProcessingLedger is { Length: > 0 } ledger &&
+                Encoding.UTF8.GetByteCount(payload) > EncryptedMessageArchive.MaximumAcademicWorkflowBytes)
+            {
+                var keep = ledger.Length;
+                while (keep > 0 && Encoding.UTF8.GetByteCount(payload) > EncryptedMessageArchive.MaximumAcademicWorkflowBytes)
+                {
+                    keep = keep > 1 ? keep / 2 : 0;
+                    next = next with { ProcessingLedger = keep == 0 ? null : ledger[..keep] };
                     payload = JsonSerializer.Serialize(next, JsonOptions);
                 }
             }

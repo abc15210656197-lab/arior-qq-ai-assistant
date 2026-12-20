@@ -12,6 +12,8 @@ public sealed class OpenedAttachmentStore(VerifiedRuntimeLayout runtime)
     private const int BufferSize = 64 * 1024;
     private const int MaximumNameLength = 144;
     private static readonly char[] InvalidNameCharacters = Path.GetInvalidFileNameChars();
+    // Temporary plaintext copies must not latch the primary archive write gate on transient AV/viewer I/O errors.
+    private readonly StorageWriteGate _writeGate = runtime.CreateIsolatedWriteGate();
 
     private int _swept;
 
@@ -22,14 +24,19 @@ public sealed class OpenedAttachmentStore(VerifiedRuntimeLayout runtime)
         if (Interlocked.Exchange(ref _swept, 1) != 0) return;
         try
         {
+            CheckPath(root);
             if (!Directory.Exists(root)) return;
             var cutoff = DateTime.UtcNow.AddDays(-1);
             foreach (var folder in Directory.EnumerateDirectories(root))
                 if (Directory.GetLastWriteTimeUtc(folder) < cutoff)
-                    try { Directory.Delete(folder, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+                    try
+                    {
+                        CheckPath(folder);
+                        Directory.Delete(folder, recursive: true);
+                    }
+                    catch (Exception error) when (error is IOException or UnauthorizedAccessException or StoragePreflightException) { }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or StoragePreflightException) { }
     }
 
     public async Task<string> MaterializeAsync(string sourceIdentity, string originalName, Stream original,
@@ -60,7 +67,7 @@ public sealed class OpenedAttachmentStore(VerifiedRuntimeLayout runtime)
             return candidate.Path;
         }
 
-        return await runtime.WriteGate.ExecuteAsync<string>(StorageWriteKind.Attachment, length, async cancellation =>
+        return await _writeGate.ExecuteAsync<string>(StorageWriteKind.Attachment, length, async cancellation =>
         {
             verifySource();
             candidate = await FindCopyAsync().ConfigureAwait(false);

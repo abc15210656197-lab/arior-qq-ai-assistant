@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -254,11 +255,7 @@ public sealed class AcademicUndoRedoTests : IDisposable
     [Fact]
     public void MainWindow_xaml_exposes_global_left_and_right_arrow_undo_redo_buttons_at_top_left()
     {
-        var path = Path.GetFullPath(Path.Combine(
-            AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..",
-            "src", "QqAiAssistant.App", "MainWindow.xaml"));
-        if (!File.Exists(path))
-            path = @"C:\Users\brad\Documents\Codex\2026-08-20\new-chat-2\src\QqAiAssistant.App\MainWindow.xaml";
+        var path = ResolveRepoMainWindowXaml();
         var doc = XDocument.Load(path);
         XNamespace ui = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
         XNamespace x = "http://schemas.microsoft.com/winfx/2006/xaml";
@@ -272,4 +269,9 @@ public sealed class AcademicUndoRedoTests : IDisposable
         Assert.Single(undo.Descendants(ui + "Path"));
         Assert.Single(redo.Descendants(ui + "Path"));
     }
+
+    private static string ResolveRepoMainWindowXaml([CallerFilePath] string sourceFile = "") =>
+        Path.GetFullPath(Path.Combine(
+            Path.GetDirectoryName(sourceFile)!, "..", "..", "..",
+            "src", "QqAiAssistant.App", "MainWindow.xaml"));
 }

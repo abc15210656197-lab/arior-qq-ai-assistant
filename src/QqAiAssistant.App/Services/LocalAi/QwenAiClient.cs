@@ -58,7 +58,10 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(20));
-        using var message = new HttpRequestMessage(HttpMethod.Get, ApiConnection.ModelsEndpoint);
+        var modelsEndpoint = _baseUriOverride is not null
+            ? new Uri(_baseUriOverride, "models")
+            : ApiConnection.ModelsEndpoint;
+        using var message = new HttpRequestMessage(HttpMethod.Get, modelsEndpoint);
         message.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
         message.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         try
@@ -66,9 +69,17 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
             using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
             await ValidateResponseStatusAsync(response, timeout.Token);
             if (response.Content.Headers.ContentLength > MaximumModelListBytes) throw Error("response_too_large");
-            var bytes = await response.Content.ReadAsByteArrayAsync(timeout.Token);
-            if (bytes.Length > MaximumModelListBytes) throw Error("response_too_large");
-            var ids = ParseModelIds(bytes);
+            await using var input = await response.Content.ReadAsStreamAsync(timeout.Token);
+            using var output = new MemoryStream();
+            var buffer = new byte[8192];
+            while (true)
+            {
+                var read = await input.ReadAsync(buffer.AsMemory(), timeout.Token);
+                if (read == 0) break;
+                if (output.Length + read > MaximumModelListBytes) throw Error("response_too_large");
+                output.Write(buffer, 0, read);
+            }
+            var ids = ParseModelIds(output.ToArray());
             if (ids.Length == 0) throw Error("invalid_models");
             ApiConnection.SetModels(ids);
             return Array.AsReadOnly(ids.Select(id => new AiModel(id)).ToArray());
@@ -180,6 +191,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
                 using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 if (RecordRejectedStructuredOutput(response.StatusCode, request, prepared) is { } nextTier)
                 {
+                    activity?.Discard();
                     tierOverride = nextTier;
                     continue;
                 }
@@ -275,7 +287,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
                 throw;
             }
             cancellationToken.ThrowIfCancellationRequested();
-            var audit = TokenAuditEvents.Current is { Enabled: true }
+            var audit = TokenAuditEvents.ShouldMeasure(request)
                 ? TokenAuditEvents.Measure(request, prepared.Payload.Length, prepared.SystemInstructionBytes, prepared.SystemInstructionChars, streaming: true)
                 : null;
             using var activity = ModelActivityHub.TryBeginCall(TokenAuditProvider.QwenApi, request, request.ModelId, prepared.ResolvedEffort,
@@ -293,6 +305,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
                 using var response = await _http.SendAsync(message, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
                 if (RecordRejectedStructuredOutput(response.StatusCode, request, prepared) is { } nextTier)
                 {
+                    activity?.Discard();
                     tierOverride = nextTier;
                     continue;
                 }
@@ -542,6 +555,7 @@ public sealed class QwenAiClient : IStreamingLocalAiClient, ILocalAiRequestInput
         AllowAutoRedirect = false,
         AutomaticDecompression = DecompressionMethods.None,
         ConnectTimeout = TimeSpan.FromSeconds(10),
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         MaxConnectionsPerServer = 8
     };
 

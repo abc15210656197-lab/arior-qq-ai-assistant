@@ -374,7 +374,7 @@ public sealed class EncryptedMessageArchiveTests
         var wrongKey = RandomNumberGenerator.GetBytes(32);
         try
         {
-            Assert.Throws<IOException>(() => EncryptedMessageArchive.OpenForTests(directory.DatabasePath, wrongKey));
+            Assert.Throws<CryptographicException>(() => EncryptedMessageArchive.OpenForTests(directory.DatabasePath, wrongKey));
         }
         finally
         {

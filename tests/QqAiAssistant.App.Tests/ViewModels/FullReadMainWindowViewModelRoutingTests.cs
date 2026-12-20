@@ -864,7 +864,7 @@ public sealed partial class FullReadMainWindowViewModelTests
     [Fact]
     public async Task UnscopedNaturalRememberRoutesViaLlmToConfirmationCardWithoutSilentSave()
     {
-        var archivePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"arior-remember-route-{Guid.NewGuid():N}.db");
+        var archivePath = System.IO.Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"arior-remember-route-{Guid.NewGuid():N}.db");
         var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
         const string account = "10001";
         try
@@ -922,7 +922,7 @@ public sealed partial class FullReadMainWindowViewModelTests
     [Fact]
     public async Task UnscopedComposerSaveToMemoryQuickButtonAppearsOnlyWithoutSelectedGroupsAndGeneratesPreviewCard()
     {
-        var archivePath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"arior-quick-mem-{Guid.NewGuid():N}.db");
+        var archivePath = System.IO.Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"arior-quick-mem-{Guid.NewGuid():N}.db");
         var key = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
         const string account = "10001";
         try

@@ -136,6 +136,131 @@ public sealed class ArchiveKeyRecoveryTests
         }
     }
 
+    [Fact]
+    public void WrongDatabaseKeyThrowsCryptographicExceptionAndVerifyReportsMismatchCleanly()
+    {
+        using var dir = new TestDirectory();
+        var archiveKey = RandomNumberGenerator.GetBytes(32);
+        var otherKey = RandomNumberGenerator.GetBytes(32);
+        const string passphrase = "Valid-Passphrase-987654";
+
+        try
+        {
+            using (var archive = EncryptedMessageArchive.OpenForTests(dir.DatabasePath, archiveKey))
+            {
+                archive.BindAccount(Account);
+                archive.Ingest([CreateEnvelope("msg-mismatch-1", "数据库密钥核对测试")]);
+            }
+
+            // H1: opening an existing SQLCipher database with a wrong key must throw CryptographicException, not IOException(26).
+            Assert.Throws<CryptographicException>(() => EncryptedMessageArchive.OpenForTests(dir.DatabasePath, otherKey));
+
+            // Exporting a backup for a different key and verifying against the database reports MatchesDatabase = false instead of crashing.
+            File.WriteAllBytes(dir.ArchiveKeyPath, WindowsProtectedSecret.Protect(otherKey));
+            ArchiveKeyRecovery.ExportFromProtectedFiles(
+                dir.ArchiveKeyPath, null, dir.BackupPath, passphrase, iterations: 10_000);
+
+            var verification = ArchiveKeyRecovery.VerifyAgainstPaths(
+                dir.BackupPath, dir.ArchiveKeyPath, dir.DatabasePath, passphrase);
+            Assert.True(verification.MatchesCurrentArchiveKey);
+            Assert.False(verification.MatchesDatabase);
+
+            // Restore rejects the mismatched backup key with a CryptographicException and leaves files untouched.
+            var ex = Assert.Throws<CryptographicException>(() => ArchiveKeyRecovery.RestoreToPaths(
+                dir.BackupPath, dir.ArchiveKeyPath, null, dir.DatabasePath, passphrase, overwriteUnreadableKey: true));
+            Assert.Contains("无法解锁", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(archiveKey);
+            CryptographicOperations.ZeroMemory(otherKey);
+        }
+    }
+
+    [Fact]
+    public async Task RestoreReplacesReadableMismatchedModelUsageKeyWhenBackupMatchesUsageDatabase()
+    {
+        using var dir = new TestDirectory();
+        var archiveKey = RandomNumberGenerator.GetBytes(32);
+        var usageKey = RandomNumberGenerator.GetBytes(32);
+        var mismatchedUsageKey = RandomNumberGenerator.GetBytes(32);
+        const string passphrase = "Valid-Usage-Passphrase-42";
+        var usageDbPath = Path.Combine(dir.Root, "model-usage.db");
+
+        try
+        {
+            File.WriteAllBytes(dir.ArchiveKeyPath, WindowsProtectedSecret.Protect(archiveKey));
+            File.WriteAllBytes(dir.ModelUsageKeyPath, WindowsProtectedSecret.Protect(usageKey));
+            using (var archive = EncryptedMessageArchive.OpenForTests(dir.DatabasePath, archiveKey))
+                archive.BindAccount(Account);
+            await using (var ledger = LocalModelUsageLedger.OpenForTests(usageDbPath, usageKey))
+                await ledger.FlushAsync();
+
+            ArchiveKeyRecovery.ExportFromProtectedFiles(
+                dir.ArchiveKeyPath, dir.ModelUsageKeyPath, dir.BackupPath, passphrase, iterations: 10_000);
+
+            // Replace model-usage-key.dpapi with a readable DPAPI key that cannot unlock model-usage.db.
+            File.WriteAllBytes(dir.ModelUsageKeyPath, WindowsProtectedSecret.Protect(mismatchedUsageKey));
+            var result = ArchiveKeyRecovery.RestoreToPaths(
+                dir.BackupPath, dir.ArchiveKeyPath, dir.ModelUsageKeyPath, dir.DatabasePath, passphrase,
+                overwriteUnreadableKey: true, modelUsageDatabasePath: usageDbPath);
+
+            Assert.True(result.AlreadyIntact);
+            Assert.True(result.RestoredModelUsageKey);
+            var restoredUsageKey = WindowsProtectedSecret.Unprotect(File.ReadAllBytes(dir.ModelUsageKeyPath));
+            try
+            {
+                Assert.True(CryptographicOperations.FixedTimeEquals(usageKey, restoredUsageKey));
+                await using var reopened = LocalModelUsageLedger.OpenForTests(usageDbPath, restoredUsageKey);
+                Assert.Equal(0, reopened.DroppedEvents);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(restoredUsageKey);
+            }
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(archiveKey);
+            CryptographicOperations.ZeroMemory(usageKey);
+            CryptographicOperations.ZeroMemory(mismatchedUsageKey);
+        }
+    }
+
+    [Fact]
+    public void ModelUsageLedgerOpenFailureDoesNotLatchPrimaryArchiveWriteGate()
+    {
+        using var dir = new TestDirectory();
+        var layout = FixedRuntimeLayout.CreateForTests(dir.Root);
+        var runtime = new VerifiedRuntimeLayout(layout, new SyntheticCapacityProbe(),
+            "synthetic-ledger-isolation-volume", DateTimeOffset.UtcNow, 32L << 30);
+        new ManagedRuntimeFileSystem(runtime).CreateApplicationDirectories();
+
+        // Create an existing model-usage.db with a corrupt/non-SQLite header and mismatched DPAPI key so Open() fails.
+        var badKey = RandomNumberGenerator.GetBytes(32);
+        try
+        {
+            File.WriteAllBytes(Path.Combine(runtime.State, "model-usage-key.dpapi"), WindowsProtectedSecret.Protect(badKey));
+            File.WriteAllBytes(Path.Combine(runtime.Database, "model-usage.db"), Encoding.ASCII.GetBytes("not-a-valid-sqlcipher-file"));
+            Assert.ThrowsAny<Exception>(() => LocalModelUsageLedger.Open(runtime));
+
+            // H4: primary archive must still open and write normally through runtime.WriteGate.
+            using var archive = EncryptedMessageArchive.Open(runtime);
+            archive.BindAccount(Account);
+            archive.Ingest([CreateEnvelope("msg-after-ledger-fail", "账本故障不锁主归档")]);
+            Assert.Equal(1, archive.Count().Messages);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(badKey);
+        }
+    }
+
+    private sealed class SyntheticCapacityProbe : IStorageCapacityProbe
+    {
+        public StorageCapacitySnapshot Capture() => new(true, 32L << 30, DateTimeOffset.UtcNow);
+    }
+
     private static SourceMessageEnvelope CreateEnvelope(string id, string text)
     {
         var now = new DateTimeOffset(2026, 8, 20, 10, 0, 0, TimeSpan.Zero);

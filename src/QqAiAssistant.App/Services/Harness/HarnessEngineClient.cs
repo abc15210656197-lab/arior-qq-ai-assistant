@@ -23,7 +23,7 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
     private Process? _process;
     private HarnessOwnedProcess? _ownedProcess;
     private Task? _stderrDrain;
-    private bool _disposed;
+    private int _disposed;
     public HarnessEngineClient(HarnessEngineOptions options)
     {
         _options = options ?? throw new ArgumentNullException(nameof(options));
@@ -42,10 +42,11 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
 
     public async Task StartAsync(ReadOnlyMemory<byte> restoredCheckpoint = default, CancellationToken token = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
+        ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         await _start.WaitAsync(token).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
             if (_process is { HasExited: false }) return;
             if (restoredCheckpoint.Length > 128 * 1024 * 1024) throw Failure("checkpoint_size");
             CliProxyRuntimePolicy.AssertManagedPath(_options.ExecutablePath);
@@ -153,6 +154,7 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
             using var polling = CancellationTokenSource.CreateLinkedTokenSource(token);
             using var wake = new SemaphoreSlim(0, 1);
             var eventTask = PumpEventsAsync(new BoundedLineReader(events), sessionId, progress, wake, polling.Token);
+            var completed = false;
             try
             {
                 while (true)
@@ -162,7 +164,11 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
                     if (eventTask.IsFaulted) await eventTask.ConfigureAwait(false);
                     using var response = await JsonAsync(HttpMethod.Get, "session/" + sessionId + "/message", null, token).ConfigureAwait(false);
                     using var status = await JsonAsync(HttpMethod.Get, "session/status", null, token).ConfigureAwait(false);
-                    if (!IsBusy(status.RootElement, sessionId) && ReadCompleted(response.RootElement, previousIds) is { } answer) return answer;
+                    if (!IsBusy(status.RootElement, sessionId) && ReadCompleted(response.RootElement, previousIds) is { } answer)
+                    {
+                        completed = true;
+                        return answer;
+                    }
                     // Events wake the poll immediately. Keep a fallback for early or missing events.
                     var nextPoll = wake.WaitAsync(TimeSpan.FromSeconds(1), polling.Token);
                     var ready = await Task.WhenAny(nextPoll, eventTask).ConfigureAwait(false);
@@ -172,7 +178,9 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
             finally
             {
                 polling.Cancel();
-                try { await eventTask.ConfigureAwait(false); } catch (OperationCanceledException) { }
+                try { await eventTask.ConfigureAwait(false); }
+                catch (OperationCanceledException) { }
+                catch (Exception) when (completed) { /* Event stream closing after a completed answer must not overwrite it. */ }
             }
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
@@ -302,43 +310,51 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
             if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
             using var json = JsonDocument.Parse(line[5..]);
             var root = json.RootElement;
-            if (root.TryGetProperty("payload", out var payload)) root = payload;
-            if (!root.TryGetProperty("type", out var type) || !root.TryGetProperty("properties", out var properties)) continue;
+            if (root.TryGetProperty("payload", out var payload) && payload.ValueKind == JsonValueKind.Object) root = payload;
+            if (root.ValueKind != JsonValueKind.Object || !root.TryGetProperty("type", out var type) ||
+                type.ValueKind != JsonValueKind.String || !root.TryGetProperty("properties", out var properties) ||
+                properties.ValueKind != JsonValueKind.Object) continue;
             var eventType = type.GetString();
             if (eventType == "message.updated" && properties.TryGetProperty("info", out var messageInfo) &&
-                messageInfo.GetProperty("sessionID").GetString() == sessionId)
+                messageInfo.ValueKind == JsonValueKind.Object &&
+                TryReadString(messageInfo, "sessionID") == sessionId)
             {
-                if (messageInfo.TryGetProperty("summary", out var summary) && summary.ValueKind == JsonValueKind.True)
-                    summaries.Add(messageInfo.GetProperty("id").GetString()!);
-                if (messageInfo.TryGetProperty("role", out var role) && role.GetString() == "assistant" &&
+                if (messageInfo.TryGetProperty("summary", out var summary) && summary.ValueKind == JsonValueKind.True &&
+                    TryReadString(messageInfo, "id") is { } summaryId)
+                    summaries.Add(summaryId);
+                if (TryReadString(messageInfo, "role") == "assistant" &&
                     CompletedFinish(messageInfo) is not null && wake.CurrentCount == 0)
                     wake.Release();
             }
             if (eventType is "session.idle" or "session.status" &&
-                properties.TryGetProperty("sessionID", out var idleSession) && idleSession.GetString() == sessionId &&
+                TryReadString(properties, "sessionID") == sessionId &&
                 (eventType == "session.idle" || properties.TryGetProperty("status", out var status) &&
-                    status.TryGetProperty("type", out var statusType) && statusType.GetString() == "idle") &&
+                    status.ValueKind == JsonValueKind.Object && TryReadString(status, "type") == "idle") &&
                 wake.CurrentCount == 0)
                 wake.Release();
             if (eventType == "message.part.updated" && properties.TryGetProperty("part", out var knownPart) &&
-                knownPart.GetProperty("sessionID").GetString() == sessionId)
-                partTypes[knownPart.GetProperty("id").GetString()!] = knownPart.GetProperty("type").GetString()!;
-            if (eventType == "session.error" && properties.TryGetProperty("sessionID", out var failed) && failed.GetString() == sessionId) throw Failure("engine_model");
-            if (eventType == "message.part.delta" && properties.GetProperty("sessionID").GetString() == sessionId &&
-                properties.GetProperty("field").GetString() == "text" &&
-                partTypes.GetValueOrDefault(properties.GetProperty("partID").GetString() ?? string.Empty) == "text" &&
-                !summaries.Contains(properties.GetProperty("messageID").GetString() ?? string.Empty))
+                knownPart.ValueKind == JsonValueKind.Object &&
+                TryReadString(knownPart, "sessionID") == sessionId &&
+                TryReadString(knownPart, "id") is { } knownPartId &&
+                TryReadString(knownPart, "type") is { } knownPartType)
+                partTypes[knownPartId] = knownPartType;
+            if (eventType == "session.error" && TryReadString(properties, "sessionID") == sessionId) throw Failure("engine_model");
+            if (eventType == "message.part.delta" && TryReadString(properties, "sessionID") == sessionId &&
+                TryReadString(properties, "field") == "text" &&
+                partTypes.GetValueOrDefault(TryReadString(properties, "partID") ?? string.Empty) == "text" &&
+                !summaries.Contains(TryReadString(properties, "messageID") ?? string.Empty))
             {
-                var current = properties.GetProperty("messageID").GetString();
+                var current = TryReadString(properties, "messageID");
                 if (activeTextMessage != current) { text.Clear(); activeTextMessage = current; }
-                text.Append(properties.GetProperty("delta").GetString());
+                text.Append(TryReadString(properties, "delta"));
                 if (text.Length > LocalAi.LocalAiClient.MaximumResponseBytes) throw Failure("engine_response_size");
                 progress?.Report(new("streaming", text.ToString()));
             }
             else if (eventType == "message.part.updated" && properties.TryGetProperty("part", out var part) &&
-                part.GetProperty("sessionID").GetString() == sessionId && part.GetProperty("type").GetString() == "tool")
+                part.ValueKind == JsonValueKind.Object &&
+                TryReadString(part, "sessionID") == sessionId && TryReadString(part, "type") == "tool")
             {
-                var tool = part.GetProperty("tool").GetString();
+                var tool = TryReadString(part, "tool");
                 progress?.Report(new("tool", tool switch
                 {
                     HarnessLocalAiClient.WebSearchTool => "正在搜索公开网页",
@@ -348,6 +364,13 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
             }
         }
     }
+
+    private static string? TryReadString(JsonElement element, string propertyName) =>
+        element.ValueKind == JsonValueKind.Object &&
+        element.TryGetProperty(propertyName, out var value) &&
+        value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
 
     internal sealed class BoundedLineReader(StreamReader reader)
     {
@@ -406,11 +429,23 @@ public sealed class HarnessEngineClient : IHarnessEngineClient
     private void StopOwnedProcess() => _ownedProcess?.Stop();
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return; _disposed = true;
-        StopOwnedProcess();
-        if (_process is { } process) { try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch (TimeoutException) { } }
-        if (_stderrDrain is not null) try { await _stderrDrain.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (TimeoutException) { }
-        _http.Dispose();
-        _ownedProcess?.Dispose();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        var acquiredStart = false;
+        try { acquiredStart = await _start.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); }
+        catch { }
+        try
+        {
+            StopOwnedProcess();
+            if (_process is { } process) { try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch (TimeoutException) { } }
+            if (_stderrDrain is not null) try { await _stderrDrain.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false); } catch (TimeoutException) { }
+            _http.Dispose();
+            _ownedProcess?.Dispose();
+            _ownedProcess = null;
+            _process = null;
+        }
+        finally
+        {
+            if (acquiredStart) _start.Release();
+        }
     }
 }

@@ -6,7 +6,7 @@ using Microsoft.Win32.SafeHandles;
 
 namespace QqAiAssistant.Mcp;
 
-internal static class McpNamedPipeServerFactory
+public static class McpNamedPipeServerFactory
 {
     // CurrentUserOnly's managed Windows constructor applies an owner DACL but
     // does not set PIPE_REJECT_REMOTE_CLIENTS. Set that flag at creation, not
@@ -15,7 +15,7 @@ internal static class McpNamedPipeServerFactory
     private const uint PipeAccessDuplex = 0x00000003;
     private const uint FileFlagOverlapped = 0x40000000;
 
-    internal static NamedPipeServerStream Create(string pipeName, int maximumInstances)
+    public static NamedPipeServerStream Create(string pipeName, int maximumInstances)
     {
         if (OperatingSystem.IsWindows()) return CreateWindows(pipeName, maximumInstances);
         return new NamedPipeServerStream(pipeName, PipeDirection.InOut, maximumInstances,

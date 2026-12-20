@@ -305,7 +305,7 @@ public sealed class AcademicCommunityAttemptTests
     private sealed class Fixture : IDisposable
     {
         private readonly byte[] _key = RandomNumberGenerator.GetBytes(32);
-        private readonly string _path = Path.Combine(Path.GetTempPath(), "community-attempts-" + Guid.NewGuid().ToString("N") + ".db");
+        private readonly string _path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", "community-attempts-" + Guid.NewGuid().ToString("N") + ".db");
         private EncryptedMessageArchive? _archive;
         internal AcademicWorkflowStore Open()
         {

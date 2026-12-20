@@ -38,6 +38,7 @@ internal sealed class CodexCliAppServerPool
     private readonly Timer _idleSweepTimer;
 
     private Process? _process;
+    private ChildProcessJob? _processJob;
     private DateTimeOffset? _accountResetUtc;
     private StreamWriter? _stdin;
     private string? _executablePath;
@@ -315,12 +316,15 @@ internal sealed class CodexCliAppServerPool
 
             var start = CodexCliAiClient.CreateProcessInfo(executablePath, workDirectory, BuildAppServerArguments());
             var process = new Process { StartInfo = start };
+            ChildProcessJob? processJob = null;
             try
             {
                 if (!process.Start()) throw new AppServerTransportException("Failed to start codex app-server.");
+                processJob = ChildProcessJob.TryAttach(process);
             }
             catch (Exception error) when (error is Win32Exception or InvalidOperationException)
             {
+                processJob?.Dispose();
                 process.Dispose();
                 MarkTransportCooldown();
                 throw new AppServerTransportException("Failed to start codex app-server.", error);
@@ -330,6 +334,7 @@ internal sealed class CodexCliAppServerPool
             {
                 _accountResetUtc = null;
                 _process = process;
+                _processJob = processJob;
                 _stdin = process.StandardInput;
                 _executablePath = executablePath;
                 _workDirectory = workDirectory;
@@ -868,13 +873,16 @@ internal sealed class CodexCliAppServerPool
     private async Task ShutdownLockedAsync()
     {
         Process? process;
+        ChildProcessJob? processJob;
         StreamWriter? stdin;
         lock (_stateGate)
         {
             _idle.ClearSessions();
             process = _process;
+            processJob = _processJob;
             stdin = _stdin;
             _process = null;
+            _processJob = null;
             _stdin = null;
             _executablePath = null;
             _workDirectory = null;
@@ -897,7 +905,15 @@ internal sealed class CodexCliAppServerPool
                 if (!process.HasExited) process.Kill(entireProcessTree: true);
             }
             catch (Exception error) when (error is Win32Exception or InvalidOperationException or NotSupportedException) { }
-            finally { process.Dispose(); }
+            finally
+            {
+                try { processJob?.Dispose(); } catch { }
+                process.Dispose();
+            }
+        }
+        else
+        {
+            try { processJob?.Dispose(); } catch { }
         }
         if (_stdoutReaderTask is { } stdoutTask)
             try { await stdoutTask.ConfigureAwait(false); } catch { }
@@ -932,6 +948,7 @@ internal sealed class CodexCliAppServerPool
         try
         {
             var process = _process;
+            var processJob = _processJob;
             var stdin = _stdin;
             try { stdin?.Dispose(); } catch { }
             if (process is { HasExited: false })
@@ -939,6 +956,7 @@ internal sealed class CodexCliAppServerPool
                 if (!process.WaitForExit(500))
                     try { process.Kill(entireProcessTree: true); } catch { }
             }
+            try { processJob?.Dispose(); } catch { }
         }
         catch { }
     }

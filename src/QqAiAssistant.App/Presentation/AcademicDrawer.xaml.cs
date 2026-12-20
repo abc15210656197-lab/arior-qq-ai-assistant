@@ -813,7 +813,12 @@ internal partial class AcademicDrawer : UserControl
     {
         if (sender is not FrameworkElement { DataContext: LinkedScheduleRow { Uri: { } uri } }) return;
         SetActionError(null);
-        try { _ = Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
+        if (AnswerLinkPolicy.IsQqAttachmentHost(uri))
+        {
+            SetActionError("此链接指向 QQ 附件直链，请回到原通知查看。");
+            return;
+        }
+        try { using var process = Process.Start(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
         catch (Win32Exception) { SetActionError("无法打开默认浏览器，请查看 QQ 原通知。"); }
         catch (InvalidOperationException) { SetActionError("暂时无法打开活动时间依据。"); }
     }

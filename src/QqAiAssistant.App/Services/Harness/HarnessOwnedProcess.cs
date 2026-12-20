@@ -29,6 +29,7 @@ internal sealed class HarnessOwnedProcess : IDisposable
         var job = Native.CreateJobObject(IntPtr.Zero, null);
         SafeFileHandle? inputRead = null, inputWrite = null, outputRead = null, outputWrite = null, errorRead = null, errorWrite = null;
         IntPtr attributes = IntPtr.Zero, handles = IntPtr.Zero, jobs = IntPtr.Zero, environment = IntPtr.Zero;
+        var environmentBytes = 0;
         var attributesInitialized = false;
         var created = new Native.ProcessInformation();
         Process? retained = null;
@@ -65,6 +66,7 @@ internal sealed class HarnessOwnedProcess : IDisposable
             var block = string.Join('\0', info.Environment.OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase)
                 .Select(entry => entry.Key + "=" + entry.Value)) + "\0\0";
             environment = Marshal.StringToHGlobalUni(block);
+            environmentBytes = checked((block.Length + 1) * sizeof(char));
             // This private engine intentionally has no command-line arguments.
             if (!Native.CreateProcess(info.FileName, new StringBuilder("\"" + info.FileName + "\""), IntPtr.Zero, IntPtr.Zero,
                 true, 0x80000 | 0x08000000 | 0x400, environment, info.WorkingDirectory, ref startup, out created)) throw new Win32Exception();
@@ -87,7 +89,11 @@ internal sealed class HarnessOwnedProcess : IDisposable
             if (attributes != IntPtr.Zero) { if (attributesInitialized) Native.DeleteProcThreadAttributeList(attributes); Marshal.FreeHGlobal(attributes); }
             if (handles != IntPtr.Zero) Marshal.FreeHGlobal(handles);
             if (jobs != IntPtr.Zero) Marshal.FreeHGlobal(jobs);
-            if (environment != IntPtr.Zero) Marshal.FreeHGlobal(environment);
+            if (environment != IntPtr.Zero)
+            {
+                if (environmentBytes > 0) Marshal.Copy(new byte[environmentBytes], 0, environment, environmentBytes);
+                Marshal.FreeHGlobal(environment);
+            }
         }
     }
 

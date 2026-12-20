@@ -130,7 +130,7 @@ public sealed class LocalAiClient : ILocalAiClient, IReportsFullReadBatchDispatc
         var stopwatch = Stopwatch.StartNew();
         var systemText = messages[0].content;
         var systemBytes = Encoding.UTF8.GetByteCount(systemText);
-        var audit = TokenAuditEvents.Current is { Enabled: true }
+        var audit = TokenAuditEvents.ShouldMeasure(captured)
             ? TokenAuditEvents.Measure(captured, payload.Length, systemBytes, systemText.Length)
             : null;
         using var activity = ModelActivityHub.TryBeginCall(TokenAuditProvider.LocalProxy, captured, captured.ModelId, captured.ReasoningEffort,

@@ -6,6 +6,7 @@ namespace QqAiAssistant.App.Services.AcademicWorkflow;
 /// <summary>Execute the model's per-notice requests within the rule group's authorized lookup budget.</summary>
 internal static class AcademicContextExpansion
 {
+    private const int MaximumConsecutiveEmptyLookupRounds = 3;
     private static readonly AsyncLocal<Func<AcademicNotice, AcademicLookupRequest, bool>?> CanDefer = new();
 
     internal static bool CanDeferFinalization(AcademicNotice notice, AcademicLookupRequest lookup) =>
@@ -24,6 +25,7 @@ internal static class AcademicContextExpansion
         var earlierCandidates = new Dictionary<string, IReadOnlyList<AcademicCandidate>>(StringComparer.Ordinal);
         // Each successful supplemental round can add one fallback, within the notice's lookup budget.
         var previousVersions = new Dictionary<string, Stack<NoticeVersion>>(StringComparer.Ordinal);
+        var consecutiveEmptyRounds = new Dictionary<string, int>(StringComparer.Ordinal);
         var active = notices.ToArray();
         for (var round = 1; active.Length > 0; round++)
         {
@@ -52,6 +54,13 @@ internal static class AcademicContextExpansion
                 string feedback;
                 if (!hasMessageLookup && !hasItemExpansion)
                 {
+                    var empty = consecutiveEmptyRounds.GetValueOrDefault(id) + 1;
+                    consecutiveEmptyRounds[id] = empty;
+                    if (empty >= MaximumConsecutiveEmptyLookupRounds)
+                    {
+                        MarkUnfinished(id, "连续多轮补查未提供有效检索条件，已停止继续补查，请基于已有材料核对。");
+                        continue;
+                    }
                     feedback = "请指定 earlier 或 later，或提供 terms 用 search 查消息、用 saved_items 查目录外旧卡。已知事项编号可用 expand_items 展开。";
                 }
                 else
@@ -72,6 +81,20 @@ internal static class AcademicContextExpansion
                     }
                     var freshMessages = NewEvidence(notice, expanded);
                     var freshItems = NewExpandedItems(notice, expanded);
+                    if (freshMessages == 0 && freshItems == 0)
+                    {
+                        var empty = consecutiveEmptyRounds.GetValueOrDefault(id) + 1;
+                        consecutiveEmptyRounds[id] = empty;
+                        if (empty >= MaximumConsecutiveEmptyLookupRounds)
+                        {
+                            MarkUnfinished(id, "连续多轮补查未取回新的材料，已停止继续补查，请基于已有材料核对。");
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        consecutiveEmptyRounds.Remove(id);
+                    }
                     if (canFetchMessages)
                     {
                         feedback = freshMessages == 0 ? "本轮未取回新的材料。" : $"本轮查得 {freshMessages} 条新的材料。";

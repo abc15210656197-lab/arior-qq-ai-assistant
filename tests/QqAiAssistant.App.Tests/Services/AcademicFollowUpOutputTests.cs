@@ -16,7 +16,7 @@ public sealed class AcademicFollowUpOutputTests
         const string group = "10002";
         var started = new DateTimeOffset(2026, 11, 20, 4, 0, 0, TimeSpan.Zero);
         var source = new AcademicSource("notice", group, "合成通知群", started.AddMinutes(1));
-        var path = Path.Combine(Path.GetTempPath(), $"academic-follow-up-{Guid.NewGuid():N}.db");
+        var path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"academic-follow-up-{Guid.NewGuid():N}.db");
         var key = RandomNumberGenerator.GetBytes(32);
         try
         {

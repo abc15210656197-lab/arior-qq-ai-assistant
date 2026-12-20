@@ -314,6 +314,8 @@ public partial class App : Application
                 catch (Exception) { cleanupFailed = true; }
                 try { if (_aiRuntime is not null) await _aiRuntime.DisposeAsync(); }
                 catch (Exception) { cleanupFailed = true; }
+                try { await CodexCliAppServerPool.Shared.ShutdownAsync().WaitAsync(TimeSpan.FromSeconds(3)); }
+                catch (Exception) { cleanupFailed = true; }
             }
         }
         if (cleanupFailed)
@@ -376,17 +378,6 @@ public partial class App : Application
         ModelActivityHub.Current = _modelActivityHub;
         _tokenAudit = await Task.Run(() => new LocalTokenAuditLog(runtime, () => _diagnostics?.Enabled ?? false), cancellationToken);
         TokenAuditEvents.Current = _tokenAudit;
-        try
-        {
-            _modelUsageLedger = await Task.Run(() => LocalModelUsageLedger.Open(runtime), cancellationToken);
-            TokenAuditEvents.Ledger = _modelUsageLedger;
-            var ledger = _modelUsageLedger;
-            _ = Task.Run(() => ledger.ImportLegacyAuditLogs());
-        }
-        catch
-        {
-            /* Persistent model usage ledger is best-effort and must never block startup. */
-        }
         DiagnosticEvents.Record(DiagnosticOperation.Startup, DiagnosticOutcome.Started);
         try
         {
@@ -405,6 +396,18 @@ public partial class App : Application
             {
                 if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(action);
             }, cancellationToken);
+        }
+        // Open the optional usage ledger after archive startup/recovery so restored keys take effect immediately.
+        try
+        {
+            _modelUsageLedger = await Task.Run(() => LocalModelUsageLedger.Open(runtime), cancellationToken);
+            TokenAuditEvents.Ledger = _modelUsageLedger;
+            var ledger = _modelUsageLedger;
+            _ = Task.Run(() => ledger.ImportLegacyAuditLogs());
+        }
+        catch
+        {
+            /* Persistent model usage ledger is best-effort and must never block startup. */
         }
         cancellationToken.ThrowIfCancellationRequested();
         reportStage?.Invoke("正在载入本机设置");

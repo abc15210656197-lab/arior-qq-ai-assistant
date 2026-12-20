@@ -485,6 +485,17 @@ public sealed partial class ModelActivityHub
         if (shouldNotify) RaiseChanged();
     }
 
+    internal void DiscardCall(CallEntry entry)
+    {
+        lock (_gate)
+        {
+            if (!_active.Remove(entry)) return;
+            ForgetReadLaneCall(entry);
+            _version++;
+        }
+        RaiseChanged();
+    }
+
     internal void FinishCall(
         CallEntry entry,
         ModelCallOutcome outcome,
@@ -1564,26 +1575,41 @@ public sealed partial class ModelActivityHub
         catch { /* Mid-stream partial JSON falls back to regex extraction below. */ }
 
         // 2. Streaming partial-JSON extraction so users see plain Chinese WHILE it is still generating.
-        var topicMatches = Regex.Matches(trimmed, "\"topic\"\\s*:\\s*\"(?<t>(?:\\\\.|[^\"\\\\])*)\"\\s*,\\s*\"summary\"\\s*:\\s*\"(?<s>(?:\\\\.|[^\"\\\\])*)\"");
-        foreach (Match m in topicMatches)
+        try
         {
-            var t = UnescapeJsonFragment(m.Groups["t"].Value);
-            var s = UnescapeJsonFragment(m.Groups["s"].Value);
-            if (!string.IsNullOrWhiteSpace(s))
-                lines.Add($"· 【{t}】{s}");
-        }
-        if (lines.Count == 0)
-        {
-            var titleMatches = Regex.Matches(trimmed, "\"title\"\\s*:\\s*\"(?<t>(?:\\\\.|[^\"\\\\])*)\"");
-            foreach (Match m in titleMatches)
+            foreach (Match m in StreamingTopicSummaryRegex.Matches(trimmed))
             {
                 var t = UnescapeJsonFragment(m.Groups["t"].Value);
-                if (!string.IsNullOrWhiteSpace(t))
-                    lines.Add($"· 提及标题：{t}（待解析动作）");
+                var s = UnescapeJsonFragment(m.Groups["s"].Value);
+                if (!string.IsNullOrWhiteSpace(s))
+                    lines.Add($"· 【{t}】{s}");
             }
+            if (lines.Count == 0)
+            {
+                foreach (Match m in StreamingTitleRegex.Matches(trimmed))
+                {
+                    var t = UnescapeJsonFragment(m.Groups["t"].Value);
+                    if (!string.IsNullOrWhiteSpace(t))
+                        lines.Add($"· 提及标题：{t}（待解析动作）");
+                }
+            }
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Ignore slow partial-JSON streaming chunks rather than stalling the UI preview.
         }
         return lines.Count > 0 ? string.Join("\n", lines) : null;
     }
+
+    private static readonly Regex StreamingTopicSummaryRegex = new(
+        "\"topic\"\\s*:\\s*\"(?<t>(?:\\\\.|[^\"\\\\])*)\"\\s*,\\s*\"summary\"\\s*:\\s*\"(?<s>(?:\\\\.|[^\"\\\\])*)\"",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
+
+    private static readonly Regex StreamingTitleRegex = new(
+        "\"title\"\\s*:\\s*\"(?<t>(?:\\\\.|[^\"\\\\])*)\"",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant,
+        TimeSpan.FromMilliseconds(500));
 
     private static string UnescapeJsonFragment(string s)
     {
@@ -1791,6 +1817,12 @@ internal sealed class ModelActivityLease : IDisposable
         var isRateLimit = ModelActivityHub.IsRateLimitException(error, out var code, out var message, out var retryAtUtc, out var isAccountQuota);
         _hub.FinishCall(_entry, isRateLimit ? ModelCallOutcome.RateLimited : ModelCallOutcome.Failed,
             null, usage, code, message, retryAtUtc, isAccountQuota);
+    }
+
+    internal void Discard()
+    {
+        if (Interlocked.Exchange(ref _completed, 1) != 0) return;
+        _hub.DiscardCall(_entry);
     }
 
     public void Dispose()

@@ -62,29 +62,36 @@ internal partial class AcademicDrawer
         if (entry is null) return;
         args.Handled = true;
         var request = ++_evidenceRequest;
-        var authorized = await AuthorizedEvidenceExcerptsAsync(entry.Excerpts);
-        if (_detached || request != _evidenceRequest || IsDrawerDialogOpen || !anchor.IsLoaded ||
-            !anchor.IsVisible || !ReferenceEquals(anchor.DataContext, row)) return;
-        _evidenceAnchor = anchor;
-        anchor.Unloaded += EvidenceAnchor_OnUnloaded;
-        anchor.DataContextChanged += EvidenceAnchor_OnDataContextChanged;
-        SetBehindDialog(DrawerContent, true);
-        SetBehindDialog(AcademicSidebarVisual, true);
-        EvidenceDialog.Visibility = Visibility.Visible;
-        var animate = IsLoaded && SystemParameters.ClientAreaAnimation;
-        OpenDialogBackdrop(EvidenceScrim, animate);
-        if (animate)
+        try
         {
-            var motion = BeginDialogMotion();
-            var fade = DialogAnimation(0, 1, DialogEntranceMilliseconds);
-            fade.Completed += (_, _) => EndDialogMotion(motion);
-            EvidenceCard.BeginAnimation(OpacityProperty, fade);
+            var authorized = await AuthorizedEvidenceExcerptsAsync(entry.Excerpts);
+            if (_detached || request != _evidenceRequest || IsDrawerDialogOpen || !anchor.IsLoaded ||
+                !anchor.IsVisible || !ReferenceEquals(anchor.DataContext, row)) return;
+            _evidenceAnchor = anchor;
+            anchor.Unloaded += EvidenceAnchor_OnUnloaded;
+            anchor.DataContextChanged += EvidenceAnchor_OnDataContextChanged;
+            SetBehindDialog(DrawerContent, true);
+            SetBehindDialog(AcademicSidebarVisual, true);
+            EvidenceDialog.Visibility = Visibility.Visible;
+            var animate = IsLoaded && SystemParameters.ClientAreaAnimation;
+            OpenDialogBackdrop(EvidenceScrim, animate);
+            if (animate)
+            {
+                var motion = BeginDialogMotion();
+                var fade = DialogAnimation(0, 1, DialogEntranceMilliseconds);
+                fade.Completed += (_, _) => EndDialogMotion(motion);
+                EvidenceCard.BeginAnimation(OpacityProperty, fade);
+            }
+            var load = EvidenceCard.ShowAsync(this, entry, authorized);
+            EvidenceCard.ApplyTemplate();
+            EvidenceCard.UpdateLayout();
+            EvidenceCard.MoveFocus(new(System.Windows.Input.FocusNavigationDirection.First));
+            await load;
         }
-        var load = EvidenceCard.ShowAsync(this, entry, authorized);
-        EvidenceCard.ApplyTemplate();
-        EvidenceCard.UpdateLayout();
-        EvidenceCard.MoveFocus(new(System.Windows.Input.FocusNavigationDirection.First));
-        await load;
+        catch (Exception error) when (error is not OutOfMemoryException)
+        {
+            if (!_detached) SetActionError("暂时无法读取这条依据，请重试。");
+        }
     }
 
     private void EvidenceScrim_OnMouseLeftButtonDown(object sender, System.Windows.Input.MouseButtonEventArgs args)

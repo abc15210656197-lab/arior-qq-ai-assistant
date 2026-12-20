@@ -21,7 +21,7 @@ public sealed class MentionedSourceScopeTests
     {
         const string account = "10001";
         const string group = "10002";
-        var path = Path.Combine(Path.GetTempPath(), $"mention-visibility-{Guid.NewGuid():N}.db");
+        var path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"mention-visibility-{Guid.NewGuid():N}.db");
         var key = RandomNumberGenerator.GetBytes(32);
         try
         {

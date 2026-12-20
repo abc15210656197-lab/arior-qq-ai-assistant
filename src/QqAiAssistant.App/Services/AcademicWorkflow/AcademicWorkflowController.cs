@@ -1604,6 +1604,9 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
 
     public async ValueTask DisposeAsync()
     {
+        Task? backgroundTask;
+        Task? clearTask;
+        Task? itemRecheckTask;
         lock (_gate)
         {
             if (_disposed) return;
@@ -1612,13 +1615,18 @@ internal sealed partial class AcademicWorkflowController : IAcademicDrawerSource
             _session.CanTrackAcademicMessage = null;
             _session.CanTrackAcademicHistoryMessage = null;
             _session.ReadsAcademicImages = null;
+            backgroundTask = _groupBackgroundTask;
+            clearTask = _groupBackgroundClearTask;
+            itemRecheckTask = _itemRecheckTask;
             _lifetime.Cancel();
         }
         await _quietTimer.DisposeAsync();
         await Task.WhenAll(_worker, _communityWorker, _learningWorker);
-        if (_groupBackgroundTask is { } backgroundTask) await backgroundTask;
-        if (_groupBackgroundClearTask is { } clearTask)
+        if (backgroundTask is not null) await backgroundTask;
+        if (clearTask is not null)
             try { await clearTask; } catch (ObjectDisposedException) { }
+        if (itemRecheckTask is not null)
+            try { await itemRecheckTask; } catch { }
         _lifetime.Dispose();
         _wake.Dispose();
         _communityWake.Dispose();

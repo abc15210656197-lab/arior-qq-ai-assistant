@@ -120,22 +120,34 @@ public sealed partial class LiveDesktopSession : IDesktopQqAttachmentSession, IM
         }
     }
 
+    private static readonly HttpClient QqMediaHttp = CreateQqMediaHttpClient();
+
+    private static HttpClient CreateQqMediaHttpClient() => new(new SocketsHttpHandler
+    {
+        AllowAutoRedirect = false,
+        UseCookies = false,
+        AutomaticDecompression = DecompressionMethods.None,
+        UseProxy = false,
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        ConnectTimeout = TimeSpan.FromSeconds(15),
+        MaxConnectionsPerServer = 8
+    }) { Timeout = Timeout.InfiniteTimeSpan };
+
     private async Task<(Stream Bytes, string Name)> ReadQqImageSnapshotAsync(CanonicalMessage source,
         MessageElement element, Action verifySource, CancellationToken token, bool readGif = true)
     {
-        using var handler = new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false,
-            AutomaticDecompression = DecompressionMethods.None, UseProxy = false };
-        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(2) };
-        using var response = await QqImageDownload.ReadAsync(client,
+        using var downloadTimeout = CancellationTokenSource.CreateLinkedTokenSource(token);
+        downloadTimeout.CancelAfter(TimeSpan.FromMinutes(2));
+        using var response = await QqImageDownload.ReadAsync(QqMediaHttp,
             cancellation => ResolveQqImageSourceAsync(source, element, cancellation), element, verifySource,
-            token, cancellation => ReadQqNativeImageAsync(source, element, cancellation)).ConfigureAwait(false);
+            downloadTimeout.Token, cancellation => ReadQqNativeImageAsync(source, element, cancellation)).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode || response.Content.Headers.ContentEncoding.Count != 0 ||
             response.Content.Headers.ContentType?.MediaType is "text/html" or "application/json")
             throw QqAttachmentFailures.Create("qq_download_rejected");
         if (!readGif && AttachmentReadBudget.IsGif(response.Content.Headers.ContentType?.MediaType))
             throw new HarnessMaterialReadException("attachment_gif_disabled");
-        using var network = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false);
-        var bytes = await OriginalStore.SnapshotAsync(network, token).ConfigureAwait(false);
+        using var network = await response.Content.ReadAsStreamAsync(downloadTimeout.Token).ConfigureAwait(false);
+        var bytes = await OriginalStore.SnapshotAsync(network, downloadTimeout.Token).ConfigureAwait(false);
         try
         {
             if (bytes.Length == 0) throw QqAttachmentFailures.Create("file_size");

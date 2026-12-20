@@ -13,7 +13,9 @@ public sealed partial class HarnessProviderGateway
     private const int MaximumResponseBytes = 32 * 1024 * 1024;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
-    internal static async Task<Incoming> ReadRequestAsync(Stream input, CancellationToken token)
+    internal static async Task<Incoming> ReadRequestAsync(Stream input, CancellationToken token,
+        Action<string, string, Dictionary<string, string>>? validateHeaders = null,
+        int maximumBodyBytes = HarnessProviderRequestPolicy.MaximumRequestBytes)
     {
         var reader = new BufferedRequestReader(input);
         var bytes = await reader.ReadThroughAsync(MaximumHeaderBytes, header: true, token).ConfigureAwait(false);
@@ -34,18 +36,19 @@ public sealed partial class HarnessProviderGateway
                 !headers.TryAdd(name, value)) throw new GatewayFailure("harness_invalid_http", 400);
         }
         if (headers.ContainsKey("expect") || headers.ContainsKey("content-encoding")) throw new GatewayFailure("harness_invalid_http", 400);
+        validateHeaders?.Invoke(first[0], first[1], headers);
         var hasLength = headers.TryGetValue("content-length", out var lengthText);
         var chunked = headers.TryGetValue("transfer-encoding", out var transfer);
         if (hasLength && chunked || chunked && transfer != "chunked") throw new GatewayFailure("harness_invalid_http", 400);
         byte[] body;
-        if (chunked) body = await ReadChunksAsync(reader, token).ConfigureAwait(false);
+        if (chunked) body = await ReadChunksAsync(reader, maximumBodyBytes, token).ConfigureAwait(false);
         else
         {
-            if (hasLength && (!int.TryParse(lengthText, NumberStyles.None, CultureInfo.InvariantCulture, out var parsed) || parsed < 0 ||
-                parsed > HarnessProviderRequestPolicy.MaximumRequestBytes)) throw new GatewayFailure("harness_request_too_large", 413);
-            var length = hasLength ? int.Parse(lengthText!, CultureInfo.InvariantCulture) : 0;
-            body = new byte[length];
-            await reader.ReadExactlyAsync(body, token).ConfigureAwait(false);
+            var length = 0;
+            if (hasLength && (!int.TryParse(lengthText, NumberStyles.None, CultureInfo.InvariantCulture, out length) || length < 0 ||
+                length > maximumBodyBytes)) throw new GatewayFailure("harness_request_too_large", 413);
+            if (first[0] == "GET" && length != 0) throw new GatewayFailure("harness_invalid_http", 400);
+            body = length == 0 ? [] : await ReadFixedLengthAsync(reader, length, token).ConfigureAwait(false);
         }
         // This connection serves one request. The disconnect monitor reads directly from the stream.
         if (reader.HasBufferedData || first[0] == "GET" && body.Length != 0)
@@ -53,7 +56,23 @@ public sealed partial class HarnessProviderGateway
         return new(first[0], first[1], headers, body);
     }
 
-    private static async Task<byte[]> ReadChunksAsync(BufferedRequestReader input, CancellationToken token)
+    private static async Task<byte[]> ReadFixedLengthAsync(BufferedRequestReader input, int length, CancellationToken token)
+    {
+        // Grow incrementally so an unverified or slow Content-Length header cannot pre-allocate megabytes up front.
+        using var body = new MemoryStream(Math.Min(length, 16 * 1024));
+        var buffer = new byte[Math.Min(length, 8192)];
+        var remaining = length;
+        while (remaining > 0)
+        {
+            var read = await input.ReadAsync(buffer.AsMemory(0, Math.Min(remaining, buffer.Length)), token).ConfigureAwait(false);
+            if (read == 0) throw new EndOfStreamException();
+            body.Write(buffer, 0, read);
+            remaining -= read;
+        }
+        return body.ToArray();
+    }
+
+    private static async Task<byte[]> ReadChunksAsync(BufferedRequestReader input, int maximumBodyBytes, CancellationToken token)
     {
         using var body = new MemoryStream();
         var buffer = new byte[8192];
@@ -62,7 +81,7 @@ public sealed partial class HarnessProviderGateway
         {
             var line = await ReadAsciiLineAsync(input, 32, token).ConfigureAwait(false);
             if (!int.TryParse(line, NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var size) || size < 0 ||
-                (long)size + body.Length > HarnessProviderRequestPolicy.MaximumRequestBytes)
+                (long)size + body.Length > maximumBodyBytes)
                 throw new GatewayFailure("harness_request_too_large", 413);
             if (size == 0)
             {

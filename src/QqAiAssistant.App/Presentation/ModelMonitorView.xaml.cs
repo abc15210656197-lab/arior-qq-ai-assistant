@@ -1476,9 +1476,12 @@ internal partial class ModelMonitorView : UserControl
             () => _academicSource.SetPausedAsync(!wantEnabled));
     }
 
+    private int _autoReceiveToggleRequest;
+
     private async void QqAutoReceiveToggle_OnClick(object sender, RoutedEventArgs e)
     {
         if (_workspaceViewModel is null || IsDemoMode) return;
+        var request = ++_autoReceiveToggleRequest;
         var want = QqAutoReceiveToggle.IsChecked == true;
         _workspaceViewModel.AutoReceiveEnabled = want;
         if (!want)
@@ -1497,7 +1500,7 @@ internal partial class ModelMonitorView : UserControl
         RefreshView();
         try { await _workspaceViewModel.ReceptionPreferenceTask; }
         catch { /* Handled via ReceptionHealth below. */ }
-        if (_detached) return;
+        if (_detached || request != _autoReceiveToggleRequest || !_workspaceViewModel.AutoReceiveEnabled) return;
         if (_workspaceViewModel.ReceptionHealth.State == ReceptionHealthState.Failed)
             ShowNotice("QQ 自动收件未能启动，请检查 QQ 连接。", isError: true);
         else

@@ -27,7 +27,7 @@ public sealed class AcademicSingleItemRecheckWriteTests
                 Sessions = [new(day, null, null, null, "下午", evidence) { Title = "观星实习" }]
             }
         };
-        var path = Path.Combine(Path.GetTempPath(), $"academic-signup-recheck-{Guid.NewGuid():N}.db");
+        var path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"academic-signup-recheck-{Guid.NewGuid():N}.db");
         var key = RandomNumberGenerator.GetBytes(32);
         try
         {
@@ -69,7 +69,7 @@ public sealed class AcademicSingleItemRecheckWriteTests
         var registration = new AcademicCandidate("填写报名表", AcademicItemKind.Task, "希望参加观测实习的同学请填写报名表。")
             { Registration = new("观测实习") };
         var preparation = new AcademicCandidate("预习手册", AcademicItemKind.Task, "请阅读随通知发布的手册，完成入场前的准备。");
-        var path = Path.Combine(Path.GetTempPath(), $"academic-focused-recheck-{Guid.NewGuid():N}.db");
+        var path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"academic-focused-recheck-{Guid.NewGuid():N}.db");
         var key = RandomNumberGenerator.GetBytes(32);
         string selectedId;
         string siblingId;

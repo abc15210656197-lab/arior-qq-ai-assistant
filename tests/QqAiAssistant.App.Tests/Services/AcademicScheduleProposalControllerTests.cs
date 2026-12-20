@@ -17,7 +17,7 @@ public sealed class AcademicScheduleProposalControllerTests
         const string group = "proposal-source";
         var now = new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero);
         var day = new DateOnly(2026, 11, 25);
-        var path = Path.Combine(Path.GetTempPath(), $"academic-proposal-controller-{Guid.NewGuid():N}.db");
+        var path = Path.Combine(@"D:\QQ-AI-Assistant\Temp", $"academic-proposal-controller-{Guid.NewGuid():N}.db");
         var key = RandomNumberGenerator.GetBytes(32);
         try
         {

@@ -61,17 +61,17 @@ public sealed partial class LiveDesktopSession
         }
         async Task<Stream> Download(Uri url, CancellationToken cancellation)
         {
-            using var handler = new SocketsHttpHandler { UseProxy = false, UseCookies = false, AllowAutoRedirect = false, AutomaticDecompression = DecompressionMethods.None };
-            using var http = new HttpClient(handler) { Timeout = TimeSpan.FromMinutes(2) };
+            using var downloadTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            downloadTimeout.CancelAfter(TimeSpan.FromMinutes(2));
             Stream? bytes = null;
             try
             {
                 // The resolver has already confined IP addresses to the file-URL API result.
                 var target = ValidateQqFileServerDownload(url.AbsoluteUri);
-                using var response = await http.GetAsync(target, HttpCompletionOption.ResponseHeadersRead, cancellation).ConfigureAwait(false);
+                using var response = await QqMediaHttp.GetAsync(target, HttpCompletionOption.ResponseHeadersRead, downloadTimeout.Token).ConfigureAwait(false);
                 if (!response.IsSuccessStatusCode) throw QqAttachmentFailures.Create("qq_download_rejected");
-                await using var stream = await response.Content.ReadAsStreamAsync(cancellation).ConfigureAwait(false);
-                bytes = await OriginalStore.SnapshotAsync(stream, cancellation, computeContentHash).ConfigureAwait(false);
+                await using var stream = await response.Content.ReadAsStreamAsync(downloadTimeout.Token).ConfigureAwait(false);
+                bytes = await OriginalStore.SnapshotAsync(stream, downloadTimeout.Token, computeContentHash).ConfigureAwait(false);
                 // Without a verified QQ host name or TLS, the exact declared size is the integrity check.
                 if (RequiresDeclaredSizeMatch(target) && !(element.Attributes.TryGetValue("size", out var declared) &&
                     long.TryParse(declared, NumberStyles.None, CultureInfo.InvariantCulture, out var size) && bytes.Length == size))

@@ -268,8 +268,8 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
             RegisteredOrigin? activeOrigin = null;
             try
             {
-                var request = await ReadRequestAsync(stream, timeout.Token).ConfigureAwait(false);
-                Authenticate(request);
+                var request = await ReadRequestAsync(stream, timeout.Token,
+                    validateHeaders: (_, _, headers) => AuthenticateHeaders(headers)).ConfigureAwait(false);
                 var path = request.Path.Split('/', 3, StringSplitOptions.RemoveEmptyEntries);
                 var questionId = Guid.Empty;
                 var scoped = path.Length == 3 && path[0] == "v1" && Guid.TryParseExact(path[1], "N", out questionId);
@@ -399,7 +399,9 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
                     OperationCanceledException => ("harness_request_canceled", 422),
                     _ => ("harness_upstream_unavailable", 502)
                 };
-                try { await WriteErrorAsync(stream, status, code, streaming, shutdown).ConfigureAwait(false); }
+                using var errorTimeout = CancellationTokenSource.CreateLinkedTokenSource(shutdown);
+                errorTimeout.CancelAfter(TimeSpan.FromSeconds(5));
+                try { await WriteErrorAsync(stream, status, code, streaming, errorTimeout.Token).ConfigureAwait(false); }
                 catch (Exception failure) when (failure is IOException or SocketException or ObjectDisposedException or OperationCanceledException) { }
             }
             finally
@@ -482,10 +484,10 @@ public sealed partial class HarnessProviderGateway : IAsyncDisposable
         if (!Enum.IsDefined(kind)) throw new ArgumentOutOfRangeException(nameof(kind));
         return new(baseUrl + (kind == HarnessProviderRequestKind.ChatCompletions ? "/chat/completions" : "/responses"));
     }
-    private void Authenticate(Incoming request)
+    private void AuthenticateHeaders(Dictionary<string, string> headers)
     {
-        if (request.Headers.ContainsKey("origin") || !request.Headers.TryGetValue("host", out var host) ||
-            host != $"127.0.0.1:{BaseUri.Port}" || !request.Headers.TryGetValue("authorization", out var authorization) ||
+        if (headers.ContainsKey("origin") || !headers.TryGetValue("host", out var host) ||
+            host != $"127.0.0.1:{BaseUri.Port}" || !headers.TryGetValue("authorization", out var authorization) ||
             !authorization.StartsWith("Bearer ", StringComparison.Ordinal)) throw new GatewayFailure("harness_authentication_failed", 403);
         var supplied = Encoding.UTF8.GetBytes(authorization[7..]);
         try { if (!CryptographicOperations.FixedTimeEquals(_sidecarToken, supplied)) throw new GatewayFailure("harness_authentication_failed", 403); }

@@ -20,6 +20,7 @@ public sealed class CliProxyRuntime : IAsyncDisposable
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly CancellationTokenSource _lifetime = new();
     private Process? _server;
+    private ChildProcessJob? _serverJob;
     private Task? _serverOutput;
     private Task? _serverError;
     private bool _disposed;
@@ -42,7 +43,7 @@ public sealed class CliProxyRuntime : IAsyncDisposable
             }
             if (listeners.Count != 0) throw OccupiedPort();
             await StopServerAsync();
-            _server = StartProcess(forLogin: false);
+            (_server, _serverJob) = StartProcess(forLogin: false);
             _serverOutput = DiscardAsync(_server.StandardOutput, _lifetime.Token);
             _serverError = DiscardAsync(_server.StandardError, _lifetime.Token);
             var watch = Stopwatch.StartNew();
@@ -76,6 +77,7 @@ public sealed class CliProxyRuntime : IAsyncDisposable
         timeout.CancelAfter(TimeSpan.FromMinutes(15));
         await _gate.WaitAsync(timeout.Token);
         Process? login = null;
+        ChildProcessJob? loginJob = null;
         Task? output = null;
         Task? errors = null;
         try
@@ -87,7 +89,7 @@ public sealed class CliProxyRuntime : IAsyncDisposable
                 throw OccupiedPort();
             await StopServerAsync();
             progress.Report("请亲自打开OpenAI官方设备授权页并输入本窗口代码；助手不会代为批准授权。");
-            login = StartProcess(forLogin: true);
+            (login, loginJob) = StartProcess(forLogin: true);
             var succeeded = 0;
             void Observe(string line)
             {
@@ -123,7 +125,8 @@ public sealed class CliProxyRuntime : IAsyncDisposable
             try
             {
                 await timeout.CancelAsync();
-                if (login is not null) { await StopOwnedProcessAsync(login); login.Dispose(); }
+                if (login is not null) { await StopOwnedProcessAsync(login); loginJob?.Dispose(); login.Dispose(); }
+                else loginJob?.Dispose();
                 if (output is not null && errors is not null)
                     try { await Task.WhenAll(output, errors); } catch (Exception) { }
             }
@@ -197,11 +200,11 @@ public sealed class CliProxyRuntime : IAsyncDisposable
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         if (stream.Length is < 1 || stream.Length > maximumBytes) throw new InvalidDataException();
         var buffer = new byte[checked((int)stream.Length)];
-        try { stream.ReadExactly(buffer); return JsonDocument.Parse(buffer.ToArray(), new JsonDocumentOptions { MaxDepth = 12 }); }
+        try { stream.ReadExactly(buffer); return JsonDocument.Parse((ReadOnlyMemory<byte>)buffer, new JsonDocumentOptions { MaxDepth = 12 }); }
         finally { CryptographicOperations.ZeroMemory(buffer); }
     }
 
-    private static Process StartProcess(bool forLogin)
+    private static (Process Process, ChildProcessJob? Job) StartProcess(bool forLogin)
     {
         var start = new ProcessStartInfo(CliProxyRuntimePolicy.BinaryPath)
         {
@@ -223,17 +226,20 @@ public sealed class CliProxyRuntime : IAsyncDisposable
         start.Environment.Clear();
         foreach (var pair in CliProxyRuntimePolicy.BuildChildEnvironment(inherited)) start.Environment[pair.Key] = pair.Value;
         var process = new Process { StartInfo = start };
+        ChildProcessJob? job = null;
         try
         {
             if (!process.Start()) throw new InvalidOperationException();
             _ = process.Handle; // Retain this exact process object/handle, not a future PID lookup.
+            job = ChildProcessJob.TryAttach(process);
             process.StandardInput.Close();
-            return process;
+            return (process, job);
         }
         catch
         {
             try { if (process.Id > 0 && !process.HasExited) process.Kill(entireProcessTree: true); }
             catch (Exception) { }
+            job?.Dispose();
             process.Dispose();
             throw;
         }
@@ -295,15 +301,22 @@ public sealed class CliProxyRuntime : IAsyncDisposable
     private async Task StopServerAsync()
     {
         var server = _server;
-        if (server is null) return;
+        var serverJob = _serverJob;
+        if (server is null)
+        {
+            serverJob?.Dispose();
+            _serverJob = null;
+            return;
+        }
         _server = null;
+        _serverJob = null;
         try
         {
             await StopOwnedProcessAsync(server);
             if (_serverOutput is not null) await _serverOutput;
             if (_serverError is not null) await _serverError;
         }
-        finally { server.Dispose(); _serverOutput = null; _serverError = null; }
+        finally { serverJob?.Dispose(); server.Dispose(); _serverOutput = null; _serverError = null; }
     }
 
     private static async Task StopOwnedProcessAsync(Process process)
@@ -333,23 +346,31 @@ public sealed class CliProxyRuntime : IAsyncDisposable
             var bytes = 0;
             var initial = GetExtendedTcpTable(0, ref bytes, false, family, 3, 0); // OWNER_PID_LISTENER
             if (initial is not 0 and not 122 || bytes is < 4 or > 16 * 1024 * 1024) throw new InvalidDataException();
-            var memory = Marshal.AllocHGlobal(bytes);
-            try
+            for (var attempt = 0; attempt < 4; attempt++)
             {
-                if (GetExtendedTcpTable(memory, ref bytes, false, family, 3, 0) != 0) throw new InvalidDataException();
-                var count = Marshal.ReadInt32(memory);
-                if (count < 0 || (long)count * rowBytes + 4 > bytes) throw new InvalidDataException();
-                for (var index = 0; index < count; index++)
+                if (bytes is < 4 or > 16 * 1024 * 1024) throw new InvalidDataException();
+                var memory = Marshal.AllocHGlobal(bytes);
+                try
                 {
-                    var row = memory + 4 + index * rowBytes;
-                    var port = (Marshal.ReadByte(row, portOffset) << 8) | Marshal.ReadByte(row, portOffset + 1);
-                    if (port != 8317) continue;
-                    var address = new byte[family == 2 ? 4 : 16];
-                    Marshal.Copy(row + addressOffset, address, 0, address.Length);
-                    listeners.Add(new ProxyListener(new IPAddress(address), Marshal.ReadInt32(row, ownerOffset)));
+                    var status = GetExtendedTcpTable(memory, ref bytes, false, family, 3, 0);
+                    if (status == 122) continue; // ERROR_INSUFFICIENT_BUFFER: table grew concurrently; retry with updated size.
+                    if (status != 0) throw new InvalidDataException();
+                    var count = Marshal.ReadInt32(memory);
+                    if (count < 0 || (long)count * rowBytes + 4 > bytes) throw new InvalidDataException();
+                    for (var index = 0; index < count; index++)
+                    {
+                        var row = memory + 4 + index * rowBytes;
+                        var port = (Marshal.ReadByte(row, portOffset) << 8) | Marshal.ReadByte(row, portOffset + 1);
+                        if (port != 8317) continue;
+                        var address = new byte[family == 2 ? 4 : 16];
+                        Marshal.Copy(row + addressOffset, address, 0, address.Length);
+                        listeners.Add(new ProxyListener(new IPAddress(address), Marshal.ReadInt32(row, ownerOffset)));
+                    }
+                    return;
                 }
+                finally { Marshal.FreeHGlobal(memory); }
             }
-            finally { Marshal.FreeHGlobal(memory); }
+            throw new InvalidDataException();
         }
     }
 
